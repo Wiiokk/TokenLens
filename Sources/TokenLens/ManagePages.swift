@@ -150,6 +150,7 @@ struct SourcesPage: View {
         let unpriced = store.snapshot.models.filter { !$0.priced || $0.priceNote?.contains("估算") == true }
         ScrollView {
             VStack(spacing: 12) {
+                ScanStatusCard()
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(store.sources) { s in SourceCard(source: s) }
                 }
@@ -189,7 +190,8 @@ struct SourcesPage: View {
                 GlassCard {
                     CardHeader(title: "说明", symbol: "info.circle")
                     VStack(alignment: .leading, spacing: 5) {
-                        note("Claude Code：读取 ~/.claude/projects 下每条 API 响应的 usage，按消息 ID 去重。")
+                        note("Claude Code：读取 ~/.claude/projects（以及 ~/.config/claude、CLAUDE_CONFIG_DIR、Cowork 任务和你添加的目录）下每条 API 响应的 usage，按消息 ID 去重。")
+                        note("Claude 对话：网页和 App 的对话不在本机留记录，服务器也不返回 token 数。连接 claude.ai 后，Token Lens 按文字长度估算每条回复（不含系统提示），标为「估算」，不计入套餐价值和额度估算；只保存数字和标题。")
                         note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除。")
                         note("DeepSeek Harness：解压 ~/.dsh/sessions 下的 session.v4.jsonl.zstd，读取每条 assistant/message 的 usage；子代理计入父会话。联网搜索内部的模型调用不记录用量，只统计次数。")
                         note("DeepSeek：Harness 之外，通过 CC Switch 等工具在 Claude Code 或 Codex 中使用 DeepSeek 模型时也会自动识别。")
@@ -214,6 +216,7 @@ struct SourcesPage: View {
 struct SourceCard: View {
     let source: SourceStatus
     @Environment(AppSettings.self) private var settings
+    @Environment(UsageStore.self) private var store
 
     var body: some View {
         @Bindable var settings = settings
@@ -221,11 +224,13 @@ struct SourceCard: View {
         case .claudeCode: $settings.claudeEnabled
         case .codex: $settings.codexEnabled
         case .harness: $settings.harnessEnabled
+        case .chat: $settings.chatEnabled
         }
         let subtitle = switch source.client {
-        case .claudeCode: "Anthropic 官方 CLI / 桌面端"
+        case .claudeCode: "Anthropic CLI / 桌面端 / Cowork"
         case .codex: "OpenAI Codex CLI / 桌面端"
         case .harness: "DeepSeek 官方智能体桌面端"
+        case .chat: "claude.ai 网页与 App · 按长度估算"
         }
         GlassCard {
             CardHeader(title: source.client.rawValue, subtitle: subtitle, symbol: source.client.symbol) {
@@ -233,40 +238,137 @@ struct SourceCard: View {
             }
             HStack(spacing: 6) {
                 Circle().fill(statusColor).frame(width: 7, height: 7)
-                Text(statusText).font(.mono(11.5, weight: .medium))
+                Text(statusText).font(.mono(11.5, weight: .medium)).lineLimit(2)
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                GridRow { label("路径"); Text(source.root).font(.mono(11).monospaced()).lineLimit(1).truncationMode(.middle) }
                 GridRow { label("记录文件"); value("\(source.files)") }
-                GridRow { label("API 响应"); value(Fmt.exact(source.events)) }
+                GridRow { label(source.client == .chat ? "回复数" : "API 响应"); value(Fmt.exact(source.events)) }
+                GridRow { label("今天"); value(source.today > 0 ? "\(source.today) 次" : "暂无") }
                 GridRow { label("最近活动"); value(source.latest?.formatted(.relative(presentation: .named)) ?? "—") }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("扫描位置").font(.mono(10.5)).foregroundStyle(.secondary)
+                ForEach(source.locations) { place in
+                    HStack(spacing: 5) {
+                        Circle().fill(place.files > 0 ? Color(hex: 0x0ca30c) : Palette.other)
+                            .frame(width: 5, height: 5)
+                        Text(place.label).font(.mono(10.5, weight: .medium)).lineLimit(1).fixedSize()
+                        Text(place.exists ? "\(place.files) 文件" : "未发现").font(.mono(10.5).monospacedDigit())
+                            .foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        Spacer(minLength: 4)
+                        Text(Self.short(place.path)).font(.mono(10).monospaced()).foregroundStyle(.tertiary)
+                            .lineLimit(1).truncationMode(.head)
+                    }
+                    .help(place.path)
+                }
             }
             if let note = source.note {
                 Label(note, systemImage: "info.circle").font(.mono(10.5)).foregroundStyle(.secondary)
             }
             HStack {
-                Button {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: source.root))
-                } label: { Label("在访达中打开", systemImage: "folder") }
-                SettingsLink { Label("更改路径…", systemImage: "gearshape") }
+                if source.client == .chat {
+                    Button {
+                        Task { await store.account.syncChats(manual: true) }
+                    } label: { Label("立即同步", systemImage: "arrow.triangle.2.circlepath") }
+                    .disabled(!store.account.isConnected || store.account.chatSync == .syncing)
+                } else {
+                    Button {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: source.locations.first { $0.exists }?.path ?? source.root))
+                    } label: { Label("在访达中打开", systemImage: "folder") }
+                    SettingsLink { Label("更改路径…", systemImage: "gearshape") }
+                }
             }
             .buttonStyle(.glass)
             .controlSize(.small)
         }
     }
 
+    private static func short(_ path: String) -> String {
+        path.hasPrefix(SourceLocator.home) ? "~" + path.dropFirst(SourceLocator.home.count) : path
+    }
+
     private var statusColor: Color {
-        !source.enabled ? Palette.other : (source.exists && source.events > 0 ? Color(hex: 0x0ca30c) : Palette.warning)
+        if source.client == .chat, !store.account.isConnected { return Palette.warning }
+        return !source.enabled ? Palette.other : (source.exists && source.events > 0 ? Color(hex: 0x0ca30c) : Palette.warning)
     }
 
     private var statusText: String {
         if !source.enabled { return "已停用" }
+        if source.client == .chat {
+            guard store.account.isConnected else { return "未连接 claude.ai，无法读取对话" }
+            switch store.account.chatSync {
+            case .syncing: return "正在同步…"
+            case .failed(let why): return "同步失败：" + why
+            case .done(let at, let remaining):
+                let ago = LiveStrip.ago(Date().timeIntervalSince(at))
+                return remaining > 0 ? "已同步 \(ago)，还剩 \(remaining) 个对话" : "已同步 \(ago) · 共 \(store.account.chatCount) 个对话"
+            case .idle: break
+            }
+            return source.events > 0 ? "已读取上次同步的结果" : "等待第一次同步"
+        }
         if !source.exists { return "未找到目录" }
         return source.events > 0 ? "正常读取" : "目录存在，但没有用量记录"
     }
 
     private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary) }
     private func value(_ s: String) -> some View { Text(s).font(.mono(11.5).monospacedDigit()) }
+}
+
+/// What was scanned and when, and any quota the official meter counted that no record here explains.
+struct ScanStatusCard: View {
+    @Environment(UsageStore.self) private var store
+
+    var body: some View {
+        let active = store.sources.filter(\.enabled)
+        let places = active.flatMap(\.locations)
+        GlassCard {
+            CardHeader(title: "扫描与监控", subtitle: subtitle(places: places), symbol: "dot.radiowaves.left.and.right") {
+                Button {
+                    Task { await store.rescan() }
+                } label: {
+                    if store.isRescanning { ProgressView().controlSize(.small) } else { Label("重新扫描", systemImage: "arrow.clockwise") }
+                }
+                .buttonStyle(.glass).controlSize(.small).disabled(store.isRescanning)
+            }
+            FlowLayout(spacing: 14) {
+                ForEach(active) { s in
+                    HStack(spacing: 5) {
+                        Image(systemName: s.client.symbol).font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text(s.client.short).font(.mono(11))
+                        Text(s.today > 0 ? "今天 \(s.today) 次" : "今天无记录").font(.mono(11).monospacedDigit())
+                            .foregroundStyle(s.today > 0 ? .primary : .secondary)
+                    }
+                    .fixedSize()
+                }
+            }
+            if store.untracked.isEmpty {
+                Label("最近两周没有发现明显找不到来源的官方额度增长", systemImage: "checkmark.seal.fill")
+                    .font(.mono(11)).foregroundStyle(.secondary).symbolRenderingMode(.multicolor)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("这些额度增长在已扫描的记录里找不到来源", systemImage: "exclamationmark.triangle.fill")
+                        .font(.mono(11.5, weight: .medium)).symbolRenderingMode(.multicolor)
+                    ForEach(store.untracked) { u in
+                        HStack(spacing: 10) {
+                            Text(Fmt.stamp(u.from) + " → " + Fmt.stamp(u.to)).font(.mono(11).monospacedDigit()).foregroundStyle(.secondary)
+                            Spacer(minLength: 6)
+                            Text("周额度 +\(Int(u.rise.rounded()))%").font(.mono(11).monospacedDigit())
+                            Text("未归因约 \(Int(u.unexplained.rounded()))%").font(.mono(11, weight: .medium).monospacedDigit())
+                        }
+                        .lineLimit(1)
+                    }
+                    Text("可能来自临时对话、已删除的对话、其它设备上的 Claude Code，或其它不留记录的 Claude 产品。")
+                        .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func subtitle(places: [ScanLocation]) -> String {
+        let found = places.filter(\.exists).count
+        let ago = store.lastUpdated.map { LiveStrip.ago(Date().timeIntervalSince($0)) } ?? "—"
+        return "\(places.count) 个位置，\(found) 个存在 · 实时监控 \(store.watchedPaths.count) 个目录 · 扫描于 \(ago)，耗时 \(store.scanMillis) ms"
+    }
 }
 
 /// Two checks against Claude Code's own running totals: do our logs see its tokens, and do our prices give its cost.

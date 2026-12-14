@@ -207,6 +207,7 @@ struct RequestInspector: View {
                         Text(item.model).font(.mono(14, weight: .semibold))
                         if item.kind.isHidden { KindTag(kind: item.kind) }
                         TagLabel(text: item.client.short)
+                        if item.client == .chat { TagLabel(text: "估算") }
                     }
                     Text(sessionTitle).font(.mono(11.5)).foregroundStyle(.secondary).lineLimit(2)
                     Text(item.date.formatted(.dateTime.year().month().day().hour().minute().second()) + " · " + item.project)

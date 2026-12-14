@@ -13,6 +13,17 @@ struct Entry {
             MainActor.assumeIsolated { renderPanel(to: URL(fileURLWithPath: args[i + 1])) }
             return
         }
+        if args.contains("--sync-chat") {
+            Task { @MainActor in
+                let account = ClaudeAccount()
+                await account.refresh(manual: true)
+                await account.syncChats(manual: true)
+                print("status: \(account.status) sync: \(account.chatSync) conversations: \(account.chatCount)")
+                exit(0)
+            }
+            RunLoop.main.run()
+            return
+        }
         if args.contains("--dump") {
             MainActor.assumeIsolated { dump() }
             return
@@ -43,18 +54,17 @@ struct Entry {
     /// Prints this month's totals per model, for checking the parsers without the UI.
     @MainActor static func dump() {
         let settings = AppSettings()
-        let config = LoadConfig(claudeEnabled: settings.claudeEnabled, claudePath: settings.claudePath,
-                                codexEnabled: settings.codexEnabled, codexPath: settings.codexPath,
-                                codexArchived: settings.codexArchived,
-                                harnessEnabled: settings.harnessEnabled, harnessPath: settings.harnessPath)
+        let config = settings.loadConfig
         let t0 = Date()
         let result = UsageLoader.load(config: config, cache: [:])
+        print("watching: \(config.watchedPaths)")
         print("full load \(Int(Date().timeIntervalSince(t0) * 1000))ms")
         let t1 = Date()
         _ = UsageLoader.load(config: config, cache: result.cache)
         print("warm reload \(Int(Date().timeIntervalSince(t1) * 1000))ms")
         for s in result.sources {
-            print("\(s.client.rawValue): files=\(s.files) events=\(s.events) latest=\(s.latest.map { "\($0)" } ?? "-") \(s.note ?? "")")
+            print("\(s.client.rawValue): files=\(s.files) events=\(s.events) today=\(s.today) latest=\(s.latest.map { "\($0)" } ?? "-") \(s.note ?? "")")
+            for l in s.locations { print("  [\(l.exists ? "ok" : "--")] \(l.label) \(l.path) files=\(l.files) events=\(l.events)") }
         }
         let book = settings.priceBook
         let start = Date()
@@ -86,7 +96,13 @@ struct Entry {
         let plan = UsageStore.planStatus(events: result.events, costs: result.events.map { book.cost($0) }, hits: result.limitHits,
                                          plan: result.plan, detected: true, priceUSD: 0,
                                          billingDay: result.subscriptionStart.map { Calendar.current.component(.day, from: $0) } ?? 1,
+                                         official: UsageStore.officialUsage(nil, samples: result.planSamples),
                                          book: book, now: .now)
+        let perPoint = plan.week.flatMap { w in (w.share ?? 0) > 0 ? w.cost / (w.share! * 100) : nil }
+        print("plan samples: \(result.planSamples.count) latest: \(result.planSamples.last.map { "\($0.date) 5h=\($0.fiveHour ?? -1) 7d=\($0.sevenDay ?? -1)" } ?? "-") costPerPoint=\(perPoint ?? -1)")
+        for u in UsageStore.untrackedQuota(samples: result.planSamples, events: result.events, costs: result.events.map { book.cost($0) }, costPerPoint: perPoint, now: .now) {
+            print("untracked: \(Fmt.stamp(u.from)) -> \(Fmt.stamp(u.to)) rise=\(u.rise) explained=\(String(format: "%.1f", u.explained))")
+        }
         print("plan=\(plan.plan) hits=\(result.limitHits.map { "\($0.type)@\($0.date) reset \($0.resetsAt)" }) period=\(plan.period.start)–\(plan.period.end) value=\(Fmt.money(plan.periodValue)) x\(String(format: "%.1f", plan.multiple))")
         if let w = plan.session { print("  5h \(w.start)–\(w.end!) cost=\(Fmt.money(w.cost)) share=\(w.share.map { String(format: "%.2f", $0) } ?? "-")") }
         if let w = plan.week { print("  week \(w.start)–\(w.end.map { "\($0)" } ?? "?") cost=\(Fmt.money(w.cost)) share=\(w.share.map { String(format: "%.2f", $0) } ?? "-")") }

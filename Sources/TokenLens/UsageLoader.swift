@@ -62,6 +62,17 @@ struct Reconciliation: Sendable {
     var coverage: Double { reportedTokens > 0 ? Double(loggedTokens) / Double(reportedTokens) : 0 }
 }
 
+/// One folder a source is read from, with what was found there.
+struct ScanLocation: Sendable, Identifiable {
+    let label: String
+    let path: String
+    var exists = false
+    var files = 0
+    var events = 0
+    var latest: Date?
+    var id: String { label + path }
+}
+
 struct SourceStatus: Sendable, Identifiable {
     let client: Client
     let root: String
@@ -69,23 +80,124 @@ struct SourceStatus: Sendable, Identifiable {
     var exists = false
     var files = 0
     var events = 0
+    var today = 0
     var latest: Date?
     var note: String?
+    var locations: [ScanLocation] = []
     var id: String { client.rawValue }
 }
 
 struct LoadConfig: Sendable, Equatable {
     var claudeEnabled: Bool
     var claudePath: String
+    var claudeExtra: [String] = []
     var codexEnabled: Bool
     var codexPath: String
     var codexArchived: Bool
     var harnessEnabled: Bool
     var harnessPath: String
+    var chatEnabled = true
 
+    /// Every folder a change should trigger a reload for. A folder that doesn't exist yet is watched through
+    /// its nearest existing parent so it is noticed when it appears; the home folder itself would be too noisy.
     var watchedPaths: [String] {
-        (claudeEnabled ? [claudePath] : []) + (codexEnabled ? [codexPath + "/sessions"] : [])
-            + (harnessEnabled ? [harnessPath + "/sessions"] : [])
+        var paths: [String] = []
+        if claudeEnabled {
+            paths += SourceLocator.claudeRoots(self).map(\.path)
+            paths += [SourceLocator.desktopSessions, SourceLocator.coworkRoot]
+        }
+        if codexEnabled {
+            for root in SourceLocator.codexRoots(self) { paths += [root + "/sessions", root + "/archived_sessions"] }
+        }
+        if harnessEnabled { paths.append(harnessPath + "/sessions") }
+        if chatEnabled { paths.append(ChatLedger.directory.path) }
+        var out: [String] = []
+        for path in paths {
+            guard let target = SourceLocator.nearestExisting(path), !out.contains(target) else { continue }
+            out.append(target)
+        }
+        return out
+    }
+}
+
+/// Where each tool can keep its records, beyond the folder set in Settings.
+enum SourceLocator {
+    static let home = FileManager.default.homeDirectoryForCurrentUser.path
+    static let appSupport = home + "/Library/Application Support/Claude"
+    static let desktopSessions = appSupport + "/claude-code-sessions"
+    static let coworkRoot = appSupport + "/local-agent-mode-sessions"
+
+    /// Apps opened from the Dock don't inherit the shell's variables, so launchd is asked as well. Asked once.
+    private static let environment: [String: String] = {
+        var out: [String: String] = [:]
+        for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+            if let v = ProcessInfo.processInfo.environment[name], !v.isEmpty { out[name] = v; continue }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            process.arguments = ["getenv", name]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { continue }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let v = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !v.isEmpty { out[name] = v }
+        }
+        return out
+    }()
+
+    static func resolved(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().path
+    }
+
+    static func nearestExisting(_ path: String) -> String? {
+        var current = resolved(path)
+        while current != "/", current != home {
+            if FileManager.default.fileExists(atPath: current) { return current }
+            current = (current as NSString).deletingLastPathComponent
+        }
+        return nil
+    }
+
+    private static func unique(_ roots: [(label: String, path: String)]) -> [(label: String, path: String)] {
+        var seen = Set<String>()
+        return roots.compactMap { root in
+            let path = resolved(root.path)
+            return seen.insert(path).inserted ? (root.label, path) : nil
+        }
+    }
+
+    /// The configured folder, the standard ones, `$CLAUDE_CONFIG_DIR`, then folders the user added.
+    static func claudeRoots(_ config: LoadConfig) -> [(label: String, path: String)] {
+        var roots: [(label: String, path: String)] = [("主目录", config.claudePath), ("默认位置", home + "/.claude/projects"),
+                                                      ("XDG 位置", home + "/.config/claude/projects")]
+        if let dir = environment["CLAUDE_CONFIG_DIR"] { roots.append(("CLAUDE_CONFIG_DIR", dir + "/projects")) }
+        roots += config.claudeExtra.map { ("自定义", $0) }
+        return unique(roots)
+    }
+
+    /// Cowork keeps each task's Claude Code home at `<account>/<org>/local_<id>/.claude/projects`.
+    static func coworkProjectRoots() -> [String] {
+        let fm = FileManager.default
+        var out: [String] = []
+        for account in (try? fm.contentsOfDirectory(atPath: coworkRoot)) ?? [] where account != "skills-plugin" {
+            let accountPath = coworkRoot + "/" + account
+            for org in (try? fm.contentsOfDirectory(atPath: accountPath)) ?? [] {
+                let orgPath = accountPath + "/" + org
+                for task in (try? fm.contentsOfDirectory(atPath: orgPath)) ?? [] where task.hasPrefix("local_") {
+                    let projects = orgPath + "/" + task + "/.claude/projects"
+                    if fm.fileExists(atPath: projects) { out.append(projects) }
+                }
+            }
+        }
+        return out
+    }
+
+    static func codexRoots(_ config: LoadConfig) -> [String] {
+        var roots = [config.codexPath, home + "/.codex"]
+        if let dir = environment["CODEX_HOME"] { roots.append(dir) }
+        return unique(roots.map { ("", $0) }).map(\.path)
     }
 }
 
@@ -98,14 +210,15 @@ struct LoadResult: Sendable {
     var errors: [ApiError]
     var limitHits: [LimitHit]
     var plan: ClaudePlan
+    var planSamples: [PlanSample]
     var subscriptionStart: Date?
     var reconciliation: Reconciliation
     /// Cheap fingerprint of the merged data; unchanged means nothing to redraw.
     var signature: String
 }
 
-/// Reads Claude Code (~/.claude/projects/**/*.jsonl), Codex (~/.codex/sessions, archived_sessions)
-/// and DeepSeek Harness (~/.dsh/sessions/**/session.v4.jsonl.zstd) transcripts.
+/// Reads Claude Code (~/.claude/projects/**/*.jsonl and Cowork tasks), Codex (~/.codex/sessions, archived_sessions),
+/// DeepSeek Harness (~/.dsh/sessions/**/session.v4.jsonl.zstd) transcripts and the synced Claude chat ledger.
 enum UsageLoader {
     static func load(config: LoadConfig, cache old: [String: FileParse]) -> LoadResult {
         var cache: [String: FileParse] = [:]
@@ -114,31 +227,53 @@ enum UsageLoader {
         var claude = SourceStatus(client: .claudeCode, root: config.claudePath, enabled: config.claudeEnabled)
         var codex = SourceStatus(client: .codex, root: config.codexPath, enabled: config.codexEnabled)
         var harness = SourceStatus(client: .harness, root: config.harnessPath, enabled: config.harnessEnabled)
+        var chat = SourceStatus(client: .chat, root: ChatLedger.directory.path, enabled: config.chatEnabled)
         var codexTitles: [String: String] = [:]
         var targets: [(url: URL, modified: Date, size: Int, kind: Client)] = []
+        var seenFiles = Set<String>()
+        var locationOf: [String: String] = [:]
+
+        /// Adds one folder's files; a file reachable from two roots is read once, under the first.
+        func add(_ status: inout SourceStatus, label: String, path: String, suffixes: [String],
+                 roots: [String]? = nil) {
+            var location = ScanLocation(label: label, path: path)
+            for root in roots ?? [path] {
+                let url = URL(fileURLWithPath: root, isDirectory: true)
+                location.exists = location.exists || FileManager.default.fileExists(atPath: root)
+                for found in files(under: url, suffixes: suffixes) where seenFiles.insert(found.0.path).inserted {
+                    targets.append((found.0, found.1, found.2, status.client))
+                    locationOf[found.0.path] = location.id
+                }
+            }
+            if roots != nil { location.exists = FileManager.default.fileExists(atPath: path) }
+            status.exists = status.exists || location.exists
+            status.locations.append(location)
+        }
 
         if config.claudeEnabled {
-            let root = URL(fileURLWithPath: config.claudePath, isDirectory: true)
-            claude.exists = FileManager.default.fileExists(atPath: root.path)
-            targets += files(under: root, suffixes: [".jsonl"]).map { ($0.0, $0.1, $0.2, Client.claudeCode) }
+            for root in SourceLocator.claudeRoots(config) {
+                add(&claude, label: root.label, path: root.path, suffixes: [".jsonl"])
+            }
+            add(&claude, label: "Cowork 任务", path: SourceLocator.coworkRoot, suffixes: [".jsonl"],
+                roots: SourceLocator.coworkProjectRoots())
         }
         let zstd = config.codexArchived || config.harnessEnabled ? Zstd.binary : nil
         if config.codexEnabled {
-            let root = URL(fileURLWithPath: config.codexPath, isDirectory: true)
-            codex.exists = FileManager.default.fileExists(atPath: root.appending(path: "sessions").path)
-            codexTitles = CodexParser.threadNames(root.appending(path: "session_index.jsonl"))
-            var found = files(under: root.appending(path: "sessions"), suffixes: [".jsonl"])
-            found += files(under: root.appending(path: "archived_sessions"),
-                           suffixes: zstd == nil || !config.codexArchived ? [".jsonl"] : [".jsonl", ".jsonl.zst"])
+            for root in SourceLocator.codexRoots(config) {
+                codexTitles.merge(CodexParser.threadNames(URL(fileURLWithPath: root + "/session_index.jsonl"))) { a, _ in a }
+                add(&codex, label: "会话", path: root + "/sessions", suffixes: [".jsonl"])
+                add(&codex, label: "归档", path: root + "/archived_sessions",
+                    suffixes: zstd == nil || !config.codexArchived ? [".jsonl"] : [".jsonl", ".jsonl.zst"])
+            }
             if config.codexArchived && zstd == nil { codex.note = "未找到 zstd，已跳过压缩的归档会话" }
-            targets += found.map { ($0.0, $0.1, $0.2, Client.codex) }
         }
         if config.harnessEnabled {
-            let root = URL(fileURLWithPath: config.harnessPath, isDirectory: true).appending(path: "sessions")
-            harness.exists = FileManager.default.fileExists(atPath: root.path)
-            let found = files(under: root, suffixes: zstd == nil ? [".jsonl"] : [".jsonl", ".jsonl.zstd"])
+            let root = URL(fileURLWithPath: config.harnessPath, isDirectory: true).appending(path: "sessions").path
+            add(&harness, label: "会话", path: root, suffixes: zstd == nil ? [".jsonl"] : [".jsonl", ".jsonl.zstd"])
             if harness.exists && zstd == nil { harness.note = "未找到 zstd，无法读取压缩的会话记录" }
-            targets += found.map { ($0.0, $0.1, $0.2, Client.harness) }
+        }
+        if config.chatEnabled {
+            add(&chat, label: "同步账本", path: ChatLedger.directory.path, suffixes: [".jsonl"])
         }
         for t in targets { owner[t.url.path] = t.kind }
 
@@ -160,15 +295,19 @@ enum UsageLoader {
         var seen = Set<String>()
         var events: [UsageEvent] = []
         var metas: [String: SessionMeta] = [:]
-        var perClient: [Client: (files: Int, events: Int, latest: Date?)] = [:]
+        var perClient: [Client: (files: Int, events: Int, today: Int, latest: Date?)] = [:]
+        var perLocation: [String: (files: Int, events: Int, latest: Date?)] = [:]
+        let startOfToday = Calendar.current.startOfDay(for: .now)
         var compactions: [Compaction] = []
         var errors: [ApiError] = []
         var limitHits: [LimitHit] = []
         for path in cache.keys.sorted() {
             let file = cache[path]!
             let client = owner[path] ?? .claudeCode
-            var stat = perClient[client] ?? (0, 0, nil)
+            var stat = perClient[client] ?? (0, 0, 0, nil)
             stat.files += 1
+            var place = perLocation[locationOf[path] ?? ""] ?? (0, 0, nil)
+            place.files += 1
             let rows = client == .codex && !file.hasRecords ? file.fallback : file.events
             let firstModel = file.codex?.firstModel
             for (key, raw) in rows where seen.insert(key).inserted {
@@ -180,10 +319,14 @@ enum UsageLoader {
                 }
                 events.append(event)
                 stat.events += 1
+                if event.date >= startOfToday { stat.today += 1 }
                 stat.latest = max(stat.latest ?? event.date, event.date)
+                place.events += 1
+                place.latest = max(place.latest ?? event.date, event.date)
                 if metas[event.sessionId]?.file == nil { metas[event.sessionId, default: SessionMeta()].file = path }
             }
             perClient[client] = stat
+            perLocation[locationOf[path] ?? ""] = place
             compactions += file.compactions
             errors += file.errors
             limitHits += file.limitHits
@@ -207,11 +350,18 @@ enum UsageLoader {
         errors = errors.filter { seenErrors.insert("\($0.date.timeIntervalSince1970)|\($0.category)").inserted }
 
         var sources: [SourceStatus] = []
-        for var s in [claude, codex, harness] {
+        for var s in [claude, chat, codex, harness] {
             if let stat = perClient[s.client] {
                 s.files = stat.files
                 s.events = stat.events
+                s.today = stat.today
                 s.latest = stat.latest
+            }
+            for i in s.locations.indices {
+                guard let place = perLocation[s.locations[i].id] else { continue }
+                s.locations[i].files = place.files
+                s.locations[i].events = place.events
+                s.locations[i].latest = place.latest
             }
             sources.append(s)
         }
@@ -222,6 +372,7 @@ enum UsageLoader {
         let plan = config.claudeEnabled ? ClaudePlan.detect() : .api
         return LoadResult(events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
                           errors: errors, limitHits: limitHits, plan: plan,
+                          planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
                           reconciliation: reconciliation,
                           signature: signature + "|\(limitHits.count)")
@@ -233,7 +384,8 @@ enum UsageLoader {
         if let old, old.modified == modified, old.size == size { return old }
         let compressed = url.path.hasSuffix(".zst") || url.path.hasSuffix(".zstd")
 
-        if !compressed, var p = old, size > p.size, p.offset > 0, p.offset <= size {
+        // A chat ledger is rewritten whole (an edited message changes earlier lines), so it is never read from an offset.
+        if !compressed, kind != .chat, var p = old, size > p.size, p.offset > 0, p.offset <= size {
             p.modified = modified
             p.size = size
             if let chunk = readTail(url, from: p.offset) { consume(chunk, into: &p, kind: kind) }
@@ -245,6 +397,7 @@ enum UsageLoader {
         case .codex: p.codex = CodexState()
         case .claudeCode: p.claude = ClaudeState()
         case .harness: p.harness = HarnessState()
+        case .chat: break
         }
         let data: Data?
         if compressed, let zstd {
@@ -266,6 +419,7 @@ enum UsageLoader {
         case .claudeCode: ClaudeParser.parse(complete, into: &p)
         case .codex: CodexParser.parse(complete, into: &p)
         case .harness: HarnessParser.parse(complete, into: &p)
+        case .chat: ChatLedger.parse(complete, into: &p)
         }
         p.offset += complete.count
     }
@@ -282,12 +436,31 @@ enum UsageLoader {
     }
 
     private static func files(under root: URL, suffixes: [String]) -> [(URL, Date, Int)] {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        var visited: Set<String> = [root.path]
+        return files(under: root, suffixes: suffixes, visited: &visited)
+    }
+
+    /// Symbolic links are followed once each, so a project folder linked in from elsewhere is still read.
+    private static func files(under root: URL, suffixes: [String], visited: inout Set<String>) -> [(URL, Date, Int)] {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey]
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [] }
         var out: [(URL, Date, Int)] = []
-        for case let url as URL in walker where suffixes.contains(where: { url.lastPathComponent.hasSuffix($0) }) {
+        func matches(_ url: URL) -> Bool { suffixes.contains { url.lastPathComponent.hasSuffix($0) } }
+        for case let url as URL in walker {
             let v = try? url.resourceValues(forKeys: Set(keys))
-            out.append((url, v?.contentModificationDate ?? .distantPast, v?.fileSize ?? 0))
+            if v?.isSymbolicLink == true {
+                let target = url.resolvingSymlinksInPath()
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory) else { continue }
+                if isDirectory.boolValue {
+                    if visited.insert(target.path).inserted { out += files(under: target, suffixes: suffixes, visited: &visited) }
+                } else if matches(url), visited.insert(target.path).inserted {
+                    let t = try? target.resourceValues(forKeys: Set(keys))
+                    out.append((target, t?.contentModificationDate ?? .distantPast, t?.fileSize ?? 0))
+                }
+            } else if matches(url) {
+                out.append((url, v?.contentModificationDate ?? .distantPast, v?.fileSize ?? 0))
+            }
         }
         return out
     }
@@ -837,8 +1010,11 @@ enum DesktopTitles {
 
 enum Zstd {
     static let binary: String? = {
-        let candidates = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/opt/miniconda3/bin/zstd",
-                          "/opt/anaconda3/bin/zstd", "/usr/bin/zstd"]
+        let home = SourceLocator.home
+        let candidates = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/opt/local/bin/zstd", "/usr/bin/zstd",
+                          "/opt/miniconda3/bin/zstd", "/opt/anaconda3/bin/zstd", "/opt/miniforge3/bin/zstd",
+                          "/opt/homebrew/Caskroom/miniconda/base/bin/zstd", home + "/.local/bin/zstd",
+                          home + "/miniconda3/bin/zstd", home + "/anaconda3/bin/zstd", home + "/miniforge3/bin/zstd"]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }()
 

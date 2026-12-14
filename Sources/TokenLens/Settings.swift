@@ -49,6 +49,8 @@ final class AppSettings {
     var refreshSeconds: Int { didSet { save("refreshSeconds", refreshSeconds) } }
 
     var claudeEnabled: Bool { didSet { save("claudeEnabled", claudeEnabled) } }
+    var claudeExtraPaths: [String] { didSet { save("claudeExtraPaths", claudeExtraPaths) } }
+    var chatEnabled: Bool { didSet { save("chatEnabled", chatEnabled) } }
     var claudePath: String { didSet { save("claudePath", claudePath) } }
     var codexEnabled: Bool { didSet { save("codexEnabled", codexEnabled) } }
     var codexPath: String { didSet { save("codexPath", codexPath) } }
@@ -97,6 +99,8 @@ final class AppSettings {
         units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? .chinese
         refreshSeconds = d.object(forKey: "refreshSeconds") as? Int ?? 300
         claudeEnabled = d.object(forKey: "claudeEnabled") as? Bool ?? true
+        claudeExtraPaths = d.stringArray(forKey: "claudeExtraPaths") ?? []
+        chatEnabled = d.object(forKey: "chatEnabled") as? Bool ?? true
         claudePath = d.string(forKey: "claudePath") ?? Self.home + "/.claude/projects"
         codexEnabled = d.object(forKey: "codexEnabled") as? Bool ?? true
         codexPath = d.string(forKey: "codexPath") ?? Self.home + "/.codex"
@@ -133,6 +137,12 @@ final class AppSettings {
     var hasCustomRules: Bool { rules != Pricing.defaults }
 
     func resetRules() { rules = Pricing.defaults }
+
+    var loadConfig: LoadConfig {
+        LoadConfig(claudeEnabled: claudeEnabled, claudePath: claudePath, claudeExtra: claudeExtraPaths,
+                   codexEnabled: codexEnabled, codexPath: codexPath, codexArchived: codexArchived,
+                   harnessEnabled: harnessEnabled, harnessPath: harnessPath, chatEnabled: chatEnabled)
+    }
 
     private func save(_ key: String, _ value: Any?) {
         if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }

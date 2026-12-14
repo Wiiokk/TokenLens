@@ -220,6 +220,7 @@ private struct BuildOutput: Sendable {
     var month: MonthBudget
     var pulse: Pulse
     var plan: PlanStatus
+    var untracked: [UntrackedQuota]
 }
 
 /// One plan-limit window: what Claude Code used in it, at API list prices.
@@ -232,8 +233,6 @@ struct PlanWindow: Sendable {
     /// Share of the limit; nil until a limit hit or a manual calibration gives the limit's size.
     var share: Double?
     var source: CapSource = .none
-    /// With official numbers: the part local Claude Code usage can't explain (claude.ai chat, the apps).
-    var otherShare: Double?
 }
 
 /// Where a window's limit size comes from.
@@ -266,6 +265,7 @@ struct PlanStatus: Sendable {
     var week: PlanWindow?
     var weekResetKnown = false
     var officialAt: Date?
+    var officialFromDesktop = false
     var opusWeek: Double?
     var sonnetWeek: Double?
     /// API-equivalent value of the usage in the current billing period.
@@ -291,6 +291,11 @@ final class UsageStore {
     private(set) var pulse = Pulse()
     private(set) var lastWeek: [Bucket] = []
     private(set) var sources: [SourceStatus] = []
+    private(set) var scanMillis = 0
+    private(set) var isRescanning = false
+    private(set) var watchedPaths: [String] = []
+    private(set) var untracked: [UntrackedQuota] = []
+    @ObservationIgnored private var planSamples: [PlanSample] = []
     private(set) var presentVendors: [Vendor] = []
     private(set) var isLoading = false
     private(set) var hasLoaded = false
@@ -348,6 +353,7 @@ final class UsageStore {
         startWatching()
         startTicker()
         account.onChange = { [weak self] in self?.rebuild(animated: false) }
+        account.onChatsUpdated = { [weak self] in self?.requestReload() }
         Task { await account.refresh() }
         // Background reloads are throttled; catch up the moment the window comes forward.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -404,11 +410,19 @@ final class UsageStore {
         rebuild(animated: true)
     }
 
-    private var loadConfig: LoadConfig {
-        LoadConfig(claudeEnabled: settings.claudeEnabled, claudePath: settings.claudePath,
-                   codexEnabled: settings.codexEnabled, codexPath: settings.codexPath,
-                   codexArchived: settings.codexArchived,
-                   harnessEnabled: settings.harnessEnabled, harnessPath: settings.harnessPath)
+    private var loadConfig: LoadConfig { settings.loadConfig }
+
+    /// Reads every source again from scratch and asks claude.ai for changed conversations.
+    func rescan() async {
+        guard !isRescanning else { return }
+        isRescanning = true
+        defer { isRescanning = false }
+        cache = [:]
+        signature = ""
+        await reload()
+        await account.refresh(manual: true)
+        await account.syncChats(manual: true)
+        await reload()
     }
 
     private func settingsChanged() {
@@ -423,7 +437,8 @@ final class UsageStore {
     }
 
     private func startWatching() {
-        watcher = DirectoryWatcher(paths: loadConfig.watchedPaths) { [weak self] in
+        watchedPaths = loadConfig.watchedPaths
+        watcher = DirectoryWatcher(paths: watchedPaths) { [weak self] in
             Task { @MainActor in self?.requestReload() }
         }
     }
@@ -473,6 +488,7 @@ final class UsageStore {
         let configChanged = config != lastConfig
         lastConfig = config
         let previousCache = cache
+        let started = Date()
         let result = await Task.detached(priority: .utility) {
             UsageLoader.load(config: config, cache: previousCache)
         }.value
@@ -480,9 +496,14 @@ final class UsageStore {
         cache = result.cache
         sources = result.sources
         lastUpdated = .now
+        scanMillis = Int(Date().timeIntervalSince(started) * 1000)
+        planSamples = result.planSamples
+        // A folder that didn't exist may have appeared: watch it directly from now on.
+        if config.watchedPaths != watchedPaths { startWatching() }
         // Nothing new on disk: skip the rebuild entirely.
-        guard result.signature != signature || configChanged || !hasLoaded else { return }
-        signature = result.signature
+        let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)"
+        guard fingerprint != signature || configChanged || !hasLoaded else { return }
+        signature = fingerprint
 
         events = result.events
         metas = result.metas
@@ -574,7 +595,8 @@ final class UsageStore {
         let planInput = (limitHits, settings.planOverride == .auto ? detectedPlan : settings.planOverride,
                          settings.planOverride == .auto, settings.planPriceUSD,
                          PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
-                                  at: settings.planCalibratedAt), billingDay, account.usage)
+                                  at: settings.planCalibratedAt), billingDay, UsageStore.officialUsage(account.usage, samples: planSamples))
+        let samples = planSamples
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             let now = Date()
@@ -586,15 +608,22 @@ final class UsageStore {
             let week = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:], range: .week,
                                         vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
                                         light: true)
+            let plan = UsageStore.planStatus(events: events, costs: costs, hits: planInput.0,
+                                             plan: planInput.1, detected: planInput.2,
+                                             priceUSD: planInput.3, caps: planInput.4,
+                                             billingDay: planInput.5, official: planInput.6,
+                                             book: book, now: now)
+            let perPoint: Double? = plan.week.flatMap { w in
+                guard w.source == .official, let share = w.share, share > 0 else { return nil }
+                return w.cost / (share * 100)
+            }
+            let untracked = UsageStore.untrackedQuota(samples: samples, events: events, costs: costs,
+                                                      costPerPoint: perPoint, now: now)
             return BuildOutput(snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
                                month: UsageStore.budget(events: events, costs: costs, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
                                                        vendor: vendor, now: now),
-                               plan: UsageStore.planStatus(events: events, costs: costs, hits: planInput.0,
-                                                           plan: planInput.1, detected: planInput.2,
-                                                           priceUSD: planInput.3, caps: planInput.4,
-                                                           billingDay: planInput.5, official: planInput.6,
-                                                           book: book, now: now))
+                               plan: plan, untracked: untracked)
         }.value
         guard generation == buildGeneration else { return }
         let apply = {
@@ -604,6 +633,7 @@ final class UsageStore {
             self.month = output.month
             self.pulse = output.pulse
             self.plan = output.plan
+            self.untracked = output.untracked
             self.lastBuild = .now
             self.appliedRevision = wanted
         }
@@ -788,28 +818,72 @@ final class UsageStore {
         // Official numbers, when connected, replace the estimates: they also cover claude.ai chat and the apps.
         if let o = official, now.timeIntervalSince(o.fetchedAt) < 3600 {
             func apply(_ window: OfficialUsage.Window, length: TimeInterval, estimate: PlanWindow?) -> PlanWindow? {
-                guard let end = window.resetsAt, end > now else { return nil }
+                guard let end = window.resetsAt ?? (o.fromDesktop ? estimate?.end : nil), end > now else { return nil }
                 let s = end.addingTimeInterval(-length)
                 let u = usage(from: s, to: now)
                 var w = PlanWindow(start: s, end: end, cost: u.0, tokens: u.1, requests: u.2)
                 w.share = window.percent / 100
                 w.source = .official
-                if let local = estimate?.share, estimate?.source != CapSource.none {
-                    let scale = estimate!.cost > 0 ? u.0 / estimate!.cost : 1
-                    w.otherShare = max(0, window.percent / 100 - local * scale)
-                }
                 return w
             }
             status.officialAt = o.fetchedAt
-            if let f = o.fiveHour { status.session = apply(f, length: 5 * hour, estimate: status.session) }
+            status.officialFromDesktop = o.fromDesktop
+            if let f = o.fiveHour {
+                status.session = apply(f, length: 5 * hour, estimate: status.session) ?? (o.fromDesktop ? status.session : nil)
+            }
             if let d = o.sevenDay {
-                status.week = apply(d, length: week, estimate: status.week)
-                status.weekResetKnown = status.week != nil
+                if let w = apply(d, length: week, estimate: status.week) {
+                    status.week = w
+                    status.weekResetKnown = true
+                } else if !o.fromDesktop {
+                    status.week = nil
+                    status.weekResetKnown = false
+                }
             }
             status.opusWeek = o.sevenDayOpus.map { $0.percent / 100 }
             status.sonnetWeek = o.sevenDaySonnet.map { $0.percent / 100 }
         }
         return status
+    }
+
+    /// claude.ai's numbers when connected and fresh; otherwise the latest reading the desktop app saved.
+    static func officialUsage(_ web: OfficialUsage?, samples: [PlanSample], now: Date = .now) -> OfficialUsage? {
+        if let web, now.timeIntervalSince(web.fetchedAt) < 3600 { return web }
+        guard let last = samples.last, now.timeIntervalSince(last.date) < 2 * 3600 else { return web }
+        func window(_ percent: Double?) -> OfficialUsage.Window? { percent.map { .init(percent: $0, resetsAt: nil) } }
+        return OfficialUsage(fiveHour: window(last.fiveHour), sevenDay: window(last.sevenDay), sevenDayOpus: nil,
+                             sevenDaySonnet: nil, fetchedAt: last.date, fromDesktop: true)
+    }
+
+    /// Rises in the official weekly meter over the last two weeks that the records here can't explain.
+    nonisolated static func untrackedQuota(samples: [PlanSample], events: [UsageEvent], costs: [Double?],
+                                           costPerPoint: Double?, now: Date) -> [UntrackedQuota] {
+        let cutoff = now.addingTimeInterval(-14 * 86400)
+        let counted = events.indices.filter {
+            (events[$0].client == .claudeCode || events[$0].client == .chat) && events[$0].vendor == .anthropic
+        }
+        var out: [UntrackedQuota] = []
+        for (a, b) in zip(samples, samples.dropFirst()) where b.date >= cutoff {
+            guard let x = a.sevenDay, let y = b.sevenDay, y - x >= 1 else { continue }
+            // The meter trails the request by a few minutes, so requests just before the first reading count too.
+            let from = a.date.addingTimeInterval(-600)
+            var requests = 0, cost = 0.0
+            for i in counted where events[i].date > from && events[i].date <= b.date {
+                cost += costs[i] ?? 0
+                if !events[i].kind.isHidden { requests += 1 }
+            }
+            let rise = y - x
+            let explained: Double
+            if let costPerPoint, costPerPoint > 0 {
+                explained = min(rise, cost / costPerPoint)
+            } else {
+                explained = requests > 0 ? rise : 0
+            }
+            if rise - explained >= 1.5, requests == 0 || explained < rise * 0.5 {
+                out.append(UntrackedQuota(from: a.date, to: b.date, rise: rise, explained: explained))
+            }
+        }
+        return Array(out.reversed().prefix(6))
     }
 
     /// Daily totals for the last 52 weeks, starting on a Monday so the grid columns are whole weeks.

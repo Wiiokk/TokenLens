@@ -68,16 +68,24 @@ enum Client: String, CaseIterable, Codable, Sendable {
     case claudeCode = "Claude Code"
     case codex = "Codex"
     case harness = "DeepSeek Harness"
+    case chat = "Claude 对话"
 
     var symbol: String {
         switch self {
         case .claudeCode: "terminal"
         case .codex: "chevron.left.forwardslash.chevron.right"
         case .harness: "point.3.connected.trianglepath.dotted"
+        case .chat: "bubble.left.and.text.bubble.right"
         }
     }
     /// Short name for tight spots (segmented pickers, tags).
-    var short: String { self == .harness ? "DS Harness" : rawValue }
+    var short: String {
+        switch self {
+        case .harness: "DS Harness"
+        case .chat: "对话"
+        default: rawValue
+        }
+    }
 }
 
 // MARK: - Claude plan
@@ -393,7 +401,7 @@ struct Totals: Sendable, Equatable {
             // Keep context statistics about real requests only.
             requests -= 1
             if e.kind != .background { compactions += 1 }
-            if e.kind == .compactionEstimate { estimatedTokens += e.total }
+            if e.kind == .compactionEstimate || e.client == .chat { estimatedTokens += e.total }
             hiddenTokens += e.total
             hiddenCost += c ?? 0
         }

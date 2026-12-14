@@ -293,7 +293,7 @@ struct PlanCard: View {
             CardHeader(title: "Claude 套餐", subtitle: subtitle, symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
                 HStack(spacing: 6) {
                     if let at = status.officialAt {
-                        Text("官方 · " + LiveStrip.ago(Date().timeIntervalSince(at)))
+                        Text((status.officialFromDesktop ? "桌面端 · " : "官方 · ") + LiveStrip.ago(Date().timeIntervalSince(at)))
                             .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
                         Button { Task { await store.account.refresh(manual: true) } } label: {
                             Image(systemName: "arrow.clockwise")
@@ -342,8 +342,11 @@ struct PlanCard: View {
         case .failed(let why): return "\(why)，现在显示的是本机估算，不含网页端与 App 的对话。"
         default: break
         }
+        if status.officialFromDesktop {
+            return "百分比来自 Claude 桌面端保存的官方读数，已包含网页端、App 和 Claude Code；重置时间按本机估算。连接 claude.ai 可获得准确的重置时间。"
+        }
         if status.officialAt != nil {
-            var parts = ["百分比和重置时间来自 claude.ai，已包含网页端、App 和 Claude Code。费用与 token 只统计本机的 Claude Code。"]
+            var parts = ["百分比和重置时间来自 claude.ai，已包含网页端、App 和 Claude Code。费用与 token 只统计 Claude Code，对话用量见「数据源」。"]
             if let o = status.opusWeek { parts.append("Opus 周限额 " + Fmt.percent(o, digits: 0) + "。") }
             if let s = status.sonnetWeek { parts.append("Sonnet 周限额 " + Fmt.percent(s, digits: 0) + "。") }
             return parts.joined()
@@ -387,7 +390,7 @@ struct PlanCard: View {
         let reset: String? = if let end = w?.end, resetKnown { "重置 " + Self.resetText(end) } else if w != nil { "近 7 天" } else { nil }
         let basis: String = if let w {
             if w.source == .official {
-                (w.otherShare ?? 0) >= 0.01 ? "官方 · 网页/App 约 " + Fmt.percent(w.otherShare!, digits: 0) : "官方 · 含网页/App"
+                "官方 · 含网页/App"
             } else {
                 share == nil ? "未校准" : w.source.label
             }
@@ -794,7 +797,7 @@ struct NoDataCard: View {
             VStack(spacing: 10) {
                 Image(systemName: "tray").font(.system(size: 30)).foregroundStyle(.secondary)
                 Text("还没有找到用量记录").font(.mono(15, weight: .semibold))
-                Text("Token Lens 读取 Claude Code（~/.claude/projects）、Codex（~/.codex/sessions）与 DeepSeek Harness（~/.dsh/sessions）的本地记录。可以在「数据源」或设置里调整路径。")
+                Text("Token Lens 读取 Claude Code（含 Cowork 任务）、Codex 与 DeepSeek Harness 的本地记录；连接 claude.ai 后还会统计网页和 App 里的对话。可以在「数据源」查看每个位置的扫描结果，或在设置里添加目录。")
                     .font(.mono(11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)

@@ -151,6 +151,14 @@ struct SourceSettings: View {
                 Toggle("读取 Claude Code 记录", isOn: $settings.claudeEnabled)
                 PathRow(title: "projects 目录", path: $settings.claudePath,
                         defaultPath: AppSettings.home + "/.claude/projects")
+                ExtraPathsRow(paths: $settings.claudeExtraPaths)
+                Text("默认位置、~/.config/claude、CLAUDE_CONFIG_DIR 和 Cowork 任务会自动扫描，不用添加。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Claude 对话（网页和 App）") {
+                Toggle("统计 claude.ai 与 App 里的对话", isOn: $settings.chatEnabled)
+                Text("需要先连接 claude.ai。这些对话不在本机留记录，服务器也不提供 token 数，所以按文字长度估算，不含系统提示；只保存数字和标题，不保存对话内容。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Codex（ChatGPT）") {
                 Toggle("读取 Codex 记录", isOn: $settings.codexEnabled)
@@ -195,6 +203,32 @@ struct SourceSettings: View {
         if settings.hasDeepSeekKey {
             apiKey = ""
             Task { await settings.refreshDeepSeekBalance() }
+        }
+    }
+}
+
+/// Extra folders to scan for Claude Code transcripts (another disk, a synced copy from a second Mac).
+struct ExtraPathsRow: View {
+    @Binding var paths: [String]
+
+    var body: some View {
+        LabeledContent("额外目录") {
+            VStack(alignment: .trailing, spacing: 4) {
+                ForEach(paths, id: \.self) { path in
+                    HStack {
+                        Text(path).font(.system(size: 11).monospaced()).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(FileManager.default.fileExists(atPath: path) ? .primary : .secondary)
+                        Button("移除") { paths.removeAll { $0 == path } }
+                    }
+                }
+                Button("添加目录…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.showsHiddenFiles = true
+                    if panel.runModal() == .OK, let url = panel.url, !paths.contains(url.path) { paths.append(url.path) }
+                }
+            }
         }
     }
 }

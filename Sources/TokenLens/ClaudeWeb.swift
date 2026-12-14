@@ -14,6 +14,8 @@ struct OfficialUsage: Sendable, Equatable {
     var sevenDayOpus: Window?
     var sevenDaySonnet: Window?
     var fetchedAt: Date
+    /// From the desktop app's local history: percentages only, without reset times.
+    var fromDesktop = false
 
     /// `{"five_hour":{"utilization":12.0,"resets_at":"2026-11-07T09:00:00.123+00:00"},"seven_day":{…}}`
     static func parse(_ data: Data, at now: Date) -> OfficialUsage? {
@@ -29,7 +31,7 @@ struct OfficialUsage: Sendable, Equatable {
     }
 
     /// The fraction can have six digits, which ISO8601DateFormatter refuses; it doesn't matter here, so drop it.
-    private static func date(_ s: String) -> Date? {
+    static func date(_ s: String) -> Date? {
         let plain = s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
         return ISO8601DateFormatter().date(from: plain)
     }
@@ -48,9 +50,20 @@ final class ClaudeAccount {
 
     private(set) var status: Status
     private(set) var usage: OfficialUsage?
+    private(set) var chatSync: ChatSync = .idle
+    private(set) var chatCount = 0
     var onChange: (() -> Void)?
+    var onChatsUpdated: (() -> Void)?
+
+    enum ChatSync: Equatable {
+        case idle, syncing
+        case done(Date, remaining: Int)
+        case failed(String)
+    }
 
     @ObservationIgnored private var lastAttempt = Date.distantPast
+    @ObservationIgnored private var lastChatSync = Date.distantPast
+    private static let chatBatch = 60
     @ObservationIgnored private var organization: String?
     @ObservationIgnored private let reader = PageReader()
     private static let flag = "claudeWebConnected"
@@ -92,6 +105,58 @@ final class ClaudeAccount {
         status = .connected
         UserDefaults.standard.set(true, forKey: Self.flag)
         onChange?()
+        await syncChats()
+    }
+
+    /// Copies the account's conversations into the local ledger as estimated usage. Only conversations changed
+    /// since the last sync are read, and no message text is kept.
+    func syncChats(manual: Bool = false) async {
+        guard ChatLedger.isEnabled, isConnected || manual, chatSync != .syncing else { return }
+        if !manual, Date().timeIntervalSince(lastChatSync) < 600 { return }
+        lastChatSync = .now
+        guard let organization else { return }
+        chatSync = .syncing
+        guard let page = await reader.fetch("/api/organizations/\(organization)/chat_conversations?limit=1000") else {
+            chatSync = .failed("连不上 claude.ai")
+            return
+        }
+        guard page.status == 200,
+              let list = (try? JSONSerialization.jsonObject(with: Data(page.text.utf8))) as? [[String: Any]] else {
+            chatSync = .failed(page.status == 401 || page.status == 403 ? "登录已过期，请重新连接" : "返回了无法识别的内容（\(page.status)）")
+            return
+        }
+        var index = ChatLedger.loadIndex()
+        chatCount = list.count
+        let changed = list.filter { c in
+            guard let id = c["uuid"] as? String, let updated = c["updated_at"] as? String else { return false }
+            return index[id] != updated
+        }
+        var wrote = false
+        var failure: String?
+        for c in changed.prefix(Self.chatBatch) {
+            guard let id = c["uuid"] as? String, let updated = c["updated_at"] as? String else { continue }
+            let path = "/api/organizations/\(organization)/chat_conversations/\(id)?tree=True&rendering_mode=messages&render_all_tools=true"
+            guard let reply = await reader.fetch(path) else { failure = "连不上 claude.ai"; break }
+            if reply.status == 429 { failure = "请求过于频繁，稍后继续"; break }
+            guard reply.status == 200,
+                  let conversation = (try? JSONSerialization.jsonObject(with: Data(reply.text.utf8))) as? [String: Any] else { continue }
+            if ChatLedger.write(conversation: conversation, id: id) {
+                index[id] = updated
+                wrote = true
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        if wrote { ChatLedger.saveIndex(index) }
+        let remaining = list.count(where: { c in
+            guard let id = c["uuid"] as? String, let updated = c["updated_at"] as? String else { return false }
+            return index[id] != updated
+        })
+        if let failure {
+            chatSync = .failed(failure)
+        } else {
+            chatSync = .done(.now, remaining: remaining)
+        }
+        if wrote { onChatsUpdated?() }
     }
 
     func disconnect() async {
@@ -99,6 +164,7 @@ final class ClaudeAccount {
         usage = nil
         organization = nil
         status = .disconnected
+        chatSync = .idle
         let store = WKWebsiteDataStore.default()
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         let records = await store.dataRecords(ofTypes: types)
@@ -123,10 +189,19 @@ final class ClaudeAccount {
 private final class PageReader: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var httpStatus = 0
+    private var busy = false
     private var finish: ((Bool) -> Void)?
+
+    /// One page at a time: a navigation would cancel a fetch running in the same view.
+    private func enter() async {
+        while busy { try? await Task.sleep(for: .milliseconds(60)) }
+        busy = true
+    }
 
     func read(_ address: String) async -> (status: Int, text: String)? {
         guard let url = URL(string: address) else { return nil }
+        await enter()
+        defer { busy = false }
         let view = webView ?? WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
         webView = view
         view.navigationDelegate = self
@@ -146,6 +221,18 @@ private final class PageReader: NSObject, WKNavigationDelegate {
         guard loaded else { return nil }
         let text = (try? await view.evaluateJavaScript("document.body ? document.body.innerText : ''")) as? String ?? ""
         return (httpStatus, text)
+    }
+
+    /// Runs a same-origin fetch in the page already open on claude.ai; needs a prior `read` of a claude.ai address.
+    func fetch(_ path: String, headers: [String: String] = [:]) async -> (status: Int, text: String)? {
+        await enter()
+        defer { busy = false }
+        guard let view = webView else { return nil }
+        let script = "const r = await fetch(path, {credentials: 'include', headers}); return [r.status, await r.text()];"
+        guard let result = try? await view.callAsyncJavaScript(script, arguments: ["path": path, "headers": headers], contentWorld: .page),
+              let pair = result as? [Any], pair.count == 2,
+              let status = pair[0] as? Int, let text = pair[1] as? String else { return nil }
+        return (status, text)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
