@@ -80,7 +80,7 @@ struct RootView: View {
     private var subtitle: String {
         guard let t = store.lastUpdated else { return "正在读取会话记录…" }
         let scope = store.vendorFilter?.label ?? "全部来源"
-        return "\(scope) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
+        return "\(scope) · \(Fmt.span(store.snapshot.interval)) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -175,20 +175,22 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) { SidebarToday().padding(10) }
+        .safeAreaInset(edge: .bottom) { SidebarSummary().padding(10) }
     }
 }
 
-struct SidebarToday: View {
+/// Totals for the range picked in the toolbar, so switching ranges visibly changes it.
+struct SidebarSummary: View {
     @Environment(UsageStore.self) private var store
 
     var body: some View {
-        let t = store.today
+        let t = store.snapshot.totals
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 AppIconView().frame(width: 18, height: 18)
-                Text("今天").font(.mono(11.5, weight: .semibold))
+                Text(store.range.longLabel).font(.mono(11.5, weight: .semibold)).lineLimit(1)
                 Spacer()
+                Text(Fmt.span(store.snapshot.interval)).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
             }
             Text(Fmt.tokens(t.total))
                 .font(.mono(20, weight: .semibold))

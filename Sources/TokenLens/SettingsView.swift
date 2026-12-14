@@ -32,7 +32,11 @@ struct GeneralSettings: View {
                     TextField("按官方价", value: $settings.planPriceUSD, format: .number.precision(.fractionLength(0...2)))
                         .frame(width: 90).multilineTextAlignment(.trailing)
                 }
-                Text("自动检测读取 ~/.claude.json 里的套餐类型（当前：\(ClaudePlan.detect().label)）。月费填 0 时按官方价（Pro $20、Max 5× $100、Max 20× $200）；通过 App Store / Google Play 订阅时可填实际价格。")
+                Picker("账单日", selection: $settings.planBillingDay) {
+                    Text(autoBillingLabel).tag(0)
+                    ForEach(1...31, id: \.self) { Text("每月 \($0) 日").tag($0) }
+                }
+                Text("自动检测读取 ~/.claude.json 里的套餐类型（当前：\(ClaudePlan.detect().label)）和订阅开始日期。「本期价值」按账单日到下个账单日计算；月费填 0 时按官方价（Pro $20、Max 5× $100、Max 20× $200），通过 App Store / Google Play 订阅时可填实际价格。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("货币与汇率") {
@@ -90,6 +94,11 @@ struct GeneralSettings: View {
         let short = info?["CFBundleShortVersionString"] as? String ?? "dev"
         let build = info?["CFBundleVersion"] as? String
         return "v" + short + (build.map { " (\($0))" } ?? "")
+    }
+
+    private var autoBillingLabel: String {
+        guard let start = ClaudePlan.subscriptionStart() else { return "自动（未检测到，按每月 1 日）" }
+        return "自动（每月 \(Calendar.current.component(.day, from: start)) 日，订阅于 \(start.formatted(date: .numeric, time: .omitted))）"
     }
 
     private var rateCaption: String {

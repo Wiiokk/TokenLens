@@ -258,12 +258,14 @@ struct PlanStatus: Sendable {
     var session: PlanWindow?
     var week: PlanWindow?
     var weekResetKnown = false
-    var monthValue = 0.0
+    /// API-equivalent value of the usage in the current billing period.
+    var periodValue = 0.0
+    var period = DateInterval()
     var lastHit: LimitHit?
     var hits = 0
     var active: Bool { plan != .api && plan != .auto }
     /// How many months of subscription the API-equivalent usage this month is worth.
-    var multiple: Double { monthlyPrice > 0 ? monthValue / monthlyPrice : 0 }
+    var multiple: Double { monthlyPrice > 0 ? periodValue / monthlyPrice : 0 }
 }
 
 @MainActor
@@ -299,6 +301,12 @@ final class UsageStore {
     @ObservationIgnored private var errors: [ApiError] = []
     @ObservationIgnored private var limitHits: [LimitHit] = []
     @ObservationIgnored private var detectedPlan: ClaudePlan = .api
+    @ObservationIgnored private var subscriptionStart: Date?
+    /// The billing day in use: the setting, else the subscription start's day, else the 1st.
+    var billingDay: Int {
+        settings.planBillingDay > 0 ? settings.planBillingDay
+            : subscriptionStart.map { Calendar.current.component(.day, from: $0) } ?? 1
+    }
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var lastBuild = Date.distantPast
     @ObservationIgnored private var cache: [String: FileParse] = [:]
@@ -456,6 +464,7 @@ final class UsageStore {
         errors = result.errors
         limitHits = result.limitHits
         detectedPlan = result.plan
+        subscriptionStart = result.subscriptionStart
         reconciliation = result.reconciliation
 
         var allTime: [String: Int] = [:]
@@ -537,7 +546,7 @@ final class UsageStore {
         let planInput = (limitHits, settings.planOverride == .auto ? detectedPlan : settings.planOverride,
                          settings.planOverride == .auto, settings.planPriceUSD,
                          PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
-                                  at: settings.planCalibratedAt))
+                                  at: settings.planCalibratedAt), billingDay)
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             let now = Date()
@@ -555,7 +564,8 @@ final class UsageStore {
                                                        vendor: vendor, now: now),
                                plan: UsageStore.planStatus(events: events, costs: costs, hits: planInput.0,
                                                            plan: planInput.1, detected: planInput.2,
-                                                           priceUSD: planInput.3, caps: planInput.4, book: book, now: now))
+                                                           priceUSD: planInput.3, caps: planInput.4,
+                                                           billingDay: planInput.5, book: book, now: now))
         }.value
         guard generation == buildGeneration else { return }
         let apply = {
@@ -665,7 +675,7 @@ final class UsageStore {
     /// Five-hour session and weekly windows for Claude Code traffic on the subscription.
     nonisolated static func planStatus(events: [UsageEvent], costs: [Double?], hits: [LimitHit], plan: ClaudePlan,
                                        detected: Bool, priceUSD: Double, caps: PlanCaps = PlanCaps(),
-                                       book: PriceBook, now: Date) -> PlanStatus {
+                                       billingDay: Int = 1, book: PriceBook, now: Date) -> PlanStatus {
         var status = PlanStatus(plan: plan, detected: detected)
         guard plan != .api, plan != .auto else { return status }
         status.monthlyPrice = book.convert(priceUSD > 0 ? priceUSD : plan.monthlyUSD, from: .usd)
@@ -682,8 +692,8 @@ final class UsageStore {
             }
             return (cost, tokens, requests)
         }
-        let month = Calendar.current.dateInterval(of: .month, for: now)!
-        status.monthValue = usage(from: month.start, to: now).0
+        status.period = ClaudePlan.billingPeriod(day: billingDay, now: now)
+        status.periodValue = usage(from: status.period.start, to: now).0
 
         // 5-hour window: opens with the first message after the previous one closed, aligned to the hour.
         let hour: TimeInterval = 3600

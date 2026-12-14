@@ -61,6 +61,8 @@ final class AppSettings {
     var planCapSessionUSD: Double { didSet { save("planCapSessionUSD", planCapSessionUSD) } }
     var planCapWeekUSD: Double { didSet { save("planCapWeekUSD", planCapWeekUSD) } }
     var planCalibratedAt: Date? { didSet { save("planCalibratedAt", planCalibratedAt) } }
+    /// Day of the month the subscription renews; 0 takes it from the subscription start date.
+    var planBillingDay: Int { didSet { save("planBillingDay", planBillingDay) } }
     var harnessPath: String { didSet { save("harnessPath", harnessPath) } }
 
     var rules: [PriceRule] { didSet { saveRules() } }
@@ -105,6 +107,7 @@ final class AppSettings {
         planCapSessionUSD = d.object(forKey: "planCapSessionUSD") as? Double ?? 0
         planCapWeekUSD = d.object(forKey: "planCapWeekUSD") as? Double ?? 0
         planCalibratedAt = d.object(forKey: "planCalibratedAt") as? Date
+        planBillingDay = d.object(forKey: "planBillingDay") as? Int ?? 0
         harnessPath = d.string(forKey: "harnessPath") ?? Self.home + "/.dsh"
         if let data = d.data(forKey: "rules"), let saved = try? JSONDecoder().decode([PriceRule].self, from: data) {
             rules = Pricing.migrate(saved)

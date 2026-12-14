@@ -98,6 +98,7 @@ struct LoadResult: Sendable {
     var errors: [ApiError]
     var limitHits: [LimitHit]
     var plan: ClaudePlan
+    var subscriptionStart: Date?
     var reconciliation: Reconciliation
     /// Cheap fingerprint of the merged data; unchanged means nothing to redraw.
     var signature: String
@@ -216,7 +217,9 @@ enum UsageLoader {
             .sorted { $0.date < $1.date }
         let plan = config.claudeEnabled ? ClaudePlan.detect() : .api
         return LoadResult(events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
-                          errors: errors, limitHits: limitHits, plan: plan, reconciliation: reconciliation,
+                          errors: errors, limitHits: limitHits, plan: plan,
+                          subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
+                          reconciliation: reconciliation,
                           signature: signature + "|\(limitHits.count)")
     }
 

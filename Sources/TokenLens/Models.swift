@@ -126,6 +126,30 @@ enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// When the subscription started (~/.claude.json), which sets the billing day.
+    static func subscriptionStart(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> Date? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let account = obj["oauthAccount"] as? [String: Any],
+              let raw = account["subscriptionCreatedAt"] as? String
+        else { return nil }
+        let (frac, plain) = UsageLoader.makeISO()
+        return frac.date(from: raw) ?? plain.date(from: raw)
+    }
+
+    /// The billing period containing `now` for a plan billed on `day` of each month (clamped to short months).
+    static func billingPeriod(day: Int, now: Date, calendar cal: Calendar = .current) -> DateInterval {
+        func anchor(monthOffset: Int) -> Date {
+            let base = cal.date(byAdding: .month, value: monthOffset, to: cal.dateInterval(of: .month, for: now)!.start)!
+            let days = cal.range(of: .day, in: .month, for: base)!.count
+            return cal.date(byAdding: .day, value: min(max(1, day), days) - 1, to: base)!
+        }
+        var start = anchor(monthOffset: 0)
+        var offset = 0
+        if start > now { offset = -1; start = anchor(monthOffset: -1) }
+        return DateInterval(start: start, end: anchor(monthOffset: offset + 1))
+    }
+
     /// Reads the plan type Claude Code caches in ~/.claude.json (no credentials involved).
     static func detect(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> ClaudePlan {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
@@ -559,6 +583,15 @@ enum Fmt {
         }
         let d = digits ?? (abs(v) >= 1_000 ? 0 : 2)
         return s + v.formatted(.number.precision(.fractionLength(d)))
+    }
+
+    /// "11/1" for a one-day range, "10/3–11/1" otherwise (the interval's end is exclusive).
+    static func span(_ i: DateInterval) -> String {
+        guard i.duration > 0 else { return "" }
+        let f = Date.FormatStyle().month(.defaultDigits).day()
+        let last = i.end.addingTimeInterval(-1)
+        let a = i.start.formatted(f), b = last.formatted(f)
+        return a == b ? a : a + "–" + b
     }
 
     static func percent(_ v: Double, digits: Int = 1) -> String {

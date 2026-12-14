@@ -349,11 +349,13 @@ struct PlanCard: View {
     }
 
     private var valueColumn: some View {
-        column(title: "本月价值", trailing: status.lastHit.map { "触顶 " + Fmt.stamp($0.date) },
+        column(title: "本期价值", trailing: Fmt.span(status.period),
                big: status.monthlyPrice > 0 ? String(format: status.multiple >= 1 ? "%.1f×" : "%.2f×", status.multiple) : "—",
                basis: "订阅费",
                meter: { MeterBar(fraction: min(1, status.multiple / 30), color: Palette.series(4)) },
-               left: "API 等价 " + Fmt.money(status.monthValue), right: "月费 " + Fmt.money(status.monthlyPrice, digits: 0))
+               left: "API 等价 " + Fmt.money(status.periodValue)
+                   + (status.lastHit.map { " · 触顶 " + Fmt.stamp($0.date) } ?? ""),
+               right: "月费 " + Fmt.money(status.monthlyPrice, digits: 0))
             .frame(maxWidth: compact ? .infinity : 240)
     }
 

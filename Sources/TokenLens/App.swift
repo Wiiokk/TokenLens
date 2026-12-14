@@ -61,6 +61,12 @@ struct Entry {
         let snap = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
                                     savings: result.events.map { book.savings($0) }, metas: result.metas,
                                     range: .month, vendor: nil, now: .now, modelOrder: [:], book: book)
+        for r in TimeRange.allCases {
+            let x = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
+                                     savings: result.events.map { book.savings($0) }, metas: result.metas,
+                                     range: r, vendor: nil, now: .now, modelOrder: [:], book: book)
+            print("range \(r.rawValue): \(x.interval.start)–\(x.interval.end) total=\(Fmt.tokens(x.totals.total)) buckets=\(x.buckets.count)")
+        }
         print("month total=\(snap.totals.total) cost=\(Fmt.money(snap.totals.cost)) saved=\(Fmt.money(snap.totals.saved)) unpriced=\(snap.totals.unpriced) avgCtx=\(snap.totals.avgPrompt) p95=\(snap.p95Prompt) feed=\(snap.feed.count) build=\(Int(Date().timeIntervalSince(start) * 1000))ms")
         let t = snap.totals
         print("hidden=\(t.hiddenTokens) hiddenCost=\(Fmt.money(t.hiddenCost)) compactions=\(t.compactions) estimated=\(t.estimatedTokens) thinking=\(t.thinking) webCalls=\(t.webCalls) avgLatency=\(String(format: "%.1f", t.avgLatency))s speed=\(Int(t.outputSpeed))tok/s errors=\(result.errors.count)")
@@ -78,8 +84,10 @@ struct Entry {
         }
         print("  repriced total $\(String(format: "%.2f", repriced))")
         let plan = UsageStore.planStatus(events: result.events, costs: result.events.map { book.cost($0) }, hits: result.limitHits,
-                                         plan: result.plan, detected: true, priceUSD: 0, book: book, now: .now)
-        print("plan=\(plan.plan) hits=\(result.limitHits.map { "\($0.type)@\($0.date) reset \($0.resetsAt)" }) monthValue=\(Fmt.money(plan.monthValue)) x\(String(format: "%.1f", plan.multiple))")
+                                         plan: result.plan, detected: true, priceUSD: 0,
+                                         billingDay: result.subscriptionStart.map { Calendar.current.component(.day, from: $0) } ?? 1,
+                                         book: book, now: .now)
+        print("plan=\(plan.plan) hits=\(result.limitHits.map { "\($0.type)@\($0.date) reset \($0.resetsAt)" }) period=\(plan.period.start)–\(plan.period.end) value=\(Fmt.money(plan.periodValue)) x\(String(format: "%.1f", plan.multiple))")
         if let w = plan.session { print("  5h \(w.start)–\(w.end!) cost=\(Fmt.money(w.cost)) share=\(w.share.map { String(format: "%.2f", $0) } ?? "-")") }
         if let w = plan.week { print("  week \(w.start)–\(w.end.map { "\($0)" } ?? "?") cost=\(Fmt.money(w.cost)) share=\(w.share.map { String(format: "%.2f", $0) } ?? "-")") }
         for e in result.events where e.kind != .request {
@@ -272,7 +280,7 @@ struct MenuBarPanel: View {
     private var planBlock: some View {
         let p = store.plan
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("CLAUDE " + p.plan.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本月 %.1f× 订阅费", p.multiple) : nil)
+            sectionTitle("CLAUDE " + p.plan.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本期 %.1f× 订阅费", p.multiple) : nil)
             HStack(spacing: 12) {
                 gauge("5 小时", p.session, idle: "未开始")
                 gauge("本周", p.week, idle: "无用量")
