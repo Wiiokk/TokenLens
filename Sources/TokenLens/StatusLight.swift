@@ -2,14 +2,23 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// A soft mint dot with a stationary, shallow crescent along its upper-left edge.
+/// The original status light uses one solid color for both the dot and its translucent outline.
+enum StatusLightStyle {
+    static let core: CGFloat = 7
+    static let stroke: CGFloat = 3
+    static let outer = core + stroke
+    static let ringOpacity: CGFloat = 0.3
+    static let halfCycle: CFTimeInterval = 3
+    static let green = NSColor(srgbRed: 12 / 255, green: 163 / 255, blue: 12 / 255, alpha: 1)
+    static let peak = NSColor(srgbRed: 17 / 255, green: 196 / 255, blue: 17 / 255, alpha: 1)
+}
+
 struct StatusDot: View {
     let active: Bool
     static let liveWindow: TimeInterval = 120
     static let labelColor = Color(light: 0x087547, dark: 0x51D999)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionDisabled) private var motionDisabled
-    @Environment(\.colorScheme) private var scheme
 
     static func isLive(_ last: Date?, at date: Date) -> Bool {
         guard let last else { return false }
@@ -17,20 +26,15 @@ struct StatusDot: View {
     }
 
     var body: some View {
-        let dark = scheme == .dark
-        ZStack {
-            Circle().fill(active ? Color(hex: dark ? 0x609982 : 0x6CA38D)
-                                 : Color(hex: dark ? 0x64726B : 0x88958D))
-                .frame(width: 6, height: 6)
+        let tint = active ? Color(nsColor: StatusLightStyle.green) : Palette.other
+        Group {
             if active && !reduceMotion && !motionDisabled {
-                BreathingHalo(dark: dark).frame(width: 8, height: 8)
+                BreathingHalo().frame(width: StatusLightStyle.outer, height: StatusLightStyle.outer)
+            } else {
+                Circle().fill(tint)
+                    .frame(width: StatusLightStyle.core, height: StatusLightStyle.core)
+                    .overlay(Circle().stroke(tint.opacity(StatusLightStyle.ringOpacity), lineWidth: StatusLightStyle.stroke))
             }
-            Path { path in
-                path.move(to: CGPoint(x: 1.12, y: 2.58))
-                path.addQuadCurve(to: CGPoint(x: 2.68, y: 1.07), control: CGPoint(x: 1.35, y: 1.31))
-            }
-            .stroke(.white.opacity(active ? 0.30 : 0.13), style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
-            .frame(width: 6, height: 6)
         }
         .frame(width: 16, height: 16)
         .allowsHitTesting(false)
@@ -38,55 +42,38 @@ struct StatusDot: View {
     }
 }
 
-/// Core Animation composites the small halo without running a SwiftUI frame clock.
 private struct BreathingHalo: NSViewRepresentable {
-    let dark: Bool
-
     func makeNSView(context: Context) -> HaloView { HaloView() }
-    func updateNSView(_ view: HaloView, context: Context) { view.configure(dark: dark) }
+    func updateNSView(_ view: HaloView, context: Context) {}
     static func dismantleNSView(_ view: HaloView, coordinator: ()) { view.stop() }
 }
 
 final class HaloView: NSView {
-    private let glow = CALayer()
-    private var theme: Bool?
+    private let light = CAShapeLayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.masksToBounds = true
-        glow.cornerRadius = 3
-        glow.shadowOffset = .zero
-        glow.shadowRadius = 0.65
-        glow.shadowOpacity = 0.2
-        glow.opacity = 0
-        layer?.addSublayer(glow)
+        light.fillColor = StatusLightStyle.green.cgColor
+        light.strokeColor = StatusLightStyle.green.withAlphaComponent(StatusLightStyle.ringOpacity).cgColor
+        light.lineWidth = StatusLightStyle.stroke
+        layer?.addSublayer(light)
         setAccessibilityElement(false)
     }
 
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func configure(dark: Bool) {
-        guard dark != theme else { return }
-        theme = dark
-        let tint = dark ? NSColor(srgbRed: 0.53, green: 0.86, blue: 0.71, alpha: 1)
-                        : NSColor(srgbRed: 0.19, green: 0.52, blue: 0.39, alpha: 1)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        glow.backgroundColor = tint.cgColor
-        glow.shadowColor = tint.cgColor
-        CATransaction.commit()
-    }
-
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glow.contentsScale = window?.backingScaleFactor ?? 1
-        glow.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
-        glow.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        glow.shadowPath = CGPath(ellipseIn: glow.bounds, transform: nil)
+        light.contentsScale = window?.backingScaleFactor ?? 1
+        light.frame = bounds
+        let core = CGRect(x: light.bounds.midX - StatusLightStyle.core / 2,
+                          y: light.bounds.midY - StatusLightStyle.core / 2,
+                          width: StatusLightStyle.core, height: StatusLightStyle.core)
+        light.path = CGPath(ellipseIn: core, transform: nil)
         CATransaction.commit()
         sync()
     }
@@ -119,16 +106,23 @@ final class HaloView: NSView {
 
     func setBreathing(visible: Bool, foreground: Bool) {
         guard visible && foreground else { stop(); return }
-        guard glow.animation(forKey: "breathe") == nil else { return }
-        let light = CABasicAnimation(keyPath: "opacity")
-        light.fromValue = 0.08
-        light.toValue = 0.9
-        light.duration = 1.65
-        light.autoreverses = true
-        light.repeatCount = .infinity
-        light.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        glow.add(light, forKey: "breathe")
+        guard light.animation(forKey: "breathe") == nil else { return }
+        let pulse = CAAnimationGroup()
+        pulse.animations = [colorChange("fillColor", alpha: 1), colorChange("strokeColor", alpha: StatusLightStyle.ringOpacity)]
+        pulse.duration = StatusLightStyle.halfCycle
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        light.add(pulse, forKey: "breathe")
     }
 
-    func stop() { glow.removeAnimation(forKey: "breathe") }
+    private func colorChange(_ key: String, alpha: CGFloat) -> CABasicAnimation {
+        let change = CABasicAnimation(keyPath: key)
+        change.fromValue = StatusLightStyle.green.withAlphaComponent(alpha).cgColor
+        change.toValue = StatusLightStyle.peak.withAlphaComponent(alpha).cgColor
+        change.duration = StatusLightStyle.halfCycle
+        return change
+    }
+
+    func stop() { light.removeAnimation(forKey: "breathe") }
 }

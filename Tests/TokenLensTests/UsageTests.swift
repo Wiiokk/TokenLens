@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import QuartzCore
@@ -137,14 +138,18 @@ struct UsageTests {
     }
 
     @Test @MainActor func liveHaloAnimatesOnlyWhileVisibleInForeground() throws {
-        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
-        view.configure(dark: true)
-        let halo = try #require(view.layer?.sublayers?.first)
+        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        let halo = try #require(view.layer?.sublayers?.first as? CAShapeLayer)
         view.setBreathing(visible: true, foreground: true)
-        let animation = try #require(halo.animation(forKey: "breathe") as? CABasicAnimation)
-        #expect(animation.keyPath == "opacity")
-        #expect(animation.autoreverses && animation.duration == 1.65)
-        #expect((animation.fromValue as? NSNumber)?.doubleValue ?? 0 < (animation.toValue as? NSNumber)?.doubleValue ?? 0)
+        let animation = try #require(halo.animation(forKey: "breathe") as? CAAnimationGroup)
+        #expect(animation.autoreverses && animation.duration == 3)
+        let tracks = try #require(animation.animations as? [CABasicAnimation])
+        #expect(tracks.compactMap(\.keyPath) == ["fillColor", "strokeColor"])
+        for track in tracks {
+            #expect(track.duration == animation.duration)
+            let alpha: CGFloat = track.keyPath == "fillColor" ? 1 : 0.3
+            #expect((track.fromValue as! CGColor).alpha == alpha && (track.toValue as! CGColor).alpha == alpha)
+        }
         view.setBreathing(visible: true, foreground: false)
         #expect(halo.animationKeys()?.isEmpty != false)
         view.setBreathing(visible: true, foreground: true)
@@ -152,30 +157,38 @@ struct UsageTests {
         #expect(halo.animationKeys()?.isEmpty != false)
     }
 
-    @Test @MainActor func dewdropHasFixedCircularEdgesAtBothBackingScales() throws {
-        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
-        view.configure(dark: true)
+    @Test @MainActor func classicDotHasAUniformCoreAndTranslucentRingAtBothScales() throws {
+        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
         view.layout()
         let layer = try #require(view.layer)
-        let emitter = try #require(layer.sublayers?.first)
-        #expect(emitter.frame == CGRect(x: 1, y: 1, width: 6, height: 6))
-        #expect(emitter.cornerRadius == 3 && layer.masksToBounds)
-        emitter.opacity = 1
+        let dot = try #require(layer.sublayers?.first as? CAShapeLayer)
+        #expect(dot.path?.boundingBox == CGRect(x: 1.5, y: 1.5, width: 7, height: 7))
+        #expect(dot.lineWidth == 3 && dot.shadowOpacity == 0)
+        #expect(dot.fillColor == NSColor(srgbRed: 12/255, green: 163/255, blue: 12/255, alpha: 1).cgColor)
+        #expect(dot.strokeColor?.alpha == 0.3)
         for scale in [1, 2] {
-            let width = 8 * scale, height = 8 * scale
-            let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            let side = 10 * scale
+            let bitmap = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                                bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            layer.render(in: bitmap)
-            let pixels = try #require(bitmap.data?.assumingMemoryBound(to: UInt8.self))
-            let center = (0..<height).map { y in Int(pixels[(y * width + width / 2) * 4 + 3]) }
-            let across = (0..<width).map { x in Int(pixels[((height / 2) * width + x) * 4 + 3]) }
-            #expect(center.filter { $0 >= 190 }.count == 6 * scale)
-            #expect(across.filter { $0 >= 190 }.count == 6 * scale)
-            #expect(center.first! < 35 && center.last! < 35)
-            #expect(pixels[(width * scale + scale) * 4 + 3] < 90)
-            #expect(pixels[3] < 16 && pixels[(width * height - 1) * 4 + 3] < 16)
+            bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale)); layer.render(in: bitmap)
+            let bytes = try #require(bitmap.data?.assumingMemoryBound(to: UInt8.self))
+            func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+                let start = 4 * (y * side + x)
+                return Array(UnsafeBufferPointer(start: bytes + start, count: 4))
+            }
+            let center = pixel(side / 2, side / 2)
+            #expect(center[3] == 255 && center[1] > center[0] && center[1] > center[2])
+            for y in 0..<side { for x in 0..<side {
+                let distance = hypot(Double(x) + 0.5 - Double(side)/2, Double(y) + 0.5 - Double(side)/2)
+                if distance < 2.2 * Double(scale) {
+                    // Core Graphics can round the translucent same-color stroke by one byte.
+                    #expect(zip(pixel(x, y), center).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+                }
+            } }
+            let rim = pixel(0, side / 2)
+            #expect(rim[3] > 50 && rim[3] < 95)
+            #expect(pixel(0, 0)[3] == 0 && pixel(side - 1, side - 1)[3] == 0)
         }
     }
 
