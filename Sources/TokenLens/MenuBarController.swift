@@ -40,7 +40,8 @@ final class MenuBarController: NSObject {
         updateStatus()
     }
 
-    func install(motionDisabled: Bool, openDashboard: @escaping () -> Void, openSettings: @escaping () -> Void) {
+    func install(motionDisabled: Bool, openDashboard: @escaping () -> Void, openSettings: @escaping () -> Void,
+                 openSession: @escaping (ConsentSession) -> Void) {
         self.motionDisabled = motionDisabled
         if motionDisabled { statusRoll.finish() }
         guard !installed else { return }
@@ -49,6 +50,8 @@ final class MenuBarController: NSObject {
             self?.navigate(openDashboard)
         }, onSettings: { [weak self] in
             self?.navigate(openSettings)
+        }, onSession: { [weak self] destination in
+            self?.navigate { openSession(destination) }
         })
         .environment(store).environment(settings).environment(\.motionDisabled, motionDisabled)
         .onExitCommand { [weak self] in self?.popover.performClose(nil) }
@@ -129,7 +132,7 @@ struct MenuBarInstaller: View {
             controller.install(motionDisabled: motionDisabled, openDashboard: {
                 openWindow(id: "dashboard")
                 WindowKeeper.shared.bringForward()
-            }, openSettings: { openSettings() })
+            }, openSettings: { openSettings() }, openSession: { openWindow(value: $0) })
         }
     }
 }

@@ -15,13 +15,14 @@ extension UsageEvent {
 struct AnalysisRecord: Identifiable, Sendable {
     let id: String
     let event: UsageEvent
-    let cost: Double?
+    let charge: LedgerCharge
+    var cost: Double? { charge.known }
     let parts: [CostPart]
     let title: String
 
     var modelKey: String { event.vendor.rawValue + "|" + event.model }
     var feed: FeedItem { feed(saved: 0) }
-    func feed(saved: Double) -> FeedItem { UsageStore.feedItem(event, id: id, cost: cost, saved: saved) }
+    func feed(saved: Double) -> FeedItem { UsageStore.feedItem(event, id: id, cost: charge, saved: saved) }
 }
 
 enum FlowMetric: String, CaseIterable, Identifiable, Sendable {
@@ -114,8 +115,9 @@ struct FlowGraph: Sendable {
         var raw: [FlowPair: [CostCategory: Double]] = [:]
         var projectWeights: [String: Double] = [:], modelWeights: [String: Double] = [:]
         var modelNames: [String: String] = [:]
-        for record in records {
-            if record.cost == nil { graph.unpriced += 1 }
+        for (index, record) in records.enumerated() {
+            if index.isMultiple(of: 256), Task.isCancelled { return FlowGraph() }
+            if record.charge.incomplete { graph.unpriced += 1 }
             let key = FlowPair(project: record.event.project, model: record.modelKey)
             var total = 0.0
             func add(_ category: CostCategory, _ amount: Double) {
@@ -235,7 +237,7 @@ struct WeeklyReport: Sendable {
         return String(format: "较上一等长时段 %@%.1f%%", delta >= 0 ? "+" : "", delta)
     }
 
-    static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta],
+    static func build(events: [UsageEvent], costs: [LedgerCharge], metas: [String: SessionMeta],
                       vendor: Vendor?, book: PriceBook, now: Date, calendar: Calendar = .current) -> WeeklyReport {
         var report = WeeklyReport()
         let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now))!
@@ -246,7 +248,9 @@ struct WeeklyReport: Sendable {
         let previousStart = start.addingTimeInterval(-report.interval.duration)
         var projects: [String: Int] = [:], models: [String: Int] = [:], sessions: [String: Int] = [:]
         var days: [Date: Int] = [:], hours: [Int: Int] = [:]
-        for (i, e) in events.enumerated() where vendor == nil || e.vendor == vendor {
+        for (i, e) in events.enumerated() {
+            if i.isMultiple(of: 512), Task.isCancelled { return WeeklyReport() }
+            guard vendor == nil || e.vendor == vendor else { continue }
             if e.date >= previousStart && e.date < start {
                 report.previous.add(e, cost: costs[i]); report.hasPrevious = true
             }
@@ -317,30 +321,52 @@ struct ExplorationSnapshot: Sendable {
     var insight: ChangeInsight?
     var weekly = WeeklyReport()
 
-    static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta],
-                      interval: DateInterval, vendor: Vendor?, book: PriceBook, now: Date, client: Client? = nil) -> ExplorationSnapshot {
-        var result = ExplorationSnapshot()
-        var current: [String: Int] = [:], previous: [String: Int] = [:]
+    /// The request list needs detail rows. Date changes on the dashboard only need a small project comparison.
+    static func recordIndex(events: [UsageEvent], costs: [LedgerCharge], metas: [String: SessionMeta],
+                            interval: DateInterval, vendor: Vendor?, book: PriceBook, now: Date, client: Client?) -> Self {
+        var result = Self()
         var amount = PricedAmount()
+        let lo = events.partitioningIndex { $0.date >= interval.start }
+        let hi = events.partitioningIndex { $0.date >= min(interval.end, now) }
+        for i in lo..<max(lo, hi) {
+            if i.isMultiple(of: 256), Task.isCancelled { return Self() }
+            let event = events[i]
+            guard vendor == nil || event.vendor == vendor else { continue }
+            amount.add(costs[i])
+            result.recordTokens += event.total
+            result.records.append(record(event, index: i, cost: costs[i], metas: metas, book: book))
+        }
+        result.newestRequests = .newestFirst(records: result.records, tokens: result.recordTokens, amount: amount,
+                                              book: book, scope: .init(interval: interval, vendor: vendor, client: client, currency: book.display))
+        return result
+    }
+
+    static func changeInsight(events: [UsageEvent], interval: DateInterval, vendor: Vendor?, now: Date) -> ChangeInsight? {
         let elapsedEnd = min(interval.end, now)
         let duration = max(0, elapsedEnd.timeIntervalSince(interval.start))
-        let priorStart = interval.start.addingTimeInterval(-duration)
-        for (i, e) in events.enumerated() where vendor == nil || e.vendor == vendor {
-            if e.date >= priorStart && e.date < interval.start { previous[e.project, default: 0] += e.total }
-            guard e.date >= interval.start && e.date < elapsedEnd else { continue }
-            amount.add(costs[i])
-            current[e.project, default: 0] += e.total
-            result.records.append(record(e, index: i, cost: costs[i], metas: metas, book: book))
+        let start = interval.start.addingTimeInterval(-duration)
+        let lo = events.partitioningIndex { $0.date >= start }
+        let hi = events.partitioningIndex { $0.date >= elapsedEnd }
+        var current: [String: Int] = [:], previous: [String: Int] = [:]
+        for i in lo..<max(lo, hi) {
+            if i.isMultiple(of: 512), Task.isCancelled { return nil }
+            let event = events[i]
+            guard vendor == nil || event.vendor == vendor else { continue }
+            if event.date < interval.start { previous[event.project, default: 0] += event.total }
+            else { current[event.project, default: 0] += event.total }
         }
-        result.recordTokens = current.values.reduce(0, +)
-        result.newestRequests = .newestFirst(records: result.records, tokens: result.recordTokens, amount: amount,
-                                              book: book, scope: .init(interval: interval, vendor: vendor, client: client))
-        let projects = Set(current.keys).union(previous.keys)
-        result.insight = projects.lazy.map {
+        return Set(current.keys).union(previous.keys).lazy.map {
             ChangeInsight(project: $0, current: current[$0, default: 0], previous: previous[$0, default: 0])
         }.filter { $0.delta != 0 }.min {
             abs($0.delta) == abs($1.delta) ? $0.project < $1.project : abs($0.delta) > abs($1.delta)
         }
+    }
+
+    static func build(events: [UsageEvent], costs: [LedgerCharge], metas: [String: SessionMeta],
+                      interval: DateInterval, vendor: Vendor?, book: PriceBook, now: Date, client: Client? = nil) -> ExplorationSnapshot {
+        var result = recordIndex(events: events, costs: costs, metas: metas, interval: interval, vendor: vendor,
+                                 book: book, now: now, client: client)
+        result.insight = changeInsight(events: events, interval: interval, vendor: vendor, now: now)
         result.tokenFlow = FlowGraph.build(records: result.records, metric: .tokens)
         result.costFlow = FlowGraph.build(records: result.records, metric: .cost)
         result.weekly = WeeklyReport.build(events: events, costs: costs, metas: metas, vendor: vendor, book: book, now: now)
@@ -348,9 +374,9 @@ struct ExplorationSnapshot: Sendable {
         return result
     }
 
-    static func record(_ e: UsageEvent, index: Int, cost: Double?, metas: [String: SessionMeta], book: PriceBook) -> AnalysisRecord {
+    static func record(_ e: UsageEvent, index: Int, cost: LedgerCharge, metas: [String: SessionMeta], book: PriceBook) -> AnalysisRecord {
         AnalysisRecord(id: e.ledgerID(at: index),
-                       event: e, cost: cost, parts: book.components(e) ?? [], title: metas[e.sessionId]?.title ?? "未命名会话")
+                       event: e, charge: cost, parts: book.knownComponents(e, charge: cost), title: metas[e.sessionId]?.title ?? "未命名会话")
     }
 }
 
@@ -364,11 +390,13 @@ struct SessionTimeline: Sendable {
     var requests: [AnalysisRecord] { records.filter { !$0.event.kind.isHidden && $0.event.client != .chat } }
     var measuredRequests: Int { totals.requests - estimatedReplies }
 
-    static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta], compactions: [Compaction],
-                      sessionID: String, interval: DateInterval?, vendor: Vendor?, book: PriceBook) -> SessionTimeline {
+    static func build(events: [UsageEvent], costs: [LedgerCharge], metas: [String: SessionMeta], compactions: [Compaction],
+                      sessionID: String, interval: DateInterval?, vendor: Vendor?, book: PriceBook,
+                      client: Client? = nil) -> SessionTimeline {
         var result = SessionTimeline()
-        for (i, e) in events.enumerated() where e.sessionId == sessionID {
-            guard (vendor == nil || e.vendor == vendor),
+        for (i, e) in events.enumerated() {
+            if i.isMultiple(of: 512), Task.isCancelled { return SessionTimeline() }
+            guard e.sessionId == sessionID, client == nil || e.client == client, vendor == nil || e.vendor == vendor,
                   interval.map({ e.date >= $0.start && e.date < $0.end }) ?? true else { continue }
             result.records.append(ExplorationSnapshot.record(e, index: i, cost: costs[i], metas: metas, book: book))
             result.totals.add(e, cost: costs[i])

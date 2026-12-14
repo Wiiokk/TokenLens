@@ -15,7 +15,7 @@ struct LiveClockTests {
         }
         let rows = [event(-3700, "old"), event(-899, "last"), event(-1, "hidden", .background),
                     event(1, "other", .request, .anthropic), event(7200, "future")]
-        let costs: [Double?] = Array(repeating: 1, count: rows.count)
+        let costs: [LedgerCharge] = Array(repeating: .complete(1), count: rows.count)
         let savings = Array(repeating: 0.0, count: rows.count)
         func read(_ offset: Double, after previous: Double? = nil, last: FeedItem? = nil) -> Pulse {
             UsageStore.pulse(events: rows, costs: costs, savings: savings, vendor: .openai,

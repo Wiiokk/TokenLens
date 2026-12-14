@@ -208,8 +208,10 @@ struct HomeAllowanceCard: View {
         VStack(alignment: .leading, spacing: 8) {
             if isChatGPT {
                 let plan = store.reportedQuotas.first?.snapshot.planLabel ?? "套餐未识别"
-                let date = store.currentAccountLimits?.observedAt ?? store.reportedQuotas.first?.snapshot.observedAt
-                Text(plan + (date.map { " · 读取于 " + $0.formatted(date: .abbreviated, time: .standard) } ?? ""))
+                let reports = store.reportedQuotas
+                let date = reports.map(\.snapshot.observedAt).max() ?? store.currentAccountLimits?.observedAt
+                let account = store.currentAccountLimits?.accountKey ?? reports.first?.snapshot.accountKey
+                Text(plan + (account.map { " · 账户 " + String($0.prefix(6)) } ?? "") + (date.map { " · 读取于 " + $0.formatted(date: .abbreviated, time: .standard) } ?? ""))
                     .font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary)
             } else if store.plan.active {
                 claudeValue
@@ -268,7 +270,7 @@ struct HomeAllowanceCard: View {
 
     private var coverageNote: String {
         if isChatGPT {
-            return "额度池按服务端标识展示。点刷新可读取所选 Codex 目录的当前账户。下方 Token 和金额来自本机日志；聊天与 Codex 的共用范围可在 ChatGPT 设置中核对。"
+            return "点刷新可核对所选 Codex 目录的登录账户。直读和本机快照按同一账户与额度池取最新值。下方 Token 和金额来自本机日志；聊天与 Codex 的共用范围可在 ChatGPT 设置中核对。"
         }
         switch store.account.status {
         case .needsLogin:

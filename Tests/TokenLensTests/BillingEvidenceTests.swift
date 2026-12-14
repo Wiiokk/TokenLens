@@ -114,7 +114,7 @@ struct BillingEvidenceTests {
         let book = PriceBook(officialRules: [Pricing.terra61], usdToCny: 7, display: .cny)
         let cost = try #require(book.cost(event))
         #expect(abs(cost - (0.005 + 0.00007)) < 1e-12)
-        let report = WeeklyReport.build(events: after.events, costs: [cost], metas: [:], vendor: .openai,
+        let report = WeeklyReport.build(events: after.events, costs: [LedgerCharge(cost)], metas: [:], vendor: .openai,
                                         book: book, now: date.addingTimeInterval(60))
         #expect(report.directWebCalls == 1 && report.totals.cost == cost)
         try store.unlink(receipt, from: "cx|r")

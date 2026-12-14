@@ -128,14 +128,17 @@ struct BoostTests {
         snapshot.interval = DateInterval(start: start, duration: 30)
         let first = row("1"), second = row("2", at: 3)
         snapshot.totals.add(first, cost: 1)
-        snapshot.boostBasis["1"] = BoostBasis(tokens: first.total, cost: 1)
+        snapshot.boostBasis["1"] = BoostBasis(tokens: first.total, cost: .complete(1))
         var counter = BoostCounter(start: start, scope: .all)
         counter.append([first, second, row("later", at: 30)].compactMap {
-            BoostReading($0, scope: .all, since: start, cost: 1)
+            BoostReading($0, scope: .all, since: start, cost: .complete(1))
         }, at: start.addingTimeInterval(4))
         let preview = BoostProjection(snapshot: snapshot, pending: counter.outstanding)
         #expect(preview.tokens == 140 && preview.amount.value == 2)
         #expect(snapshot.totals.total == 70)
+        snapshot.pricingRevision += 1
+        let repriced = BoostProjection(snapshot: snapshot, pending: counter.outstanding)
+        #expect(repriced.tokens == 140 && repriced.amount == PricedAmount(value: 1, pricedRecords: 1, unpriced: 1))
     }
 
     @Test func laterClaudeBlocksReplacePricedOrUnpricedBasisUntilTheDashboardCatchesUp() throws {
@@ -144,7 +147,7 @@ struct BoostTests {
         let scope = UsageScope.vendor(.anthropic)
         let book = PriceBook(rules: [], usdToCny: 7, display: .usd)
         func dashboard(_ event: UsageEvent, cost: Double?, since: Date?) -> Snapshot {
-            UsageStore.build(events: [event], costs: [cost], savings: [0], metas: [:], range: .today,
+            UsageStore.build(events: [event], costs: [LedgerCharge(cost)], savings: [0], metas: [:], range: .today,
                              vendor: .anthropic, now: start.addingTimeInterval(12), modelOrder: [:], book: book, boostStart: since)
         }
         #expect(dashboard(first, cost: 1, since: nil).boostBasis.isEmpty)
@@ -152,7 +155,7 @@ struct BoostTests {
         let stale = dashboard(first, cost: 1, since: start)
         var counter = BoostCounter(start: start, scope: scope)
         counter.reconcile(sorted: [first], scannedFrom: start)
-        let reading = try #require(BoostReading(next, scope: scope, since: start, cost: 2))
+        let reading = try #require(BoostReading(next, scope: scope, since: start, cost: .complete(2)))
         counter.append([reading], at: next.date)
         let preview = BoostProjection(snapshot: stale, pending: counter.outstanding)
         #expect(preview.tokens == 90 && preview.amount == PricedAmount(value: 2, pricedRecords: 1))
@@ -280,7 +283,7 @@ struct BoostTests {
         #expect(incomplete.isEmpty)
         try stream.write(contentsOf: Data("\n".utf8))
         let rows = await read()
-        #expect(rows.count == 1 && rows[0].tokens == 120 && rows[0].id == "cx|test" && rows[0].cost != nil)
+        #expect(rows.count == 1 && rows[0].tokens == 120 && rows[0].id == "cx|test" && rows[0].cost.known != nil)
         let repeated = await read()
         #expect(repeated.isEmpty)
         let duplicate = #"{"type":"event_msg","timestamp":"2026-12-09T09:15:12Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120},"last_token_usage":{"input_tokens":100,"output_tokens":20}}}}"#
@@ -291,8 +294,8 @@ struct BoostTests {
 
     @Test func cumulativeChartMatchesTheBucketUnderThePointer() {
         var first = Bucket(date: start), last = Bucket(date: start.addingTimeInterval(7200))
-        first.add(row("a"), cost: 0.1, saved: 0, light: true)
-        last.add(row("b", tokens: 140), cost: nil, saved: 0, light: true)
+        first.add(row("a"), cost: .complete(0.1), saved: 0, light: true)
+        last.add(row("b", tokens: 140), cost: .unknown, saved: 0, light: true)
         let series = CumulativeSeries([first, Bucket(date: start.addingTimeInterval(3600)), last])
         #expect(series.points.map(\.total) == [70, 70, 210])
         #expect(series.points.map(\.added) == [70, 0, 140])

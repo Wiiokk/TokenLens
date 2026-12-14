@@ -141,6 +141,8 @@ struct RootView: View {
     @ViewState private var sessionFilter = SessionLogFilter()
     @ViewState private var sessionBrowser = SessionBrowserState()
 
+    private struct AnalysisLoad: Equatable { let page: Page; let generation: Int }
+
     private var suppressMotion: Bool { motionDisabled || reduceMotion || lowPower }
 
     var body: some View {
@@ -166,6 +168,9 @@ struct RootView: View {
             .onGeometryChange(for: Bool.self) { proxy in
                 proxy.size.width < 900
             } action: { compactToolbar = $0 }
+        }
+        .task(id: AnalysisLoad(page: page, generation: store.analysisGeneration)) {
+            await store.prepareAnalysis(for: page)
         }
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -216,10 +221,16 @@ struct RootView: View {
                 recentRequestID = row.id
                 page = .requests
             }.pageArrival()
-        case .requests: RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser)
+        case .requests:
+            if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
+            else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser) }
         case .trends: TrendsPage().pageArrival()
-        case .flow: FlowPage()
-        case .execution: ExecutionPage().pageArrival()
+        case .flow:
+            if store.flowsGeneration < 0 { ProgressView("正在整理用量流向…") }
+            else { FlowPage() }
+        case .execution:
+            if store.executionGeneration < 0 { ProgressView("正在整理执行记录…") }
+            else { ExecutionPage().pageArrival() }
         case .models: ModelsPage()
         case .projects: ProjectsPage()
         case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
@@ -293,7 +304,8 @@ struct RootView: View {
             } label: {
                 Label("导出", systemImage: "square.and.arrow.up")
             }
-            .help("导出 CSV")
+            .disabled(!store.pricingIsCurrent)
+            .help(store.pricingIsCurrent ? "导出 CSV" : "正在更新费用")
         }
 
         ToolbarItem(id: "tokenlens.refresh", placement: .primaryAction) {

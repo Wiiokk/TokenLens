@@ -127,11 +127,11 @@ struct Entry {
         }
         let book = settings.priceBook
         let start = Date()
-        let snap = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
+        let snap = UsageStore.build(events: result.events, costs: result.events.map { book.charge($0) },
                                     savings: result.events.map { book.savings($0) }, metas: result.metas,
                                     range: .month, vendor: nil, now: .now, modelOrder: [:], book: book)
         for r in TimeRange.allCases {
-            let x = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
+            let x = UsageStore.build(events: result.events, costs: result.events.map { book.charge($0) },
                                      savings: result.events.map { book.savings($0) }, metas: result.metas,
                                      range: r, vendor: nil, now: .now, modelOrder: [:], book: book)
             print("range \(r.rawValue): \(x.interval.start)–\(x.interval.end) total=\(Fmt.tokens(x.totals.total)) buckets=\(x.buckets.count)")
@@ -152,14 +152,14 @@ struct Entry {
             print("  \(m) reported=$\(String(format: "%.2f", t.reportedUSD)) repriced=$\(String(format: "%.2f", ours))")
         }
         print("  repriced total $\(String(format: "%.2f", repriced))")
-        let plan = UsageStore.planStatus(events: result.events, costs: result.events.map { book.cost($0) }, hits: result.limitHits,
+        let plan = UsageStore.planStatus(events: result.events, costs: result.events.map { book.charge($0) }, hits: result.limitHits,
                                          plan: result.plan, detected: true, priceUSD: 0,
                                          billingDay: result.subscriptionStart.map { Calendar.current.component(.day, from: $0) } ?? 1,
                                          official: UsageStore.officialUsage(nil, samples: result.planSamples),
                                          book: book, now: .now)
         let perPoint = plan.week.flatMap { w in (w.share ?? 0) > 0 ? w.cost / (w.share! * 100) : nil }
         print("plan samples: \(result.planSamples.count) latest: \(result.planSamples.last.map { "\($0.date) 5h=\($0.fiveHour ?? -1) 7d=\($0.sevenDay ?? -1)" } ?? "-") costPerPoint=\(perPoint ?? -1)")
-        for u in UsageStore.untrackedQuota(samples: result.planSamples, events: result.events, costs: result.events.map { book.cost($0) }, costPerPoint: perPoint, now: .now) {
+        for u in UsageStore.untrackedQuota(samples: result.planSamples, events: result.events, costs: result.events.map { book.charge($0) }, costPerPoint: perPoint, now: .now) {
             print("untracked: \(Fmt.stamp(u.from)) -> \(Fmt.stamp(u.to)) rise=\(u.rise) explained=\(String(format: "%.1f", u.explained))")
         }
         print("plan=\(plan.plan) hits=\(result.limitHits.map { "\($0.type)@\($0.date) reset \($0.resetsAt)" }) period=\(plan.period.start)–\(plan.period.end) value=\(Fmt.money(plan.periodValue)) x\(String(format: "%.1f", plan.multiple))")
@@ -171,7 +171,7 @@ struct Entry {
         for m in snap.models {
             print("  \(m.vendor.label)\t\(m.model)\t\(m.name)\ttokens=\(m.tokens)\tin=\(m.totals.input) read=\(m.totals.cacheRead) write=\(m.totals.cacheWrite) out=\(m.output)\treq=\(m.requests)\tcost=\(Fmt.money(m.cost))")
         }
-        let every = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
+        let every = UsageStore.build(events: result.events, costs: result.events.map { book.charge($0) },
                                      savings: result.events.map { book.savings($0) }, metas: result.metas,
                                      range: .all, vendor: nil, now: .now, modelOrder: [:], book: book)
         for s in every.sessions {
@@ -229,6 +229,21 @@ struct TokenLensApp: App {
             }
         }
 
+        WindowGroup("会话详情", for: ConsentSession.self) { $destination in
+            if let destination {
+                let signal = store.activeAgents.first { $0.destination == destination }
+                SessionTimelineView(sessionID: destination.ledgerID,
+                                    title: signal?.displayName ?? store.sessionTitle(destination.ledgerID),
+                                    fullSession: true, activitySession: destination)
+                    .environment(store).environment(settings)
+                    .defaultAppStorage(AppPreferences.defaults)
+                    .preferredColorScheme(settings.theme.scheme)
+            }
+        }
+        .windowResizability(.contentSize)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+
         Settings {
             SettingsView()
                 .defaultAppStorage(AppPreferences.defaults)
@@ -262,6 +277,7 @@ struct PageCommands: Commands {
 struct MenuBarPanel: View {
     var onOpen: (() -> Void)? = nil
     var onSettings: (() -> Void)? = nil
+    var onSession: ((ConsentSession) -> Void)? = nil
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.openWindow) private var openWindow
@@ -270,7 +286,11 @@ struct MenuBarPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            if !store.activeAgents.isEmpty { ConsentList(sessions: store.activeAgents) }
+            if !store.activeAgents.isEmpty {
+                ConsentList(sessions: store.activeAgents) { destination in
+                    if let onSession { onSession(destination) } else { openWindow(value: destination) }
+                }
+            }
             todayBlock
             vendorBar
             if settings.homeProvider == .chatgpt { codexPlanBlock }
@@ -288,7 +308,7 @@ struct MenuBarPanel: View {
             }
             liveBlock
             weekBlock
-            monthBlock
+            if store.pricingIsCurrent { monthBlock } else { Text("正在更新本月费用").font(.caption).foregroundStyle(.secondary) }
         }
         .padding(14)
         .environment(\.boostCounting, store.boost.enabled)
@@ -544,7 +564,7 @@ struct MenuBarPanel: View {
                 if let forecast = m.forecast {
                     RollingNumber("月底预计 " + Fmt.money(forecast), value: forecast).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 } else if m.amount.unpriced > 0 {
-                    RollingNumber("\(m.amount.unpriced) 条缺价", value: Double(m.amount.unpriced)).font(.mono(10)).foregroundStyle(.secondary)
+                    RollingNumber("\(m.amount.unpriced) 条待核", value: Double(m.amount.unpriced)).font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
             if budget > 0 && !m.amount.entirelyUnpriced {

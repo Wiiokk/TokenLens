@@ -95,17 +95,11 @@ private struct ExecutionWorkspace: View {
     let scope: String
     var sessionID: String? = nil
     @Environment(UsageStore.self) private var store
-    private var consentSpans: [ConsentSpan] {
-        let interval = store.snapshot.interval
-        return store.consent.spans.filter {
-            store.acceptsActivity($0.signal.client) && $0.signal.visible(in: store.scope)
-                && (sessionID == nil || $0.signal.session == sessionID)
-                && $0.end >= interval.start && $0.signal.since < interval.end
-        }.map { span in
-            var signal = span.signal
-            signal.since = max(signal.since, interval.start)
-            return ConsentSpan(signal: signal, end: min(span.end, interval.end))
-        }
+    @ViewState private var waitResult: (query: ConsentHistoryQuery, rows: [ConsentSpan])?
+    private var waitQuery: ConsentHistoryQuery {
+        ConsentHistoryQuery(spans: store.consent.spans.filter { store.acceptsActivity($0.signal.client) },
+                            scope: store.scope, interval: store.snapshot.interval,
+                            sessionID: sessionID, revision: store.analysisGeneration)
     }
     @ViewState private var section: ExecutionSection = .turns
     @ViewState private var selectedSession: ExecutionSessionSelection?
@@ -120,7 +114,7 @@ private struct ExecutionWorkspace: View {
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
                     }
                 }.fixedSize(horizontal: false, vertical: true)
-                let waits = consentSpans
+                let waits = waitResult?.query == waitQuery ? waitResult?.rows ?? [] : []
                 if !waits.isEmpty && section == .turns { ConsentScoreCard(spans: waits) }
                 if snapshot.turns.isEmpty && snapshot.activities.isEmpty {
                     if waits.isEmpty || section != .turns {
@@ -135,6 +129,12 @@ private struct ExecutionWorkspace: View {
                 }
                 ExecutionCoverageCard(snapshot: snapshot)
             }.padding(14)
+        }
+        .task(id: waitQuery) {
+            let query = waitQuery
+            let rows = await store.consentHistory(query)
+            guard !Task.isCancelled else { return }
+            waitResult = (query, rows)
         }
         .sheet(item: $selectedSession) { selection in ExecutionSessionView(sessionID: selection.id) }
     }
@@ -237,7 +237,7 @@ struct ExecutionScoreCard: View {
             Text(turn.isPartial ? "此轮跨出筛选范围，用量只含范围内响应；完整耗时不进入汇总。时间片段保留记录的起止时间。" : "时间轨道允许并行重叠；空白仅代表未归因，不等同于模型思考。首 Token 等待是轮次级读数。")
                 .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if turn.totals.unpriced > 0 {
-                RollingNumber("\(turn.totals.unpriced) 条响应未定价，金额只含已定价部分。")
+                RollingNumber("\(turn.totals.unpriced) 条记录金额待核，已知分项已计入。")
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
         }
@@ -534,8 +534,10 @@ struct ExecutionHealthCard: View {
                 Button(turnPoint == nil ? "回到最新" : "回到本轮") { pinned = nil }
             }
             Button("请求详情") {
-                detail = store.exploration.records.first { $0.id == point.id }
-                detailUnavailable = detail == nil
+                Task {
+                    detail = await store.analysisRecord(id: point.id)
+                    detailUnavailable = detail == nil
+                }
             }
         }.controlSize(.small)
     }
@@ -852,7 +854,7 @@ private struct ExecutionMatrixCard: View {
                 }.pickerStyle(.menu).labelsHidden().frame(width: 155)
             }
             if metric == .cost && snapshot.coverage.unpriced > 0 {
-                RollingNumber("\(snapshot.coverage.unpriced) 条响应未定价；带 * 的金额仅含已定价记录。")
+                RollingNumber("\(snapshot.coverage.unpriced) 条响应金额待核。带 * 的金额仅含已核分项。")
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
             if staticPreview {
@@ -895,7 +897,7 @@ private struct ExecutionMatrixCard: View {
         return metric.text(cell) + (cell.unpriced > 0 && metric == .cost ? "*" : "")
     }
     private func sampleText(_ cell: ExecutionMatrixCell) -> String {
-        "n=\(metric.samples(cell))" + (metric == .cost ? " 已定价" : "")
+        "n=\(metric.samples(cell))" + (metric == .cost ? " 含已核金额" : "")
     }
     @ViewBuilder private func matrixCell(_ model: String, effort: String) -> some View {
         if let cell = snapshot.matrix.first(where: { $0.model == model && $0.effort == effort }) {
@@ -948,7 +950,7 @@ struct ExecutionCoverageCard: View {
                 coverageItem("轮次关联", coverage.linkedResponses, coverage.responses)
                 coverageItem("上下文上限", coverage.contextResponses, coverage.responses)
                 coverageItem("活动起止", coverage.positionedActivities, coverage.activities)
-                coverageItem("已定价", coverage.pricedResponses, coverage.responses)
+                coverageItem("完整计价", coverage.pricedResponses, coverage.responses)
             }
             if expanded {
                 RollingNumber("缺少总耗时 \(max(0, coverage.turns - coverage.timedTurns)) 轮；首 Token \(max(0, coverage.turns - coverage.firstTokenTurns)) 轮；未关联响应 \(max(0, coverage.responses - coverage.linkedResponses)) 条；未定价 \(max(0, coverage.unpriced)) 条。")

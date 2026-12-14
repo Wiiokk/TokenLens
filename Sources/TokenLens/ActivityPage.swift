@@ -81,7 +81,7 @@ struct ActivityPage: View {
                         if let h = hovered {
                             let from = String(format: "%02d:%02d", h.hour, h.slot % 2 * 30)
                             let to = String(format: "%02d:%02d", (h.slot + 1) / 2, (h.slot + 1) % 2 * 30)
-                            activityReadout("周\(weekdays[h.weekday]) \(from)–\(to)", tokens: h.tokens, requests: h.requests, cost: h.cost)
+                            activityReadout("周\(weekdays[h.weekday]) \(from)–\(to)", tokens: h.tokens, requests: h.requests, amount: h.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else {
                             Text("把指针放在格子上查看详情").font(.mono(11)).foregroundStyle(.secondary)
@@ -110,7 +110,7 @@ struct ActivityPage: View {
                         .frame(height: 14 + 7 * CalendarCanvas.cell)
                     HStack {
                         if let d = hoveredDay {
-                            activityReadout(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)), tokens: d.tokens, requests: d.requests, cost: d.cost)
+                            activityReadout(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)), tokens: d.tokens, requests: d.requests, amount: d.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else {
                             Text("点击日期回放当天的项目与会话").font(.mono(11)).foregroundStyle(.secondary)
@@ -143,14 +143,14 @@ func heatColor(_ v: Double, peak: Double) -> Color {
     v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * sqrt(v / peak))
 }
 
-private func activityReadout(_ time: String, tokens: Int, requests: Int, cost: Double) -> some View {
+private func activityReadout(_ time: String, tokens: Int, requests: Int, amount: PricedAmount) -> some View {
     HStack(spacing: 0) {
         Text(time + " · ")
         RollingNumber(Fmt.tokens(tokens), value: Double(tokens))
         Text(" · ")
         RollingNumber("\(requests) 次", value: Double(requests))
         Text(" · ")
-        RollingNumber(Fmt.money(cost), value: cost)
+        RollingNumber(Fmt.coveredMoney(amount), value: amount.entirelyUnpriced ? nil : amount.value)
     }.accessibilityElement(children: .combine)
 }
 

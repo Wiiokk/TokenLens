@@ -9,7 +9,6 @@ struct WeeklyReportSheet: View {
     @ViewState private var error: String?
     @ViewState private var saved = false
     @ViewState private var report: WeeklyReport?
-    private var frozen: WeeklyReport { report ?? store.exploration.weekly }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -26,12 +25,16 @@ struct WeeklyReportSheet: View {
                 Toggle("会话标题", isOn: $privacy.sessions)
                 Toggle("金额", isOn: $privacy.amounts)
                 Spacer()
-                Button("保存 PNG…", action: save).buttonStyle(.glassProminent)
+                Button("保存 PNG…", action: save).buttonStyle(.glassProminent).disabled(report == nil)
             }.font(.mono(11)).toggleStyle(.checkbox)
-            ScrollView {
-                WeeklyReportCard(presentation: ReportPresentation(report: frozen, privacy: privacy), dark: scheme == .dark)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .padding(.bottom, 6)
+            if let report {
+                ScrollView {
+                    WeeklyReportCard(presentation: ReportPresentation(report: report, privacy: privacy), dark: scheme == .dark)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .padding(.bottom, 6)
+                }
+            } else {
+                ProgressView("正在生成周报…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack {
                 Label("仅保存本地图片；不包含记录路径或对话正文。", systemImage: "lock.shield")
@@ -40,13 +43,18 @@ struct WeeklyReportSheet: View {
             }.font(.mono(10)).foregroundStyle(.secondary)
         }
         .padding(18).frame(width: 780, height: 690)
-        .onAppear { if report == nil { report = store.exploration.weekly } }
+        .task(id: store.analysisGeneration) {
+            guard report == nil, store.appliedRevision == store.revision else { return }
+            guard let current = await store.weeklyReport(), !Task.isCancelled else { return }
+            report = current
+        }
         .alert("无法保存周报", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("好") { error = nil }
         } message: { Text(error ?? "") }
     }
 
     private func save() {
+        guard let frozen = report else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = "TokenLens-周报-\(frozen.generatedAt.formatted(.iso8601.year().month().day().dateSeparator(.dash))).png"
@@ -146,7 +154,7 @@ struct WeeklyReportCard: View {
                     let verifiedFee = Fmt.billingMoney(Double(report.directWebCalls) * PriceBook.deepSeekSearchRate, currency: .cny)
                     Text("独立搜索与抓取 · 已核对 \(report.directWebCalls) 次" + (presentation.privacy.amounts ? " · " + verifiedFee : ""))
                 }
-                if report.totals.unpriced > 0 { Text("\(report.totals.unpriced) 条记录未定价；金额仅覆盖已定价部分") }
+                if report.totals.unpriced > 0 { Text("\(report.totals.unpriced) 条金额待核 · 已知分项已计入") }
                 Text("生成于 " + report.generatedAt.formatted(.dateTime.year().month().day().hour().minute())
                      + " · " + TimeZone.current.identifier)
             }.font(.system(size: 9, design: .monospaced)).foregroundStyle(muted)

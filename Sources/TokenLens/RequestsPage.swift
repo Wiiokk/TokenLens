@@ -12,6 +12,7 @@ struct RequestLogScope: Equatable {
     var interval: DateInterval
     var vendor: Vendor?
     var client: Client? = nil
+    var currency: Currency = .cny
 }
 
 struct RequestLogResult {
@@ -58,7 +59,7 @@ struct RequestLogResult {
             let row = record.feed(saved: book.savings(e))
             result.prepared.append(row)
             result.tokens += row.total
-            result.amount.add(row.cost)
+            result.amount.add(row.charge)
         }
         if !Task.isCancelled {
             if query.sort == RequestLogQuery.newestOrder { result.prepared.reverse() }
@@ -121,7 +122,7 @@ struct RequestsPage: View {
     var body: some View {
         let isDefault = query == RequestLogQuery()
         let visible = isDefault ? store.exploration.newestRequests : result
-        let ready = isDefault || result.matches(query, generation: store.analysisGeneration)
+        let ready = isDefault || result.matches(query, generation: store.recordsGeneration)
         let sameScope = visible.query == query && visible.scope == store.exploration.newestRequests.scope
         let currentPage = min(browser.page, visible.pageCount - 1)
         let rows = sameScope ? visible.page(currentPage) : []
@@ -161,26 +162,26 @@ struct RequestsPage: View {
         .onChange(of: query) { old, new in
             if old.search != new.search || old.client != new.client { browser = RequestBrowserState() }
         }
-        .task(id: SearchKey(query: query, generation: store.analysisGeneration)) {
+        .task(id: SearchKey(query: query, generation: store.recordsGeneration)) {
             // The shell owns the last result and the export uses the same rows.
-            if result.matches(query, generation: store.analysisGeneration) {
+            if result.matches(query, generation: store.recordsGeneration) {
                 reconcile(result)
                 return
             }
             if query == RequestLogQuery() {
                 var current = store.exploration.newestRequests
-                current.generation = store.analysisGeneration
+                current.generation = store.recordsGeneration
                 result = current
                 reconcile(current)
                 return
             }
-            let input = (store.exploration.records, store.settings.priceBook, query, store.analysisGeneration,
+            let input = (store.exploration.records, store.settings.displayBook, query, store.recordsGeneration,
                          store.exploration.newestRequests.scope)
             let worker = Task.detached(priority: .userInitiated) {
                 RequestLogResult.build(records: input.0, book: input.1, query: input.2, generation: input.3, scope: input.4)
             }
             let output = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            guard !Task.isCancelled, output.query == query, output.generation == store.analysisGeneration else { return }
+            guard !Task.isCancelled, output.query == query, output.generation == store.recordsGeneration else { return }
             result = output
             reconcile(output)
         }
@@ -218,6 +219,11 @@ struct RequestsPage: View {
 
     static func stamp(_ date: Date) -> String { stampFormatter.string(from: date) }
 
+    static func money(_ charge: LedgerCharge) -> String {
+        if case let .partial(value) = charge { return "已核 " + money(value) }
+        return money(charge.known)
+    }
+
     static func money(_ cost: Double?) -> String {
         guard let cost else { return "未定价" }
         return Fmt.money(cost, digits: cost < 0.1 ? 4 : (cost < 10 ? 3 : 2))
@@ -229,7 +235,7 @@ struct RequestsPage: View {
     }
 
     private func summary(_ result: RequestLogResult) -> String {
-        let missing = result.amount.unpriced > 0 ? " · \(result.amount.unpriced) 条缺价" : ""
+        let missing = result.amount.unpriced > 0 ? " · \(result.amount.unpriced) 条金额待核" : ""
         return "\(result.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))" + missing
     }
 }
@@ -246,7 +252,7 @@ struct RequestInspector: View {
     @ViewState private var loadedID: String?
 
     var body: some View {
-        let book = settings.priceBook
+        let book = settings.displayBook
         let e = item.event
         let detailKey = item.id + "|" + String(describing: e?.indexedDetailIdentity)
         let d = (loadedID == detailKey ? original : nil) ?? e?.detail
@@ -289,18 +295,26 @@ struct RequestInspector: View {
 
                 section("费用") {
                     if let e {
+                        let charge = book.charge(e)
                         if let parts = book.breakdown(e) {
                             ForEach(parts.filter { $0.amount > 0 }, id: \.label) { p in
                                 row(p.label, Fmt.money(p.amount, digits: 4), numeric: p.amount)
                             }
                             Divider().opacity(0.4)
-                            row("合计", item.cost.map { Fmt.money($0, digits: 4) } ?? "未定价", numeric: item.cost)
-                            row("缓存节省", Fmt.money(item.saved, digits: 4), numeric: item.saved)
-                        } else if let range = book.costRange(e) {
-                            row("可核对范围", Fmt.billingMoney(range.lowerBound) + " – " + Fmt.billingMoney(range.upperBound))
-                        }
-                        if book.pendingSearchFee(e), let known = book.knownTokenCost(e) {
-                            row("Token 已知小计", Fmt.billingMoney(known))
+                            row("合计", charge.exact.map { Fmt.money($0, digits: 4) } ?? "未定价", numeric: charge.exact)
+                            let saved = book.savings(e)
+                            row("缓存节省", Fmt.money(saved, digits: 4), numeric: saved)
+                        } else {
+                            if case let .partial(known) = charge {
+                                ForEach(book.knownComponents(e, charge: charge), id: \.category) { part in
+                                    row(part.category.label, Fmt.billingMoney(part.amount), numeric: part.amount)
+                                }
+                                Divider().opacity(0.4)
+                                row("已核小计", Fmt.billingMoney(known), numeric: known)
+                            }
+                            if let range = book.costRange(e) {
+                                row("可核对范围", Fmt.billingMoney(range.lowerBound) + " – " + Fmt.billingMoney(range.upperBound))
+                            }
                         }
                         if let writes = e.openAIWrites, writes.thirtyMinutes + writes.twelveHours > 0 {
                             row("写入 · 30 分钟 / 12 小时", Fmt.exact(writes.thirtyMinutes) + " / " + Fmt.exact(writes.twelveHours))

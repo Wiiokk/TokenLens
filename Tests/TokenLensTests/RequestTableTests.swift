@@ -113,7 +113,7 @@ struct RequestTableTests {
         let table = RequestTable.RowsView(frame: NSRect(x: 0, y: 0, width: 650, height: 360))
         coordinate.install(table)
         let rows = [13, 51, 17].enumerated().map { index, tokens in
-            UsageStore.feedItem(UsageTests().event(input: tokens), index: index, cost: nil, saved: 0)
+            UsageStore.feedItem(UsageTests().event(input: tokens), index: index, cost: .unknown, saved: 0)
         }
         let style = RequestTable.Style(mono: true, units: .chinese, currency: .cny)
         let id = rows[1].id

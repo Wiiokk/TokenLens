@@ -77,7 +77,7 @@ struct SessionsPage: View {
 
     var body: some View {
         let key = SessionListQuery(filter: filter, interval: store.snapshot.interval, vendor: store.snapshot.vendor, client: store.snapshot.client,
-                                   currency: store.settings.currency, generation: store.analysisGeneration)
+                                   currency: store.settings.displayBook.display, generation: store.analysisGeneration)
         let loaded = browser.applied?.sharesScope(with: key) == true
         let result = browser.result
         let rows = loaded ? result.rows : []
@@ -316,7 +316,7 @@ struct SessionInspector: View {
                                 Text(c.trigger == "manual" ? "手动" : "自动")
                                 Spacer()
                                 RollingNumber(Fmt.tokens(c.preTokens) + "→" + Fmt.tokens(c.postTokens)).foregroundStyle(.secondary)
-                                RollingNumber(Fmt.money(c.cost), value: c.cost)
+                                RollingNumber(Fmt.coveredMoney(c.amount), value: c.amount.entirelyUnpriced ? nil : c.amount.value)
                                 if c.estimated { TagLabel(text: "估算") }
                             }
                             .font(.mono(11).monospacedDigit())

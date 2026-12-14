@@ -34,12 +34,12 @@ struct Bucket: Identifiable, Sendable {
     var requests: Int { totals.requests }
     var output: Int { totals.output }
 
-    mutating func add(_ event: UsageEvent, cost: Double?, saved: Double, light: Bool) {
+    mutating func add(_ event: UsageEvent, cost: LedgerCharge, saved: Double, light: Bool) {
         totals.add(event, cost: cost, saved: saved)
         costByVendor[event.vendor, default: PricedAmount()].add(cost)
         tokensByVendor[event.vendor, default: 0] += event.total
         if !light {
-            costByModel[event.model, default: 0] += cost ?? 0
+            costByModel[event.model, default: 0] += cost.known ?? 0
             tokensByModel[event.model, default: 0] += event.total
         }
     }
@@ -51,7 +51,8 @@ struct HeatCell: Identifiable, Sendable {
     let slot: Int // 0...47, half hours
     var tokens = 0
     var requests = 0
-    var cost = 0.0
+    var amount = PricedAmount()
+    var cost: Double { amount.value }
     var hour: Int { slot / 2 }
     var id: Int { weekday * 48 + slot }
 }
@@ -61,7 +62,8 @@ struct DayCell: Identifiable, Sendable {
     let date: Date
     var tokens = 0
     var requests = 0
-    var cost = 0.0
+    var amount = PricedAmount()
+    var cost: Double { amount.value }
     var id: Date { date }
 }
 
@@ -149,7 +151,8 @@ struct FeedItem: Identifiable, Sendable {
     let cacheRead: Int
     let cacheWrite: Int
     let output: Int
-    let cost: Double?
+    let charge: LedgerCharge
+    var cost: Double? { charge.known }
     let saved: Double
     var kind: EventKind = .request
     var thinking = 0
@@ -179,7 +182,7 @@ struct CompactionRow: Identifiable, Sendable {
     let postTokens: Int
     let durationMs: Int
     let tokens: Int
-    let cost: Double
+    let amount: PricedAmount
     let estimated: Bool
 }
 
@@ -198,6 +201,7 @@ struct BudgetPoint: Identifiable, Sendable {
 }
 
 struct Snapshot: Sendable {
+    var pricingRevision = 0
     var boostBasis: [String: BoostBasis] = [:]
     var client: Client?
     var vendor: Vendor?
@@ -253,8 +257,7 @@ struct Pulse: Sendable {
 }
 
 private struct BuildOutput: Sendable {
-    var execution: ExecutionSnapshot
-    var exploration: ExplorationSnapshot
+    var insight: ChangeInsight?
     var snapshot: Snapshot
     var week: [Bucket]
     var today: Totals
@@ -334,7 +337,7 @@ final class UsageStore {
     private(set) var scope: UsageScope
     var vendorFilter: Vendor? { scope.vendor }
 
-    private typealias LedgerSlice = (events: [UsageEvent], costs: [Double?], savings: [Double])
+    private typealias LedgerSlice = (events: [UsageEvent], costs: [LedgerCharge], savings: [Double])
     @ObservationIgnored private var antigravityLedger: LedgerSlice = ([], [], [])
     private var scopedLedger: LedgerSlice {
         scope == .antigravity ? antigravityLedger : (events, costs, savings)
@@ -343,6 +346,23 @@ final class UsageStore {
     @ObservationIgnored private var executionLedger = ExecutionLedger()
     private(set) var exploration = ExplorationSnapshot()
     private(set) var analysisGeneration = 0
+    private(set) var projectInsight: ChangeInsight?
+    private(set) var recordsGeneration = -1
+    private(set) var flowsGeneration = -1
+    private(set) var executionGeneration = -1
+    private struct AnalysisInput {
+        let slice: LedgerSlice
+        let metas: [String: SessionMeta]
+        let ledger: ExecutionLedger
+        let scope: UsageScope
+        let book: PriceBook
+        let pricingRevision: Int
+        let interval: DateInterval
+        let now: Date
+    }
+    @ObservationIgnored private var analysisInput: AnalysisInput?
+    @ObservationIgnored private var coreWorker: Task<BuildOutput?, Never>?
+    @ObservationIgnored private var pricingWorker: Task<LedgerPricing, Never>?
     var flowSelection: FlowFilter?
     private(set) var snapshot = Snapshot()
     private(set) var today = Totals()
@@ -350,16 +370,20 @@ final class UsageStore {
     private(set) var scopedMonth = Totals()
     private(set) var isCheckingCachedLedger = false
     @ObservationIgnored private var forceIndexRebuild = false
-    @ObservationIgnored private var codexQuotaHistory: [QuotaReading] = []
     private(set) var antigravityQuota: AntigravityQuota?
-    private(set) var codexQuota: CodexQuota?
-    private(set) var chatGPTQuota: CodexQuota?
-    private(set) var accountLimits: CodexAccountLimits?
+    private var quotaLog = CodexQuotaLog(root: "")
+    private var directQuotaSamples: [CodexAccountLimits] = []
+    @ObservationIgnored private var restoredQuotaRoot: String?
+    @ObservationIgnored private var quotaPathCache: (setting: String, root: String)?
     private(set) var readingAccountLimits = false
     private var accountLimitFailure: (root: String, message: String)?
 
     private var quotaRoot: String {
-        URL(fileURLWithPath: (settings.codexPath as NSString).expandingTildeInPath).standardizedFileURL.path
+        let path = settings.codexPath
+        if let cached = quotaPathCache, cached.setting == path { return cached.root }
+        let root = SourceLocator.resolved(path)
+        quotaPathCache = (path, root)
+        return root
     }
 
     var accountLimitError: String? {
@@ -368,24 +392,47 @@ final class UsageStore {
     }
 
     var currentAccountLimits: CodexAccountLimits? {
-        guard settings.codexEnabled, let reading = accountLimits, reading.root == quotaRoot else { return nil }
-        // A new local report may come from a different login. Never blend pools across readings.
-        if let log = [codexQuota, chatGPTQuota].compactMap({ $0 }).max(by: { $0.observedAt < $1.observedAt }),
-           log.observedAt > reading.observedAt,
-           (log.accountKey != reading.accountKey || log.observedAt.timeIntervalSince(reading.observedAt) > 900) { return nil }
-        return reading
+        guard settings.codexEnabled, let direct = directQuotaSamples.last, direct.root == quotaRoot else { return nil }
+        return direct
+    }
+
+    var reportedQuotas: [ReportedQuota] {
+        guard settings.codexEnabled else { return [] }
+        let direct = currentAccountLimits
+        guard quotaLog.root == quotaRoot else { return direct?.buckets ?? [] }
+        return quotaLog.reports(direct: direct)
+    }
+
+    private func restoreQuotaJournal() {
+        guard settings.codexEnabled, !demo else { return }
+        let root = quotaRoot
+        guard restoredQuotaRoot != root else { return }
+        restoredQuotaRoot = root
+        Task {
+            let samples = await Task.detached(priority: .utility) { try? CodexQuotaJournal.standard.read(root) }.value
+            guard quotaRoot == root, let samples else { return }
+            if let current = currentAccountLimits, (samples.last?.observedAt ?? .distantPast) < current.observedAt { return }
+            directQuotaSamples = samples
+        }
     }
 
     func refreshAccountLimits() async {
-        guard settings.codexEnabled, !readingAccountLimits else { return }
-        if demo { return }
+        guard settings.codexEnabled, !readingAccountLimits, !demo else { return }
         let root = quotaRoot
         readingAccountLimits = true
         accountLimitFailure = nil
         defer { readingAccountLimits = false }
         do {
-            let result = try await Task.detached(priority: .userInitiated) { try CodexAccountLimits.read(root: root) }.value
-            if settings.codexEnabled && root == quotaRoot { accountLimits = result }
+            let (result, saved) = try await Task.detached(priority: .userInitiated) {
+                let result = try CodexAccountLimits.read(root: root)
+                return (result, try? CodexQuotaJournal.standard.append(result))
+            }.value
+            guard settings.codexEnabled, root == quotaRoot else { return }
+            if let saved { directQuotaSamples = saved }
+            else {
+                directQuotaSamples = directQuotaSamples.filter { $0.root == root } + [result]
+                accountLimitFailure = (root, "已读取当前额度，本机历史保存失败")
+            }
         } catch {
             if settings.codexEnabled && root == quotaRoot {
                 accountLimitFailure = (root, (error as? LimitReadError)?.errorDescription ?? "无法启动 Codex 或读取响应")
@@ -414,13 +461,15 @@ final class UsageStore {
     let account = ClaudeAccount()
     /// `revision` once the snapshot it asked for is on screen; charts replay their entrance on this.
     private(set) var appliedRevision = 0
+    private var appliedPricingRevision: Int?
+    var pricingIsCurrent: Bool { appliedPricingRevision == settings.pricingRevision }
     /// Claude Code's reported tokens priced with our price table, in the display currency.
     private(set) var repricedCost = 0.0
     /// Bumps when the visible data set changes shape (range or filter switch, first load) to replay chart growth.
     private(set) var revision = 0
 
     @ObservationIgnored private var events: [UsageEvent] = []
-    @ObservationIgnored private var costs: [Double?] = []
+    @ObservationIgnored private var costs: [LedgerCharge] = []
     @ObservationIgnored private var savings: [Double] = []
     @ObservationIgnored private var costedPricingRevision: Int?
     @ObservationIgnored private var metas: [String: SessionMeta] = [:]
@@ -483,18 +532,18 @@ final class UsageStore {
             projectCatalog.apply(projectJournal, to: &events)
             compactions = fixture.compactions
             detectedPlan = .pro
-            codexQuota = CodexQuota(observedAt: .now, planType: "pro", windows: [
+            quotaLog = CodexQuotaLog(root: quotaRoot)
+            quotaLog.add(CodexQuota(observedAt: .now, planType: "pro", windows: [
                 .init(id: "primary", usedPercent: 36, minutes: 300, resetsAt: .now.addingTimeInterval(7200)),
-                .init(id: "secondary", usedPercent: 58, minutes: 10080, resetsAt: .now.addingTimeInterval(260000))])
+                .init(id: "secondary", usedPercent: 58, minutes: 10080, resetsAt: .now.addingTimeInterval(260000))]))
             eventCount = events.count
-            updateModelOrder()
+            (modelOrder, modelRank, presentVendors) = Self.modelOrder(for: events)
             hasLoaded = true
-            codexQuotaHistory = QuotaReading.example(now: .now)
             lastUpdated = .now
-            recost()
             Task { await rebuildNow() }
             return
         }
+        restoreQuotaJournal()
         Task {
             await reload()
             await settings.refreshOnlinePricesIfStale()
@@ -654,6 +703,7 @@ final class UsageStore {
     }
 
     private func settingsChanged() {
+        restoreQuotaJournal()
         if selectedHomeProvider != settings.homeProvider {
             selectedHomeProvider = settings.homeProvider
             scope = selectedHomeProvider.scope
@@ -661,7 +711,6 @@ final class UsageStore {
             revision += 1
         }
         if demo {
-            if costedPricingRevision != settings.pricingRevision { recost() }
             rebuild()
             return
         }
@@ -671,7 +720,6 @@ final class UsageStore {
             startWatching()
             requestReload()
         } else {
-            if costedPricingRevision != settings.pricingRevision { recost() }
             rebuild()
         }
     }
@@ -745,7 +793,7 @@ final class UsageStore {
             }.value
             if !old.cache.isEmpty, config == loadConfig {
                 isCheckingCachedLedger = true
-                await applyLoad(old, at: previousDate, configChanged: configChanged)
+                await applyLoad(old, at: previousDate, config: config, configChanged: configChanged)
                 StartupTrace.mark("cached")
             }
         }
@@ -754,45 +802,51 @@ final class UsageStore {
             UsageLoader.load(config: config, cache: previousCache, index: index, mode: force ? .rebuild : .refresh)
         }.value
         guard config == loadConfig else { reloadPending = true; isCheckingCachedLedger = false; return }
-        await applyLoad(result, at: .now, configChanged: configChanged && !isCheckingCachedLedger)
+        await applyLoad(result, at: .now, config: config, configChanged: configChanged && !isCheckingCachedLedger)
         if config == loadConfig { boost.reconcile(events, scannedFrom: started) }
         isCheckingCachedLedger = false
         scanMillis = Int(Date().timeIntervalSince(started) * 1000)
         StartupTrace.mark("ready")
-        if !demo { settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey) }
     }
 
     func quotaHistory(for provider: HomeProvider, interval: DateInterval) async -> QuotaHistoryData {
         guard let vendor = provider.vendor, provider == .claude || provider == .chatgpt else { return QuotaHistoryData() }
-        let history = provider == .chatgpt ? codexQuotaHistory : QuotaReading.claude(planSamples)
-        let records = events, loadWeb = !demo && provider == .claude
+        let root = quotaRoot
+        let log = quotaLog.root == root ? quotaLog : CodexQuotaLog(root: root)
+        let samples = currentAccountLimits == nil ? [] : directQuotaSamples
+        let history = provider == .claude ? QuotaReading.claude(planSamples) : []
+        let records = events, demo = self.demo, enabled = settings.codexEnabled
         return await Task.detached(priority: .userInitiated) {
-            let readings = loadWeb ? history + WebQuotaHistory.observations(in: interval) : history
+            let readings: [QuotaReading]
+            if provider == .chatgpt {
+                readings = demo ? QuotaReading.example(now: interval.end) : enabled ? log.history(direct: samples) : []
+            } else {
+                readings = demo ? history : history + WebQuotaHistory.observations(in: interval)
+            }
             return QuotaHistoryData.build(readings: readings, events: records, interval: interval, vendor: vendor)
         }.value
     }
 
-    private func applyLoad(_ result: LoadResult, at date: Date, configChanged: Bool) async {
+    private func applyLoad(_ result: LoadResult, at date: Date, config: LoadConfig, configChanged: Bool) async {
         cache = result.cache
         sources = result.sources
         antigravityQuota = settings.antigravityEnabled ? AntigravityQuota.load(root: settings.antigravityPath) : nil
         lastUpdated = date
-        codexQuotaHistory = result.quotaHistory
+        quotaLog = result.quotaLog
         planSamples = result.planSamples
-        codexQuota = result.codexQuota
-        chatGPTQuota = result.chatGPTQuota
         // A folder that didn't exist may have appeared: watch it directly from now on.
         if loadConfig.watchedPaths != watchedPaths { startWatching() }
         // A scan can also be the first clock update after waking the Mac.
         let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)"
-            + "|codex:\(result.codexQuota?.fingerprint ?? "")|chatgpt:\(result.chatGPTQuota?.fingerprint ?? "")"
         guard fingerprint != signature || configChanged || !hasLoaded else {
             await advanceClock(to: .now)
             return
         }
+        guard await installProjectEvents(result.events, reconciliation: result.reconciliation, config: config) else {
+            reloadPending = true
+            return
+        }
         signature = fingerprint
-
-        await installProjectEvents(result.events)
         executionLedger = result.execution
         metas = result.metas
         eventCount = result.events.count
@@ -803,24 +857,33 @@ final class UsageStore {
         subscriptionStart = result.subscriptionStart
         reconciliation = result.reconciliation
 
-        updateModelOrder()
-
-        recost()
         let first = !hasLoaded
         if first { revision += 1 }
         await rebuildNow()
         hasLoaded = true
     }
 
-    private func installProjectEvents(_ raw: [UsageEvent]) async {
-        let (identified, catalog) = await Task.detached(priority: .utility) {
-            var identified = raw
-            let catalog = ProjectCatalog.identify(&identified)
-            return (identified, catalog)
-        }.value
-        events = identified
-        projectCatalog = catalog
-        projectCatalog.apply(projectJournal, to: &events)
+    /// Publish records and their price vectors together. A filter change during a
+    /// slow refresh can safely continue reading the previous aligned ledger.
+    private func installProjectEvents(_ raw: [UsageEvent], reconciliation: Reconciliation, config: LoadConfig) async -> Bool {
+        while true {
+            let revision = settings.pricingRevision, book = settings.priceBook, journal = projectJournal
+            let previous: LedgerSlice? = costedPricingRevision == revision ? (events, costs, savings) : nil
+            let output = await Task.detached(priority: .utility) {
+                var identified = raw
+                var catalog = ProjectCatalog.identify(&identified)
+                catalog.apply(journal, to: &identified)
+                return (identified, catalog, Self.modelOrder(for: identified),
+                        LedgerPricing.build(events: identified, book: book, reconciliation: reconciliation, previous: previous))
+            }.value
+            guard config == loadConfig else { return false }
+            guard revision == settings.pricingRevision, journal.merges == projectJournal.merges else { continue }
+            events = output.0
+            projectCatalog = output.1
+            (modelOrder, modelRank, presentVendors) = output.2
+            applyPricing(output.3, revision: revision)
+            return true
+        }
     }
 
     func mergeProject(_ source: LocalProject, into target: LocalProject) {
@@ -836,6 +899,7 @@ final class UsageStore {
     private func applyProjectJournal() {
         projectJournal.save(to: settings.defaults)
         projectCatalog.apply(projectJournal, to: &events)
+        antigravityLedger.events = events.filter { $0.client == .antigravity }
         boost.reconcile(events, scannedFrom: .distantPast)
         flowSelection = nil
         revision += 1
@@ -863,7 +927,7 @@ final class UsageStore {
         return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
     }
 
-    private func updateModelOrder() {
+    nonisolated private static func modelOrder(for events: [UsageEvent]) -> ([String: Int], [String: Int], [Vendor]) {
         var allTime: [String: Int] = [:]
         var vendorHints: [String: Vendor] = [:]
         var vendors = Set<Vendor>()
@@ -888,9 +952,7 @@ final class UsageStore {
                 order[model] = freeSlots.isEmpty ? 99 : freeSlots.removeFirst()
             }
         }
-        modelOrder = order
-        modelRank = Dictionary(uniqueKeysWithValues: ranked.enumerated().map { ($1, $0) })
-        presentVendors = Vendor.allCases.filter(vendors.contains)
+        return (order, Dictionary(uniqueKeysWithValues: ranked.enumerated().map { ($1, $0) }), Vendor.allCases.filter(vendors.contains))
     }
 
     /// Turns percentages read off Claude's usage page into limit sizes, from the current windows' usage.
@@ -908,35 +970,12 @@ final class UsageStore {
         settings.planCalibratedAt = nil
     }
 
-    private func recost() {
-        let book = settings.priceBook
-        costedPricingRevision = settings.pricingRevision
-        costs = events.map { book.cost($0) }
-        savings = events.map { book.savings($0) }
-        var slice: LedgerSlice = ([], [], [])
-        for i in events.indices where events[i].client == .antigravity {
-            slice.events.append(events[i])
-            slice.costs.append(costs[i])
-            slice.savings.append(savings[i])
-        }
-        antigravityLedger = slice
-        // Price Claude Code's own token totals with our table; cache writes split by TTL as logged for that model.
-        var oneHourShare: [String: Double] = [:]
-        var writes: [String: (all: Int, hour: Int)] = [:]
-        for e in events where e.client == .claudeCode && e.cacheWrite > 0 {
-            writes[e.model, default: (0, 0)].all += e.cacheWrite
-            writes[e.model, default: (0, 0)].hour += e.write1h
-        }
-        for (m, w) in writes { oneHourShare[m] = Double(w.hour) / Double(max(1, w.all)) }
-        repricedCost = reconciliation.models.reduce(0) { sum, item in
-            let (model, t) = item
-            let hour = Int(Double(t.tokens[3]) * (oneHourShare[model] ?? 1))
-            var e = UsageEvent(date: .now, sessionId: "", project: "", model: model, vendor: .anthropic, client: .claudeCode,
-                               input: t.tokens[0], output: t.tokens[1], write5m: t.tokens[3] - hour, write1h: hour,
-                               cacheRead: t.tokens[2], fast: false)
-            e.searches = t.searches
-            return sum + (book.cost(e) ?? book.convert(t.reportedUSD, from: .usd))
-        }
+    private func applyPricing(_ result: LedgerPricing, revision: Int) {
+        costs = result.costs
+        savings = result.savings
+        antigravityLedger = result.antigravity
+        repricedCost = result.repricedClaude
+        costedPricingRevision = revision
     }
 
     private func planCalculation(at now: Date) -> @Sendable () -> (PlanStatus, [UntrackedQuota]) {
@@ -968,7 +1007,20 @@ final class UsageStore {
     private func rebuildNow(at now: Date = .now) async {
         buildGeneration += 1
         let generation = buildGeneration
+        coreWorker?.cancel()
+        pricingWorker?.cancel()
         let wanted = revision
+        if costedPricingRevision != settings.pricingRevision {
+            let priceRevision = settings.pricingRevision, input = (events, settings.priceBook, reconciliation)
+            let worker = Task.detached(priority: .userInitiated) {
+                LedgerPricing.build(events: input.0, book: input.1, reconciliation: input.2)
+            }
+            pricingWorker = worker
+            let priced = await worker.value
+            guard generation == buildGeneration, priceRevision == settings.pricingRevision else { return }
+            applyPricing(priced, revision: priceRevision)
+            pricingWorker = nil
+        }
         let boostStart = boost.started
         let global = (events, costs, savings)
         let scoped = scopedLedger, client = scope.client
@@ -977,10 +1029,11 @@ final class UsageStore {
         let extras = client == nil ? (compactions, errors) : ([], [])
         let calculatePlan = planCalculation(at: now)
         let ledger = client == nil ? executionLedger : ExecutionLedger()
-        let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
+        let worker = Task.detached(priority: .userInitiated) { () -> BuildOutput? in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             var snap = UsageStore.build(events: events, costs: costs, savings: savings, metas: metas, range: range,
                                         vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book, custom: period, boostStart: boostStart)
+            guard !Task.isCancelled else { return nil }
             snap.client = client
             UsageStore.annotate(&snap, events: events, costs: costs, compactions: extras.0, errors: extras.1,
                                 metas: metas, vendor: vendor)
@@ -988,27 +1041,41 @@ final class UsageStore {
             let week = UsageStore.build(events: global.0, costs: global.1, savings: global.2, metas: [:], range: .week,
                                         vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
                                         light: true)
+            guard !Task.isCancelled else { return nil }
             let (plan, untracked) = calculatePlan()
             let scopedToday = range == .today ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings, metas: [:],
                                                range: .today, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             let scopedMonth = range == .month ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings,
                                                metas: [:], range: .month, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
-            return BuildOutput(execution: ExecutionSnapshot.build(ledger: ledger, events: events, costs: costs, interval: snap.interval, vendor: vendor), exploration: ExplorationSnapshot.build(events: events, costs: costs, metas: metas,
-                                interval: snap.interval, vendor: vendor, book: book, now: now, client: client), snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
+            guard !Task.isCancelled else { return nil }
+            let insight = range == .all ? nil : ExplorationSnapshot.changeInsight(events: events, interval: snap.interval, vendor: vendor, now: now)
+            return BuildOutput(insight: insight, snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
                                month: UsageStore.budget(events: global.0, costs: global.1, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
                                                        vendor: vendor, now: now),
                                scopedToday: scopedToday, scopedMonth: scopedMonth,
                                plan: plan, untracked: untracked)
-        }.value
-        guard generation == buildGeneration else { return }
-        // Each view animates its changed readout. Tables receive a single data update.
-        self.execution = output.execution
-        self.exploration = output.exploration
-        if self.demo { self.exploration.weekly.scope += " · 合成演示" }
+        }
+        coreWorker = worker
+        guard let output = await worker.value, generation == buildGeneration, wanted == revision,
+              costedPricingRevision == settings.pricingRevision else { return }
+        coreWorker = nil
+        if analysisInput?.scope != scope || analysisInput?.interval != output.snapshot.interval
+            || analysisInput?.pricingRevision != settings.pricingRevision || self.appliedRevision != wanted {
+            recordsGeneration = -1
+            flowsGeneration = -1
+            executionGeneration = -1
+            exploration = ExplorationSnapshot()
+            execution = ExecutionSnapshot()
+        }
+        analysisInput = AnalysisInput(slice: scoped, metas: metas, ledger: ledger, scope: scope, book: input.8,
+                                      pricingRevision: settings.pricingRevision, interval: output.snapshot.interval, now: now)
+        projectInsight = output.insight
         self.analysisGeneration += 1
-        self.snapshot = output.snapshot
-        if !boost.outstanding.isEmpty { boost.updateProjection(over: output.snapshot) }
+        var snapshot = output.snapshot
+        snapshot.pricingRevision = settings.pricingRevision
+        self.snapshot = snapshot
+        if !boost.outstanding.isEmpty { boost.updateProjection(over: snapshot) }
         self.lastWeek = output.week
         self.today = output.today
         self.scopedToday = output.scopedToday
@@ -1019,27 +1086,120 @@ final class UsageStore {
         self.untracked = output.untracked
         self.clockAt = now
         self.appliedRevision = wanted
-    }
-
-    /// Scope an immutable snapshot off the UI thread; callers discard cancelled results.
-    func executionSnapshot(for sessionID: String, fullSession: Bool = false) async -> ExecutionSnapshot {
-        if fullSession {
-            let input = (scope.client == nil ? executionLedger : ExecutionLedger(), scopedLedger.events, scopedLedger.costs, vendorFilter)
-            return await Task.detached(priority: .userInitiated) {
-                ExecutionSnapshot.build(ledger: input.0, events: input.1, costs: input.2,
-                    interval: DateInterval(start: .distantPast, end: .distantFuture), vendor: input.3).scoped(to: sessionID)
-            }.value
+        if appliedPricingRevision != settings.pricingRevision {
+            settings.publishDisplayBook(input.8)
+            appliedPricingRevision = settings.pricingRevision
         }
-        let snapshot = execution
-        return await Task.detached(priority: .userInitiated) { snapshot.scoped(to: sessionID) }.value
+        if !demo, costedPricingRevision == settings.pricingRevision {
+            settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey)
+        }
     }
 
-    func timeline(for sessionID: String, fullSession: Bool) async -> SessionTimeline {
+    /// Only mounted consumers request these products. On rapid navigation SwiftUI
+    /// cancels the view task; a detached worker observes the same cancellation.
+    func prepareAnalysis(for page: Page) async {
+        guard let input = analysisInput, !Task.isCancelled else { return }
+        let generation = analysisGeneration
+        if page == .execution || page == .sources {
+            guard executionGeneration != generation else { return }
+            let result = await Self.background {
+                ExecutionSnapshot.build(ledger: input.ledger, events: input.slice.events, costs: input.slice.costs,
+                                        interval: input.interval, vendor: input.scope.vendor)
+            }
+            guard generation == analysisGeneration, !Task.isCancelled else { return }
+            execution = result
+            executionGeneration = generation
+            return
+        }
+        guard page == .requests || page == .flow else { return }
+        var prepared = exploration
+        if recordsGeneration != generation {
+            prepared = await Self.background {
+                ExplorationSnapshot.recordIndex(events: input.slice.events, costs: input.slice.costs, metas: input.metas,
+                    interval: input.interval, vendor: input.scope.vendor, book: input.book, now: input.now, client: input.scope.client)
+            }
+            guard generation == analysisGeneration, !Task.isCancelled else { return }
+        }
+        if page == .flow, flowsGeneration != generation {
+            let records = prepared.records
+            let graphs = await Self.background {
+                (FlowGraph.build(records: records, metric: .tokens), FlowGraph.build(records: records, metric: .cost))
+            }
+            guard generation == analysisGeneration, !Task.isCancelled else { return }
+            prepared.tokenFlow = graphs.0
+            prepared.costFlow = graphs.1
+            flowsGeneration = generation
+        } else if recordsGeneration == generation {
+            return
+        } else {
+            flowsGeneration = -1
+        }
+        exploration = prepared
+        recordsGeneration = generation
+    }
+
+    private nonisolated static func background<T: Sendable>(_ operation: @escaping @Sendable () -> T) async -> T {
+        let worker = Task.detached(priority: .userInitiated, operation: operation)
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
+    func weeklyReport() async -> WeeklyReport? {
+        guard let input = analysisInput else { return nil }
+        var result = await Self.background {
+            WeeklyReport.build(events: input.slice.events, costs: input.slice.costs, metas: input.metas,
+                               vendor: input.scope.vendor, book: input.book, now: input.now)
+        }
+        if let client = input.scope.client { result.scope = client.rawValue }
+        if demo { result.scope += " · 合成演示" }
+        return Task.isCancelled ? nil : result
+    }
+
+    func analysisRecord(id: String) async -> AnalysisRecord? {
+        guard let input = analysisInput else { return nil }
+        return await Self.background {
+            for (i, event) in input.slice.events.enumerated() {
+                if i.isMultiple(of: 512), Task.isCancelled { return nil }
+                if event.ledgerID(at: i) == id {
+                    return ExplorationSnapshot.record(event, index: i, cost: input.slice.costs[i], metas: input.metas, book: input.book)
+                }
+            }
+            return nil
+        }
+    }
+
+    func executionSnapshot(for sessionID: String, fullSession: Bool = false) async -> ExecutionSnapshot {
+        guard let input = analysisInput else { return ExecutionSnapshot() }
+        if !fullSession, executionGeneration == analysisGeneration {
+            let cached = execution
+            return await Self.background { cached.scoped(to: sessionID) }
+        }
+        return await Self.background {
+            let interval = fullSession ? DateInterval(start: .distantPast, end: .distantFuture) : input.interval
+            return ExecutionSnapshot.build(ledger: input.ledger, events: input.slice.events, costs: input.slice.costs,
+                                           interval: interval, vendor: input.scope.vendor).scoped(to: sessionID)
+        }
+    }
+
+    func consentHistory(_ query: ConsentHistoryQuery) async -> [ConsentSpan] {
+        let ledger = events
+        let worker = Task.detached(priority: .utility) { query.resolve(events: ledger) }
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
+    func timeline(for sessionID: String, fullSession: Bool, client: Client? = nil) async -> SessionTimeline {
+        // Live alerts have global scope. Their destination always uses the complete client/session pair.
+        if let client {
+            let input = (events, costs, metas, client == .claudeCode ? compactions : [], settings.priceBook)
+            return await Self.background {
+                SessionTimeline.build(events: input.0, costs: input.1, metas: input.2, compactions: input.3,
+                                      sessionID: sessionID, interval: nil, vendor: nil, book: input.4, client: client)
+            }
+        }
         let input = (scopedLedger.events, scopedLedger.costs, metas, scope.client == nil ? compactions : [], fullSession ? nil : snapshot.interval, vendorFilter, settings.priceBook)
-        return await Task.detached(priority: .userInitiated) {
+        return await Self.background {
             SessionTimeline.build(events: input.0, costs: input.1, metas: input.2, compactions: input.3,
                                   sessionID: sessionID, interval: input.4, vendor: input.5, book: input.6)
-        }.value
+        }
     }
 
     func replay(on day: Date) async -> DayReplay {
@@ -1059,7 +1219,7 @@ final class UsageStore {
     // MARK: Export
 
     nonisolated static func csvSessions(_ rows: [SessionRow], currency: Currency) -> String {
-        var lines = ["会话,项目,分支,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,平均上下文,已计费用(\(currency.rawValue)),已计价记录数,缺价记录数"]
+        var lines = ["会话,项目,分支,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,平均上下文,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数"]
         let df = ISO8601DateFormatter()
         for s in rows {
             let t = s.totals
@@ -1067,21 +1227,21 @@ final class UsageStore {
                                    s.models.joined(separator: " / "), df.string(from: s.start), df.string(from: s.end),
                                    "\(t.requests)", "\(t.input)", "\(t.cacheWrite)", "\(t.cacheRead)", "\(t.output)",
                                    "\(t.total)", "\(t.avgPrompt)", t.amount.entirelyUnpriced ? "" : String(format: "%.4f", t.cost),
-                                   String(t.pricedRecords), String(t.unpriced)]
+                                   String(t.pricedRecords - t.amount.partialRecords), String(t.unpriced)]
             lines.append(cells.map(Self.csvCell).joined(separator: ","))
         }
         return lines.joined(separator: "\n")
     }
 
     nonisolated static func csvDaily(_ buckets: [Bucket], unit: Calendar.Component, currency: Currency) -> String {
-        var lines = ["日期,请求,新输入,缓存写入,缓存读取,输出,总 Token,已计费用(\(currency.rawValue)),已计价记录数,缺价记录数"]
+        var lines = ["日期,请求,新输入,缓存写入,缓存读取,输出,总 Token,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数"]
         let df = DateFormatter()
         df.dateFormat = unit == .hour ? "yyyy-MM-dd HH:00" : "yyyy-MM-dd"
         for b in buckets {
             let t = b.totals
             lines.append([df.string(from: b.date), "\(t.requests)", "\(t.input)", "\(t.cacheWrite)", "\(t.cacheRead)",
                           "\(t.output)", "\(t.total)", t.amount.entirelyUnpriced ? "" : String(format: "%.4f", t.cost),
-                          String(t.pricedRecords), String(t.unpriced)].joined(separator: ","))
+                          String(t.pricedRecords - t.amount.partialRecords), String(t.unpriced)].joined(separator: ","))
         }
         return lines.joined(separator: "\n")
     }
@@ -1092,7 +1252,7 @@ final class UsageStore {
     }
 
     /// Export the complete global range without materializing a second array of feed rows.
-    nonisolated static func requestCSV(events: [UsageEvent], costs: [Double?], interval: DateInterval,
+    nonisolated static func requestCSV(events: [UsageEvent], costs: [LedgerCharge], interval: DateInterval,
                                        vendor: Vendor?, currency: Currency) -> String {
         let rows = events.indices.reversed().lazy.compactMap { i -> FeedItem? in
             let e = events[i]
@@ -1103,13 +1263,13 @@ final class UsageStore {
     }
 
     nonisolated static func requestCSV<Rows: Sequence>(rows: Rows, currency: Currency) -> String where Rows.Element == FeedItem {
-        var lines = ["时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),费用(\(currency.rawValue))"]
+        var lines = ["时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),费用状态,已计费用(\(currency.rawValue))"]
         let df = ISO8601DateFormatter()
         for r in rows {
             let cells: [String] = [df.string(from: r.date), r.kind.rawValue, r.client.rawValue, r.vendor.label, r.model,
                                    r.sessionId, r.project, r.branch ?? "", "\(r.prompt)", "\(r.input)", "\(r.cacheRead)",
                                    "\(r.cacheWrite)", "\(r.output)", "\(r.thinking)", "\(r.webCalls)",
-                                   r.latencyMs.map(String.init) ?? "", r.cost.map { String(format: "%.5f", $0) } ?? ""]
+                                   r.latencyMs.map(String.init) ?? "", r.charge.coverageLabel, r.cost.map { String(format: "%.5f", $0) } ?? ""]
             lines.append(cells.map(Self.csvCell).joined(separator: ","))
         }
         return lines.joined(separator: "\n")
@@ -1121,7 +1281,7 @@ final class UsageStore {
 
     // MARK: Aggregation
 
-    nonisolated static func pulse(events: [UsageEvent], costs: [Double?], savings: [Double], vendor: Vendor?,
+    nonisolated static func pulse(events: [UsageEvent], costs: [LedgerCharge], savings: [Double], vendor: Vendor?,
                                   now: Date, since previous: Date = .distantPast, lastKnown: FeedItem? = nil) -> Pulse {
         var p = Pulse()
         let hourAgo = now.addingTimeInterval(-3600), quarterAgo = now.addingTimeInterval(-900)
@@ -1153,20 +1313,20 @@ final class UsageStore {
         return p
     }
 
-    nonisolated static func feedItem(_ e: UsageEvent, index: Int, cost: Double?, saved: Double) -> FeedItem {
+    nonisolated static func feedItem(_ e: UsageEvent, index: Int, cost: LedgerCharge, saved: Double) -> FeedItem {
         feedItem(e, id: e.ledgerID(at: index), cost: cost, saved: saved)
     }
 
-    nonisolated static func feedItem(_ e: UsageEvent, id: String, cost: Double?, saved: Double) -> FeedItem {
+    nonisolated static func feedItem(_ e: UsageEvent, id: String, cost: LedgerCharge, saved: Double) -> FeedItem {
         return FeedItem(id: id, date: e.date, client: e.client, vendor: e.vendor, model: Pricing.displayName(e.model),
                  project: e.project, branch: e.branch, sessionId: e.sessionId, prompt: e.promptSize,
                  input: e.input, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, output: e.output,
-                 cost: cost, saved: saved, kind: e.kind, thinking: e.thinking, webCalls: e.webCalls,
+                 charge: cost, saved: saved, kind: e.kind, thinking: e.thinking, webCalls: e.webCalls,
                  latencyMs: e.latencyMs, event: e)
     }
 
     /// Five-hour session and weekly windows for Claude Code traffic on the subscription.
-    nonisolated static func planStatus(events: [UsageEvent], costs: [Double?], hits: [LimitHit], plan: ClaudePlan,
+    nonisolated static func planStatus(events: [UsageEvent], costs: [LedgerCharge], hits: [LimitHit], plan: ClaudePlan,
                                        detected: Bool, priceUSD: Double, caps: PlanCaps = PlanCaps(),
                                        billingDay: Int = 1, official: OfficialUsage? = nil,
                                        book: PriceBook, now: Date) -> PlanStatus {
@@ -1180,7 +1340,7 @@ final class UsageStore {
         func usage(from: Date, to: Date) -> (Double, Int, Int) {
             var cost = 0.0, tokens = 0, requests = 0
             for i in onPlan where events[i].date >= from && events[i].date <= to {
-                cost += costs[i] ?? 0
+                cost += costs[i].known ?? 0
                 tokens += events[i].total
                 if !events[i].kind.isHidden { requests += 1 }
             }
@@ -1289,7 +1449,7 @@ final class UsageStore {
     }
 
     /// Rises in the official weekly meter over the last two weeks that the records here can't explain.
-    nonisolated static func untrackedQuota(samples: [PlanSample], events: [UsageEvent], costs: [Double?],
+    nonisolated static func untrackedQuota(samples: [PlanSample], events: [UsageEvent], costs: [LedgerCharge],
                                            costPerPoint: Double?, now: Date) -> [UntrackedQuota] {
         guard samples.count >= 2 else { return [] }
         let cutoff = now.addingTimeInterval(-14 * 86400)
@@ -1306,7 +1466,7 @@ final class UsageStore {
             for i in min(lower, upper)..<upper {
                 let e = events[i]
                 guard e.vendor == .anthropic, e.client == .claudeCode || e.client == .chat else { continue }
-                cost += costs[i] ?? 0
+                cost += costs[i].known ?? 0
                 if !e.kind.isHidden { requests += 1 }
             }
             let rise = y - x
@@ -1325,7 +1485,7 @@ final class UsageStore {
     }
 
     /// Daily totals for the last 52 weeks, starting on a Monday so the grid columns are whole weeks.
-    nonisolated static func calendar(events: [UsageEvent], costs: [Double?], vendor: Vendor?, now: Date) -> [DayCell] {
+    nonisolated static func calendar(events: [UsageEvent], costs: [LedgerCharge], vendor: Vendor?, now: Date) -> [DayCell] {
         var cal = Calendar(identifier: .gregorian)
         cal.firstWeekday = 2
         let today = cal.startOfDay(for: now)
@@ -1334,19 +1494,23 @@ final class UsageStore {
         let count = cal.dateComponents([.day], from: start, to: today).day! + 1
         var days = (0..<count).map { DayCell(date: cal.date(byAdding: .day, value: $0, to: start)!) }
         let lo = events.partitioningIndex { $0.date >= start }
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: today)!
+        var day = 0
         for i in lo..<events.count {
+            if i.isMultiple(of: 512), Task.isCancelled { return [] }
             let e = events[i]
-            guard vendor == nil || e.vendor == vendor,
-                  let d = cal.dateComponents([.day], from: start, to: e.date).day, d >= 0, d < count else { continue }
-            days[d].tokens += e.total
-            if !e.kind.isHidden { days[d].requests += 1 }
-            days[d].cost += costs[i] ?? 0
+            guard e.date < tomorrow else { break }
+            guard vendor == nil || e.vendor == vendor else { continue }
+            while day + 1 < count, e.date >= days[day + 1].date { day += 1 }
+            days[day].tokens += e.total
+            if !e.kind.isHidden { days[day].requests += 1 }
+            days[day].amount.add(costs[i])
         }
         return days
     }
 
     /// Compaction rows and API errors for the snapshot's range.
-    nonisolated static func annotate(_ s: inout Snapshot, events: [UsageEvent], costs: [Double?],
+    nonisolated static func annotate(_ s: inout Snapshot, events: [UsageEvent], costs: [LedgerCharge],
                                      compactions: [Compaction], errors: [ApiError],
                                      metas: [String: SessionMeta], vendor: Vendor?) {
         let interval = s.interval
@@ -1357,12 +1521,14 @@ final class UsageStore {
             let key = CompactionKey(session: e.sessionId, date: e.date)
             let c = meta[key]
             let prev = rows[key]
+            var amount = prev?.amount ?? PricedAmount()
+            amount.add(costs[i])
             let title = metas[e.sessionId]?.title ?? metas[e.sessionId]?.firstPrompt ?? "未命名会话"
             rows[key] = CompactionRow(id: "\(e.sessionId)|\(e.date.timeIntervalSince1970)", date: e.date, sessionId: e.sessionId,
                                          title: title, project: e.project, trigger: c?.trigger ?? "auto",
                                          preTokens: c?.preTokens ?? 0, postTokens: c?.postTokens ?? 0,
                                          durationMs: c?.durationMs ?? 0, tokens: (prev?.tokens ?? 0) + e.total,
-                                         cost: (prev?.cost ?? 0) + (costs[i] ?? 0),
+                                         amount: amount,
                                          estimated: (prev?.estimated ?? false) || e.kind == .compactionEstimate)
         }
         s.compactions = rows.values.sorted { $0.date > $1.date }
@@ -1373,7 +1539,7 @@ final class UsageStore {
         s.errorKinds = Dictionary(grouping: inRange, by: \.category).map { ($0.key, $0.value.count) }.sorted { $0.1 > $1.1 }
     }
 
-    nonisolated static func budget(events: [UsageEvent], costs: [Double?], now: Date) -> MonthBudget {
+    nonisolated static func budget(events: [UsageEvent], costs: [LedgerCharge], now: Date) -> MonthBudget {
         let cal = Calendar.current
         let monthInterval = cal.dateInterval(of: .month, for: now)!
         var b = MonthBudget()
@@ -1385,7 +1551,7 @@ final class UsageStore {
 
         var perDay = [PricedAmount](repeating: PricedAmount(), count: b.daysInMonth)
         for (i, e) in events.enumerated() where e.date >= monthInterval.start && e.date <= now {
-            perDay[cal.component(.day, from: e.date) - 1].add(costs.indices.contains(i) ? costs[i] : nil)
+            perDay[cal.component(.day, from: e.date) - 1].add(costs.indices.contains(i) ? costs[i] : .unknown)
         }
         for day in 0..<b.daysElapsed {
             b.amount.merge(perDay[day])
@@ -1398,7 +1564,7 @@ final class UsageStore {
     }
 
     /// `light` skips the per-row tables (used for the menu-bar week).
-    nonisolated static func build(events: [UsageEvent], costs: [Double?], savings: [Double],
+    nonisolated static func build(events: [UsageEvent], costs: [LedgerCharge], savings: [Double],
                                   metas: [String: SessionMeta], range: TimeRange, vendor: Vendor?, now: Date,
                                   modelOrder: [String: Int], modelRank: [String: Int] = [:], book: PriceBook,
                                   light: Bool = false, custom: CustomPeriod = .recent(14), boostStart: Date? = nil) -> Snapshot {
@@ -1420,17 +1586,18 @@ final class UsageStore {
             let prevStart = s.interval.start.addingTimeInterval(-elapsed)
             let plo = events.partitioningIndex { $0.date >= prevStart }
             var p = Totals()
-            for i in plo..<lo where vendor == nil || events[i].vendor == vendor {
+            for i in plo..<lo {
+                if i.isMultiple(of: 512), Task.isCancelled { return s }
+                guard vendor == nil || events[i].vendor == vendor else { continue }
                 p.add(events[i], cost: costs[i], saved: savings[i])
             }
             s.previous = p
         }
 
-        var bucketIndex: [Date: Int] = [:]
+        var bucketIndex = 0
         var cursor = s.interval.start
         let lastBucket = s.unit == .hour ? min(s.interval.end, now) : s.interval.end
         while cursor < lastBucket {
-            bucketIndex[cursor] = s.buckets.count
             s.buckets.append(Bucket(date: cursor))
             cursor = cal.date(byAdding: s.unit, value: 1, to: cursor)!
         }
@@ -1450,6 +1617,7 @@ final class UsageStore {
         var lastSeen: [String: Date] = [:]
 
         for i in lo..<hi {
+            if i.isMultiple(of: 256), Task.isCancelled { return s }
             let e = events[i]
             guard vendor == nil || e.vendor == vendor else { continue }
             let c = costs[i], sv = savings[i]
@@ -1458,17 +1626,21 @@ final class UsageStore {
                 s.boostBasis[e.recordID] = BoostBasis(tokens: e.total, cost: c)
             }
 
-            let key = cal.dateInterval(of: s.unit, for: e.date)!.start
-            if let b = bucketIndex[key] { s.buckets[b].add(e, cost: c, saved: sv, light: light) }
+            // Both inputs are chronological. The actual calendar boundaries above
+            // preserve DST changes and avoid a calendar lookup for every receipt.
+            while bucketIndex + 1 < s.buckets.count, e.date >= s.buckets[bucketIndex + 1].date { bucketIndex += 1 }
+            if e.date < cursor {
+                s.buckets[bucketIndex].add(e, cost: c, saved: sv, light: light)
+            }
             if light { continue }
 
-            days.insert(s.unit == .day ? key : cal.startOfDay(for: e.date))
+            days.insert(s.unit == .day ? s.buckets[bucketIndex].date : cal.startOfDay(for: e.date))
             let parts = cal.dateComponents([.weekday, .hour, .minute], from: e.date)
             let weekday = ((parts.weekday ?? 1) + 5) % 7
             let cell = weekday * 48 + (parts.hour ?? 0) * 2 + ((parts.minute ?? 0) >= 30 ? 1 : 0)
             s.heat[cell].tokens += e.total
             s.heat[cell].requests += 1
-            s.heat[cell].cost += c ?? 0
+            s.heat[cell].amount.add(c)
 
             if !e.kind.isHidden {
                 prompts.append(e.promptSize)

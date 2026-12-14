@@ -9,26 +9,28 @@ struct QuotaReading: Hashable, Sendable, Codable {
     let date: Date
     let used: Double
     let reset: Date?
+    var poolID: String? = nil
+    var poolName: String? = nil
+    var direct: Bool? = nil
+    struct Identity: Hashable {
+        let scope, windowKey: String
+        let date: Date
+    }
+    var identity: Identity { Identity(scope: scope, windowKey: windowKey, date: date) }
+
+    static func points(_ quota: CodexQuota, root: String, pool: String, label: String? = nil, direct: Bool = false) -> [Self] {
+        quota.windows.map {
+            Self(source: root, account: quota.accountKey, window: $0.id, minutes: $0.minutes,
+                 date: quota.observedAt, used: $0.usedPercent, reset: $0.resetsAt, poolID: pool, poolName: label, direct: direct)
+        }
+    }
     var scope: String { source + "|" + (account ?? "?") }
-    var windowKey: String { "\(minutes ?? 0)|\(window)" }
+    var windowKey: String { (poolID.map { $0 + "|" } ?? "") + "\(minutes ?? 0)|\(window)" }
     var label: String {
         if window == "seven_day_opus" { return "Opus 每周额度" }
         if window == "seven_day_sonnet" { return "Sonnet 每周额度" }
-        return CodexQuota.Window(id: window, usedPercent: used, minutes: minutes, resetsAt: reset).label
-    }
-
-    static func codex(cache: [String: FileParse], source: [String: String]) -> [Self] {
-        var unique = Set<Self>()
-        for (path, file) in cache {
-            guard let root = source[path] else { continue }
-            for quota in file.quotaHistory {
-                for window in quota.windows {
-                    unique.insert(Self(source: root, account: quota.accountKey, window: window.id, minutes: window.minutes,
-                                       date: quota.observedAt, used: window.usedPercent, reset: window.resetsAt))
-                }
-            }
-        }
-        return unique.sorted { $0.date == $1.date ? ($0.scope, $0.window, $0.used) < ($1.scope, $1.window, $1.used) : $0.date < $1.date }
+        let label = CodexQuota.Window(id: window, usedPercent: used, minutes: minutes, resetsAt: reset).label
+        return (poolID.map { (poolName ?? CodexAccountLimits.displayName($0)) + " · " } ?? "") + label
     }
 
     static func claude(_ samples: [PlanSample]) -> [Self] {

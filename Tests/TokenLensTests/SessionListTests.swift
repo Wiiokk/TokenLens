@@ -31,7 +31,7 @@ struct SessionListTests {
             var e = UsageTests().event(vendor: .openai, at: start.addingTimeInterval(Double(i)), input: i == 3990 ? 100_000 : 10)
             e.model = i < 2000 ? "first" : "second"
             if i == 700 { e.kind = .background }
-            timeline.records.append(AnalysisRecord(id: String(i), event: e, cost: Double(i % 8), parts: [], title: "sample"))
+            timeline.records.append(AnalysisRecord(id: String(i), event: e, charge: LedgerCharge(Double(i % 8)), parts: [], title: "sample"))
         }
         let plot = TimelinePlotRows(timeline)
         #expect(plot.rows.count == 3999 && plot.indices["700"] == nil)

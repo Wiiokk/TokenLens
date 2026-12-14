@@ -38,7 +38,7 @@ struct FlowPage: View {
         let filter: FlowFilter?
     }
     @ViewState private var filtered: (query: RecordQuery, index: FlowRecordIndex)?
-    private var query: RecordQuery { RecordQuery(generation: store.analysisGeneration, metric: metric, filter: store.flowSelection) }
+    private var query: RecordQuery { RecordQuery(generation: store.flowsGeneration, metric: metric, filter: store.flowSelection) }
 
     var body: some View {
         let request = query
@@ -60,7 +60,7 @@ struct FlowPage: View {
                     .pageArrival(.heading)
                     Divider()
                     if metric == .cost && graph.unpriced > 0 {
-                        Label("\(graph.unpriced) 条未定价记录未计入金额流向", systemImage: "info.circle")
+                        Label("\(graph.unpriced) 条记录金额待核，流向显示已核分项", systemImage: "info.circle")
                             .font(.mono(11)).foregroundStyle(Palette.warning)
                     }
                     if graph.total <= 0 {
@@ -108,7 +108,7 @@ struct FlowPage: View {
             }.padding(16)
             .pageArrival(.fixed)
         }
-        .onChange(of: store.analysisGeneration) { _, _ in offset = 0 }
+        .onChange(of: store.flowsGeneration) { _, _ in offset = 0 }
         .onChange(of: metric) { _, next in
             offset = 0
             if next == .tokens && store.flowSelection?.category == .search { select(nil) }
@@ -217,7 +217,7 @@ struct FlowPage: View {
                             }
                             Spacer()
                             RollingNumber(Fmt.tokens(row.event.total), value: Double(row.event.total)).monospacedDigit()
-                            RollingNumber(RequestsPage.money(row.cost), value: row.cost).frame(width: 90, alignment: .trailing).foregroundStyle(.secondary)
+                            RollingNumber(RequestsPage.money(row.charge), value: row.cost).frame(width: 90, alignment: .trailing).foregroundStyle(.secondary)
                             Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
                         }.font(.mono(11)).padding(.vertical, 9).contentShape(Rectangle())
                     }.buttonStyle(.plain)

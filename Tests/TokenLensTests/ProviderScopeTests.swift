@@ -69,6 +69,7 @@ struct ProviderScopeTests {
                 try #require(ContinuousClock.now < deadline)
                 try await Task.sleep(for: .milliseconds(10))
             }
+            await store.prepareAnalysis(for: .requests)
         }
         store.select(.all)
         try await settle()
@@ -78,7 +79,8 @@ struct ProviderScopeTests {
         #expect(Set(records.map { $0.event.vendor }) == [.anthropic, .google])
         #expect(store.snapshot.totals.total == records.reduce(0) { $0 + $1.event.total })
         #expect(store.exploration.newestRequests.scope?.client == .antigravity)
-        #expect(store.exploration.weekly.scope.hasPrefix("Antigravity"))
+        let report = await store.weeklyReport()
+        #expect(report?.scope.hasPrefix("Antigravity") == true)
         #expect(store.csvRequests().components(separatedBy: "\n").count == records.count + 1)
         let claude = try #require(records.first { $0.event.vendor == .anthropic }).event
         let history = QuotaHistoryData.build(readings: [], events: [claude], interval: store.snapshot.interval, vendor: .anthropic)

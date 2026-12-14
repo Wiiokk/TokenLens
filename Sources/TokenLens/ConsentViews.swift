@@ -89,6 +89,7 @@ extension UsageStore {
 /// One list serves both the status item and the pinned LIVE strip. The list is bounded when many sessions run.
 struct ConsentList: View {
     let sessions: [AgentSignal]
+    let openSession: (ConsentSession) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label("运行中的会话", systemImage: "terminal").font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
@@ -97,34 +98,50 @@ struct ConsentList: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(sessions) { agent in
-                            HStack(spacing: 8) {
-                                Circle().fill(agent.phase == .waiting ? Palette.warning : Palette.accent).frame(width: 6, height: 6)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(agent.displayName).font(.mono(11, weight: .semibold)).lineLimit(2)
-                                    Text(agent.client.short + " · " + String(agent.session.prefix(8)) +
-                                         (agent.agents > 0 ? " · \(agent.agents) 个子代理" : ""))
-                                        .font(.mono(9)).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 4)
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(agent.phase.label).font(.mono(10)).foregroundStyle(agent.phase == .waiting ? Palette.warning : .secondary)
-                                    if agent.phase == .waiting {
-                                        Text(agent.since, style: .relative).font(.mono(9)).foregroundStyle(.secondary)
-                                            .help("从收到等待信号起")
-                                    }
-                                }
-                            }.accessibilityElement(children: .combine)
+                            Button { openSession(agent.destination) } label: {
+                                sessionRow(agent)
+                            }
+                            .buttonStyle(.plain)
+                            .onKeyPress(.return) {
+                                openSession(agent.destination)
+                                return .handled
+                            }
+                            .accessibilityHint("打开此会话的记录")
                         }
                     }
                 }.frame(height: CGFloat(min(4, sessions.count)) * 38)
             }
         }
     }
+
+    private func sessionRow(_ agent: AgentSignal) -> some View {
+        HStack(spacing: 7) {
+            Circle().fill(agent.phase == .waiting ? Palette.warning : Palette.accent).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(agent.displayName).font(.mono(11, weight: .semibold)).lineLimit(2)
+                Text(agent.client.short + " · " + String(agent.session.prefix(8)) +
+                     (agent.agents > 0 ? " · \(agent.agents) 个子代理" : ""))
+                    .font(.mono(9)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(agent.phase.label).font(.mono(10)).foregroundStyle(agent.phase == .waiting ? Palette.warning : .secondary)
+                if agent.phase == .waiting {
+                    Text(agent.since, style: .relative).font(.mono(9)).foregroundStyle(.secondary)
+                        .help("从收到等待信号起")
+                }
+            }
+            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
 }
 
 struct ConsentLiveButton: View {
     let sessions: [AgentSignal]
     let width: CGFloat
+    @Environment(\.openWindow) private var openWindow
     @ViewState private var open = false
     var body: some View {
         let waiting = sessions.filter { $0.phase == .waiting }
@@ -138,7 +155,12 @@ struct ConsentLiveButton: View {
                 }
                 Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
             }.frame(width: width, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).popover(isPresented: $open) { ConsentList(sessions: sessions).padding(12).frame(width: 305) }
+        }.buttonStyle(.plain).popover(isPresented: $open) {
+            ConsentList(sessions: sessions) { destination in
+                open = false
+                openWindow(value: destination)
+            }.padding(12).frame(width: 305)
+        }
     }
 }
 

@@ -67,12 +67,18 @@ struct AgentSignal: Codable, Equatable, Sendable, Identifiable {
     }
 
     var displayName: String { project.isEmpty ? client.short : project }
-    func visible(in scope: UsageScope) -> Bool {
-        switch (scope, client) {
-        case (.all, _), (.antigravity, .antigravity), (.vendor(.anthropic), .claudeCode): true
-        default: false
-        }
+    var destination: ConsentSession {
+        ConsentSession(client: client, session: session)
     }
+
+}
+
+/// A window identity only contains stable identifiers, so another click brings the same session forward.
+struct ConsentSession: Codable, Hashable, Sendable {
+    let client: Client
+    let session: String
+
+    var ledgerID: String { client == .antigravity ? AntigravityFiles.ledgerSession(session) : session }
 }
 
 struct ConsentSpan: Codable, Identifiable, Equatable, Sendable {

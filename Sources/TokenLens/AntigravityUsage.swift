@@ -39,6 +39,10 @@ enum AntigravityFiles {
         URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent == "tokenlens-usage"
     }
 
+    static func ledgerSession(_ conversation: String) -> String {
+        "antigravity:" + (UUID(uuidString: conversation)?.uuidString.lowercased() ?? conversation)
+    }
+
     static func session(for url: URL) -> String {
         if isCapture(url.path) { return url.deletingPathExtension().lastPathComponent }
         return url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
@@ -82,7 +86,7 @@ enum AntigravityParser {
             guard let row = try? decoder.decode(AntigravityStep.self, from: line), row.valid,
                   let date = frac.date(from: row.createdAt) ?? plain.date(from: row.createdAt) else { continue }
             let model = GooglePricing.modelID(row.model.flatMap { $0.isEmpty ? nil : $0 } ?? unknownModel)
-            let sid = "antigravity:" + (UUID(uuidString: session)?.uuidString.lowercased() ?? session)
+            let sid = AntigravityFiles.ledgerSession(session)
             var event = UsageEvent(date: date, sessionId: sid, project: UsageLoader.projectName(cwd: row.project),
                                    model: model, vendor: Vendor.detect(model: model), client: .antigravity,
                                    input: row.inputTokens, output: row.outputTokens, write5m: 0, write1h: 0,

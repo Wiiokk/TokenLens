@@ -234,15 +234,20 @@ struct PriceBook: Sendable {
         let read = rule.cacheReadRate(long: long)
         guard e.cacheRead == 0 || read != nil else { return nil }
         guard let write = writeCharge(e, rule: rule, long: long, input: input, upperBound: upperBound) else { return nil }
+        let search = searchAmount(e, vendor: rule.vendor)
+        return Charges(input: Double(e.input) * input, output: Double(e.output) * output,
+                       read: Double(e.cacheRead) * (read ?? 0), write: write,
+                       multiplier: tokenMultiplier(rule, for: e), search: search, currency: rule.currency)
+    }
+
+    private func searchAmount(_ e: UsageEvent, vendor: Vendor) -> Double {
         // A direct DeepSeek receipt is denominated in CNY, independently of the model price.
         let web = e.deepSeekWeb
         let direct = Double(web?.directCalls ?? 0) * Self.deepSeekSearchRate
         let modelFee = e.date < Self.deepSeekSearchChange ? Double(web?.modelCalls ?? 0) * Self.deepSeekSearchRate : 0
         var search = convert(direct + modelFee, from: .cny)
-        if rule.vendor == .anthropic { search += convert(Double(e.searches) * 0.01, from: .usd) }
-        return Charges(input: Double(e.input) * input, output: Double(e.output) * output,
-                       read: Double(e.cacheRead) * (read ?? 0), write: write,
-                       multiplier: tokenMultiplier(rule, for: e), search: search, currency: rule.currency)
+        if vendor == .anthropic { search += convert(Double(e.searches) * 0.01, from: .usd) }
+        return search
     }
 
     static let deepSeekSearchChange = Date(timeIntervalSince1970: 1_794_974_400)
@@ -260,11 +265,6 @@ struct PriceBook: Sendable {
         return e.vendor == .deepseek && e.webCalls > 0
     }
 
-    func knownTokenCost(_ e: UsageEvent) -> Double? {
-        guard e.vendor == .deepseek, let charges = charges(e) else { return nil }
-        return amount(charges) - charges.search
-    }
-
     func costRange(_ e: UsageEvent) -> ClosedRange<Double>? {
         guard !pendingSearchFee(e), let low = charges(e) else { return nil }
         let lower = amount(low)
@@ -278,6 +278,66 @@ struct PriceBook: Sendable {
     func cost(_ e: UsageEvent) -> Double? {
         guard let range = costRange(e), range.lowerBound == range.upperBound else { return nil }
         return range.lowerBound
+    }
+
+    /// Preserve the exact-only contract of cost() for simulations and price comparisons.
+    /// In the ledger, independently priced components remain visible while the rest is pending.
+    func charge(_ event: UsageEvent) -> LedgerCharge {
+        if let exact = cost(event) { return .complete(exact) }
+        let parts = partialComponents(event)
+        return parts.isEmpty ? .unknown : .partial(parts.reduce(0) { $0 + $1.amount })
+    }
+
+    func knownComponents(_ event: UsageEvent, charge: LedgerCharge) -> [CostPart] {
+        switch charge {
+        case .unknown: []
+        case .complete: components(event) ?? []
+        case .partial: partialComponents(event)
+        }
+    }
+
+    private func partialComponents(_ e: UsageEvent) -> [CostPart] {
+        var parts: [CostPart] = []
+        let rule = rule(for: e.model)
+        if let rule {
+            let long = rule.longThreshold.map { e.promptSize > $0 } ?? false
+            let multiplier = tokenMultiplier(rule, for: e) / 1_000_000
+            let input = long ? rule.longInput ?? rule.input : rule.input
+            let output = long ? rule.longOutput ?? rule.output : rule.output
+            func append(_ category: CostCategory, tokens: Int, rate: Double?) {
+                if tokens > 0, let rate {
+                    parts.append(CostPart(category: category,
+                        amount: convert(Double(tokens) * rate * multiplier, from: rule.currency)))
+                }
+            }
+            append(.input, tokens: e.input, rate: input)
+            append(.output, tokens: e.output, rate: output)
+            append(.cacheRead, tokens: e.cacheRead, rate: rule.cacheReadRate(long: long))
+            if e.cacheWrite > 0 {
+                if rule.vendor == .openai {
+                    let retention = e.openAIWrites ?? CacheWriteRetention(total: e.cacheWrite)
+                    let short = long ? rule.longCacheWrite : rule.cacheWrite
+                    let extended = long ? rule.longCacheWrite12h : rule.cacheWrite12h
+                    var knownWrites: Double?
+                    for (count, rate) in [(retention.thirtyMinutes, short), (retention.twelveHours, extended),
+                                          (retention.unknown, short == extended ? short : nil)] {
+                        if count > 0, let rate { knownWrites = (knownWrites ?? 0) + Double(count) * rate }
+                    }
+                    if let knownWrites {
+                        parts.append(CostPart(category: .cacheWrite,
+                            amount: convert(knownWrites * multiplier, from: rule.currency)))
+                    }
+                } else if let raw = writeCharge(e, rule: rule, long: long, input: input, upperBound: false) {
+                    parts.append(CostPart(category: .cacheWrite, amount: convert(raw * multiplier, from: rule.currency)))
+                }
+            }
+        }
+        let vendor = rule?.vendor ?? e.vendor
+        if (e.deepSeekWeb?.directCalls ?? 0) > 0 || (e.deepSeekWeb?.modelCalls ?? 0) > 0 ||
+            (vendor == .anthropic && e.searches > 0) {
+            parts.append(CostPart(category: .search, amount: searchAmount(e, vendor: vendor)))
+        }
+        return parts
     }
 
     /// Cost split by token kind plus web searches, in the display currency (sums to `cost`).
@@ -299,7 +359,7 @@ struct PriceBook: Sendable {
 
     /// Which pricing conditions applied, e.g. "闲时 5 折", "快速模式 ×2", "长上下文价".
     func conditions(_ e: UsageEvent) -> [String] {
-        guard let r = rule(for: e.model) else { return ["未定价"] }
+        guard let r = rule(for: e.model) else { return pendingSearchFee(e) ? ["模型未定价", "搜索费用待确认"] : ["模型未定价"] }
         var out: [String] = []
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
         if e.cacheRead > 0 && r.cacheReadRate(long: long) == nil { out.append("未定价：官方未列出此档缓存读取单价") }
@@ -353,12 +413,14 @@ struct PriceBook: Sendable {
         return cal
     }()
 
-    /// Days off in the State Council's holiday schedule (国办发明电〔2025〕7号 for 2026), as yyyymmdd.
+    /// Days off published by the State Council (2026 and 2027 schedules), as yyyymmdd.
     /// Later years fall back to the weekday rule until their schedule is added.
     static let holidays: Set<Int> = {
         let ranges: [(Int, Int)] = [
             (20260101, 20260103), (20260215, 20260223), (20260404, 20260406), (20260501, 20260505),
             (20260619, 20260621), (20260925, 20260927), (20261001, 20261007),
+            (20270101, 20270103), (20270205, 20270213), (20270403, 20270405), (20270501, 20270505),
+            (20270609, 20270609), (20270915, 20270915), (20271001, 20271007),
         ]
         var out = Set<Int>()
         for (a, b) in ranges { for d in a...b where d % 100 >= 1 && d % 100 <= 31 { out.insert(d) } }

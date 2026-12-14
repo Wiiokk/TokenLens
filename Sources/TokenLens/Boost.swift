@@ -10,14 +10,16 @@ struct BoostReading: Equatable, Sendable {
     let project: String
     let model: String
     let scope: UsageScope
-    let cost: Double?
+    let cost: LedgerCharge
+    let pricingRevision: Int
 
-    init?(_ event: UsageEvent, scope: UsageScope, since: Date, cost: Double? = nil) {
+    init?(_ event: UsageEvent, scope: UsageScope, since: Date, cost: LedgerCharge = .unknown, pricingRevision: Int = 0) {
         guard event.date >= since, event.kind == .request, event.client != .chat,
               !event.recordID.isEmpty, event.total > 0,
               scope.client == nil || scope.client == event.client,
               scope.vendor == nil || scope.vendor == event.vendor else { return nil }
         self.cost = cost
+        self.pricingRevision = pricingRevision
         id = event.recordID
         date = event.date
         tokens = event.total
@@ -224,7 +226,7 @@ actor BoostTail {
     private var cursors: [String: Cursor] = [:]
 
     func read(paths: Set<String>, roots: [Root], cache: [String: FileParse], catalog: ProjectCatalog,
-              scope: UsageScope, since: Date, book: PriceBook) -> Batch {
+              scope: UsageScope, since: Date, book: PriceBook, pricingRevision: Int = 0) -> Batch {
         var result = Batch()
         var allowance = 6 * 1024 * 1024
         var names: [String: String] = [:]
@@ -310,7 +312,7 @@ actor BoostTail {
                     event.project = catalog.projects[ref.id] == nil ? ref.name : catalog.label(ref.id)
                     names[key] = event.project
                 }
-                if let reading = BoostReading(event, scope: scope, since: since, cost: book.cost(event)) {
+                if let reading = BoostReading(event, scope: scope, since: since, cost: book.charge(event), pricingRevision: pricingRevision) {
                     result.rows.append(reading)
                 }
             }
@@ -476,7 +478,8 @@ final class BoostMonitor {
                 let batch = self.paths
                 self.paths.removeAll()
                 let update = await reader.read(paths: batch, roots: self.roots, cache: store.cache, catalog: store.projectCatalog,
-                                             scope: store.scope, since: since, book: store.settings.priceBook)
+                                             scope: store.scope, since: since, book: store.settings.displayBook,
+                                             pricingRevision: store.snapshot.pricingRevision)
                 guard self.tail === reader, !Task.isCancelled else { return }
                 guard update.requiresScan || !update.rows.isEmpty else { continue }
                 let advanced = self.counter?.append(update.rows, at: .now) == true
@@ -491,7 +494,7 @@ final class BoostMonitor {
 /// Built alongside the selected totals, only for response IDs in the current Boost run.
 struct BoostBasis: Sendable {
     let tokens: Int
-    let cost: Double?
+    let cost: LedgerCharge
 }
 
 private extension Snapshot {
@@ -514,15 +517,11 @@ struct BoostProjection {
             if let prior = snapshot.boostBasis[item.id] {
                 guard item.tokens > prior.tokens else { continue }
                 tokens -= prior.tokens
-                if let cost = prior.cost {
-                    amount.value = max(0, amount.value - cost)
-                    amount.pricedRecords -= 1
-                } else {
-                    amount.unpriced -= 1
-                }
+                amount.remove(prior.cost)
             }
             tokens += item.tokens
-            amount.add(item.cost)
+            // The next ledger refresh prices old pending readings with the new book.
+            amount.add(item.pricingRevision == snapshot.pricingRevision ? item.cost : .unknown)
         }
     }
 }

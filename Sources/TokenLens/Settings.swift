@@ -51,12 +51,15 @@ final class AppSettings {
             save("currency", currency.rawValue)
         }
     }
+    private var exchangeRate: Double
     var usdToCny: Double {
-        didSet {
-            guard oldValue != usdToCny else { return }
-            priceBook.usdToCny = usdToCny
+        get { exchangeRate }
+        set {
+            guard newValue.isFinite, newValue >= 0.0001, newValue != exchangeRate else { return }
+            exchangeRate = newValue
+            priceBook.usdToCny = newValue
             pricingRevision += 1
-            save("usdToCny", usdToCny)
+            save("usdToCny", newValue)
         }
     }
     var autoUpdateRate: Bool { didSet { save("autoUpdateRate", autoUpdateRate) } }
@@ -86,7 +89,15 @@ final class AppSettings {
     var harnessPath: String { didSet { save("harnessPath", harnessPath) } }
 
     private(set) var priceBook = PriceBook(rules: [], usdToCny: 1, display: .usd)
-    @ObservationIgnored private(set) var pricingRevision = 0
+    private(set) var pricingRevision = 0
+    private var publishedBook: PriceBook?
+    var displayBook: PriceBook { publishedBook ?? priceBook }
+
+    /// Change the currency of ledger labels in the same main-actor turn as their values.
+    func publishDisplayBook(_ book: PriceBook) {
+        publishedBook = book
+        Fmt.currency = book.display
+    }
     var rules: [PriceRule] {
         didSet {
             guard oldValue != rules else { return }
@@ -108,7 +119,18 @@ final class AppSettings {
         var history: [OfficialSchedule]? = nil
     }
 
-    var monthlyBudget: Double { didSet { save("monthlyBudget", monthlyBudget) } }
+    /// The entered amount stays in its original currency, including after rate changes.
+    private var budgetValue: Double
+    private var budgetCurrency: Currency
+    var monthlyBudget: Double {
+        get { priceBook.convert(budgetValue, from: budgetCurrency) }
+        set {
+            guard newValue.isFinite, newValue >= 0, newValue != monthlyBudget else { return }
+            budgetValue = newValue
+            budgetCurrency = currency
+            save("budgetDefinition", ["amount": newValue, "currency": currency.rawValue])
+        }
+    }
     var budgetAlert: Double { didSet { save("budgetAlert", budgetAlert) } }
     var budgetNotify: Bool { didSet { save("budgetNotify", budgetNotify) } }
     var lastAlertMonth: String { didSet { save("lastAlertMonth", lastAlertMonth) } }
@@ -134,7 +156,8 @@ final class AppSettings {
         let d = defaults
         homeProvider = HomeProvider(rawValue: d.string(forKey: "homeProvider") ?? "") ?? .chatgpt
         currency = Currency(rawValue: d.string(forKey: "currency") ?? "") ?? .cny
-        usdToCny = d.object(forKey: "usdToCny") as? Double ?? 6.6774
+        let savedRate = d.double(forKey: "usdToCny")
+        exchangeRate = savedRate.isFinite && savedRate >= 0.0001 ? savedRate : 6.6774
         autoUpdateRate = d.object(forKey: "autoUpdateRate") as? Bool ?? true
         rateUpdatedAt = d.object(forKey: "rateUpdatedAt") as? Date
         units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? .chinese
@@ -176,7 +199,20 @@ final class AppSettings {
             let history = (cache.history ?? []).filter { Self.validOfficialRules($0.rules) }
             officialHistory = OfficialSchedule.updating(history, with: cache.rules, at: cache.checkedAt)
         }
-        monthlyBudget = d.object(forKey: "monthlyBudget") as? Double ?? 0
+        if let saved = d.dictionary(forKey: "budgetDefinition"), let amount = saved["amount"] as? Double,
+           amount.isFinite, amount >= 0, let raw = saved["currency"] as? String, let unit = Currency(rawValue: raw) {
+            budgetValue = amount
+            budgetCurrency = unit
+        } else {
+            // Legacy preferences held only a number, interpreted in the saved display currency.
+            let legacy = d.double(forKey: "monthlyBudget")
+            let unit = Currency(rawValue: d.string(forKey: "currency") ?? "") ?? .cny
+            budgetValue = legacy.isFinite ? max(0, legacy) : 0
+            budgetCurrency = unit
+            if legacy.isFinite, legacy > 0 {
+                d.set(["amount": legacy, "currency": unit.rawValue], forKey: "budgetDefinition")
+            }
+        }
         budgetAlert = d.object(forKey: "budgetAlert") as? Double ?? 0.8
         budgetNotify = d.object(forKey: "budgetNotify") as? Bool ?? false
         lastAlertMonth = d.string(forKey: "lastAlertMonth") ?? ""
@@ -275,7 +311,7 @@ final class AppSettings {
     }
 
     private func syncFormatting() {
-        Fmt.currency = currency
+        Fmt.currency = displayBook.display
         Fmt.units = units
         Typography.mono = codeFont
     }
@@ -384,8 +420,12 @@ final class AppSettings {
 
     // MARK: Budget notification
 
+    func shouldNotifyBudget(spent: Double, monthKey: String) -> Bool {
+        budgetNotify && monthlyBudget > 0 && spent >= monthlyBudget * budgetAlert && lastAlertMonth != monthKey
+    }
+
     func notifyBudgetIfNeeded(spent: Double, monthKey: String) {
-        guard budgetNotify, monthlyBudget > 0, spent >= monthlyBudget * budgetAlert, lastAlertMonth != monthKey else { return }
+        guard shouldNotifyBudget(spent: spent, monthKey: monthKey) else { return }
         lastAlertMonth = monthKey
         let content = UNMutableNotificationContent()
         content.title = "Token Lens 预算提醒"

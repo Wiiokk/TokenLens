@@ -83,11 +83,13 @@ struct LedgerIndexTests {
         var second = first; second.accountKey = "second"
         let next = CodexQuota(observedAt: at.addingTimeInterval(7200), planType: "pro",
                               windows: [.init(id: "secondary", usedPercent: 5, minutes: 300, resetsAt: reset.addingTimeInterval(18000))])
-        var a = FileParse(modified: at, size: 10), b = a, c = a
-        a.quotaHistory = [first, next]; b.quotaHistory = [first, second]; c.quotaHistory = [first]
-        let rows = QuotaReading.codex(cache: ["a": a, "b": b, "c": c], source: ["a": "/a", "b": "/a", "c": "/c"])
-        #expect(rows.count == 4 && Set(rows.map(\.scope)).count == 4)
-        #expect(rows.filter { $0.date > reset }.first?.used == 5)
-        #expect(QuotaHistoryData.build(readings: rows, events: [], interval: DateInterval(start: at, end: reset), vendor: .openai).readings.count == 3)
+        var a = CodexQuotaLog(root: "/a"), c = CodexQuotaLog(root: "/c")
+        for sample in [first, next, first, second] { a.add(sample) }
+        c.add(first)
+        let identity = CodexAccountLimits(root: "/a", observedAt: at, accountKey: "first", buckets: [])
+        let rows = a.history(direct: [identity]) + c.history(direct: [])
+        #expect(rows.count == 2 && Set(rows.map(\.scope)).count == 2)
+        #expect(a.history(direct: []).map(\.used) == [5])
+        #expect(QuotaHistoryData.build(readings: rows, events: [], interval: DateInterval(start: at, end: reset), vendor: .openai).readings.count == 2)
     }
 }

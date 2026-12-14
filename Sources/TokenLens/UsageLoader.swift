@@ -251,9 +251,10 @@ struct LoadResult: Sendable {
     var errors: [ApiError]
     var limitHits: [LimitHit]
     var plan: ClaudePlan
-    var codexQuota: CodexQuota?
-    var chatGPTQuota: CodexQuota?
-    var quotaHistory: [QuotaReading] = []
+    var quotaLog: CodexQuotaLog
+    var codexQuota: CodexQuota? { quotaLog.reports(direct: nil).first { $0.id == "codex" }?.snapshot }
+    var chatGPTQuota: CodexQuota? { quotaLog.reports(direct: nil).first { $0.id == "chatgpt" }?.snapshot }
+    var quotaHistory: [QuotaReading] { quotaLog.history(direct: []) }
     var planSamples: [PlanSample]
     var subscriptionStart: Date?
     var reconciliation: Reconciliation
@@ -286,6 +287,7 @@ enum UsageLoader {
         /// Adds one folder's files; a file reachable from two roots is read once, under the first.
         func add(_ status: inout SourceStatus, label: String, path: String, suffixes: [String],
                  roots: [String]? = nil, selected: [(URL, Date, Int)]? = nil) {
+            let resolvedQuotaRoot = status.client == .codex ? SourceLocator.resolved((path as NSString).deletingLastPathComponent) : ""
             var location = ScanLocation(label: label, path: path)
             for root in roots ?? [path] {
                 let url = URL(fileURLWithPath: root, isDirectory: true)
@@ -304,7 +306,7 @@ enum UsageLoader {
                     targets.append((found.0, found.1, found.2, status.client))
                     owner[found.0.path] = status.client
                     locationOf[found.0.path] = location.id
-                    if status.client == .codex { quotaSource[found.0.path] = (path as NSString).deletingLastPathComponent }
+                    if status.client == .codex { quotaSource[found.0.path] = resolvedQuotaRoot }
                 }
             }
             if roots != nil { location.exists = FileManager.default.fileExists(atPath: path) }
@@ -384,8 +386,8 @@ enum UsageLoader {
         var errors: [ApiError] = []
         var limitHits: [LimitHit] = []
         var revisions = Hasher()
-        var latestCodex: (root: String, quota: CodexQuota)?
-        var chatSnapshots: [(root: String, quota: CodexQuota)] = []
+        let selectedRoot = SourceLocator.resolved(config.codexPath)
+        var quotaLog = CodexQuotaLog(root: selectedRoot)
         let captures = cache.keys.filter { owner[$0] == .antigravity && AntigravityFiles.isCapture($0) }.sorted()
         var captured: [String: UsageEvent] = [:]
         for path in captures {
@@ -398,14 +400,11 @@ enum UsageLoader {
                                   by: \.recordID)
         for path in ordered {
             let file = cache[path]!
-            if let root = quotaSource[path] {
-                if let sample = file.codex?.quota, sample.pool == .codex,
-                   latestCodex.map({ $0.quota.observedAt <= sample.observedAt }) ?? true {
-                    latestCodex = (root, sample)
-                }
-                for chat in file.chatGPTByAccount.values where chat.pool == .chatgpt {
-                    chatSnapshots.append((root, chat))
-                }
+            if quotaSource[path] == selectedRoot {
+                for quota in file.quotaHistory { quotaLog.add(quota) }
+                // Older indexes kept only the last chat observation per account.
+                for quota in file.chatGPTByAccount.values { quotaLog.add(quota) }
+                if let quota = file.codex?.quota { quotaLog.add(quota) }
             }
             revisions.combine(path)
             revisions.combine(file.revision)
@@ -486,8 +485,7 @@ enum UsageLoader {
         events.sort { $0.date == $1.date ? $0.recordID < $1.recordID : $0.date < $1.date }
         var seenCompactions = Set<String>()
         compactions = compactions.filter { seenCompactions.insert($0.id).inserted }.sorted { $0.date < $1.date }
-        var seenErrors = Set<String>()
-        errors = errors.filter { seenErrors.insert("\($0.date.timeIntervalSince1970)|\($0.category)").inserted }
+        errors = ApiError.unique(errors)
 
         var sources: [SourceStatus] = []
         for var s in [codex, claude, chat, harness, antigravity] {
@@ -533,16 +531,9 @@ enum UsageLoader {
         }
         // Session and archive files within one root may describe the same account. Missing IDs
         // cannot establish that link. A standalone chat reading does not require a Codex sample.
-        let chatGPTQuota = CodexQuota.latest(chatSnapshots.compactMap { sample -> CodexQuota? in
-            guard let latestCodex else { return sample.quota }
-            guard latestCodex.root == sample.root, let key = latestCodex.quota.accountKey,
-                  !key.isEmpty, sample.quota.accountKey == key else { return nil }
-            return sample.quota
-        })
         return LoadResult(execution: execution, events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
                           errors: errors, limitHits: limitHits, plan: plan,
-                          codexQuota: latestCodex?.quota, chatGPTQuota: chatGPTQuota,
-                          quotaHistory: QuotaReading.codex(cache: cache, source: quotaSource),
+                          quotaLog: quotaLog,
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
                           reconciliation: reconciliation,
@@ -927,7 +918,7 @@ enum ClaudeParser {
                     text = [e["formatted"], e["message"], e["status"], (e["connection"] as? [String: Any])?["code"]]
                         .compactMap { $0.map { "\($0)" } }.joined(separator: " ")
                 }
-                out.errors.append(ApiError(date: when, sessionId: sid, category: ApiError.categorize(text)))
+                out.errors.append(ApiError(date: when, sessionId: sid, category: ApiError.categorize(text), eventID: obj["uuid"] as? String))
 
             case .user:
                 guard out.prompts[sid] == nil, obj["isSidechain"] as? Bool != true, obj["isMeta"] as? Bool != true,
@@ -1225,14 +1216,9 @@ enum CodexParser {
 
             if type == "event_msg", payload["type"] as? String == "token_count",
                let limits = payload["rate_limits"] as? [String: Any] {
-                if let quota = CodexQuota.parse(limits, at: date) {
+                if let quota = CodexQuota.parseReported(limits, at: date) {
                     out.quotaHistory.append(quota)
-                    if st.quota == nil || quota.observedAt >= st.quota!.observedAt { st.quota = quota }
-                } else if let chat = CodexQuota.parse(limits, at: date, for: .chatgpt) {
-                    let key = chat.accountKey ?? ""
-                    if out.chatGPTByAccount[key].map({ $0.observedAt <= date }) ?? true {
-                        out.chatGPTByAccount[key] = chat
-                    }
+                    if quota.pool == .codex, st.quota.map({ $0.observedAt <= date }) ?? true { st.quota = quota }
                 }
             }
 

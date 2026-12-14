@@ -267,7 +267,7 @@ struct LiveStrip: View {
             segmentDivider
             Button(action: goToBudget) {
                 segment("本月 API 等价", monthText(store.scopedMonth.cost), raw: store.scopedMonth.cost, counting: monthText) {
-                    if settings.monthlyBudget > 0 && store.scope == .all && !store.month.amount.entirelyUnpriced {
+                    if store.pricingIsCurrent && settings.monthlyBudget > 0 && store.scope == .all && !store.month.amount.entirelyUnpriced {
                         let fraction = store.month.spent / settings.monthlyBudget
                         MeterBar(fraction: fraction, color: fraction >= 1 ? Palette.critical : Palette.accent)
                             .frame(width: 36)
@@ -278,6 +278,7 @@ struct LiveStrip: View {
     }
 
     private func monthText(_ amount: Double) -> String {
+        guard store.pricingIsCurrent else { return "正在更新" }
         let spent = Fmt.coveredMoney(store.scopedMonth, value: amount, digits: 0)
         return settings.monthlyBudget > 0 && store.scope == .all ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
     }
@@ -358,7 +359,7 @@ private struct HeroNumbers: View {
                         Text("API 等价金额")
                         if amount.unpriced > 0 { Image(systemName: "info.circle") }
                     }.font(.mono(10)).foregroundStyle(.secondary)
-                        .help(amount.unpriced > 0 ? "\(amount.unpriced) 条记录未定价，金额包含已定价的部分。" : "按当前 API 价格折算")
+                        .help(amount.unpriced > 0 ? "\(amount.unpriced) 条记录金额待核，已知分项已计入。" : "按当前 API 价格折算")
                     RollingNumber(Fmt.coveredMoney(amount, approximate: true), value: amount.pricedRecords > 0 ? amount.value : nil,
                                   counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) }).font(.mono(17, weight: .semibold))
                         .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
@@ -402,7 +403,7 @@ struct HeroCard: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }.frame(minHeight: 117, idealHeight: 124, maxHeight: 150)
-            if let insight = store.exploration.insight, store.range != .all {
+            if let insight = store.projectInsight, store.range != .all {
                 Divider().opacity(0.5)
                 Button { openChange(insight) } label: {
                     HStack(spacing: 6) {
@@ -668,7 +669,7 @@ struct RequestTailCard: View {
                             RollingNumber(Fmt.tokens(r.prompt), value: Double(r.prompt)).gridColumnAlignment(.trailing)
                             RollingNumber(Fmt.tokens(r.output), value: Double(r.output)).gridColumnAlignment(.trailing)
                             RollingNumber(Fmt.percent(r.hitRate, digits: 0), value: r.hitRate).gridColumnAlignment(.trailing).foregroundStyle(.secondary)
-                            RollingNumber(RequestsPage.money(r.cost), value: r.cost).gridColumnAlignment(.trailing)
+                            RollingNumber(RequestsPage.money(r.charge), value: r.cost).gridColumnAlignment(.trailing)
                             Text(r.project).lineLimit(1).foregroundStyle(.secondary)
                         }
                         .font(.mono(10.5))
@@ -760,7 +761,7 @@ struct CompactionCard: View {
                                 RollingNumber(Fmt.tokens(r.tokens), value: Double(r.tokens)).fontWeight(.semibold)
                                 if r.estimated { TagLabel(text: "估算") }
                             }
-                            RollingNumber(Fmt.money(r.cost), value: r.cost).gridColumnAlignment(.trailing)
+                            RollingNumber(Fmt.coveredMoney(r.amount), value: r.amount.entirelyUnpriced ? nil : r.amount.value).gridColumnAlignment(.trailing)
                         }
                         .font(.mono(10.5))
                         .monospacedDigit()

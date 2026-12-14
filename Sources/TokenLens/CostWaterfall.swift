@@ -4,7 +4,7 @@ struct ProjectCharges: Sendable {
     var coverage = PricedAmount()
     var parts: [CostCategory: Double] = [:]
 
-    mutating func add(cost: Double?, parts: [CostPart]) {
+    mutating func add(cost: LedgerCharge, parts: [CostPart]) {
         coverage.add(cost)
         for part in parts { self.parts[part.category, default: 0] += part.amount }
     }
@@ -106,7 +106,7 @@ struct CostWaterfallView: View {
                 }
             }
             Divider()
-            Text("缺价记录   A 期 " + String(a.unpriced) + " 条   ·   B 期 " + String(b.unpriced) + " 条")
+            Text("金额待核   A 期 " + String(a.unpriced) + " 条   ·   B 期 " + String(b.unpriced) + " 条")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }.padding(14)
@@ -223,7 +223,7 @@ private struct CostProjectDetail: View {
                 }.buttonStyle(.plain)
             }
             let missing = step.projects.reduce(0) { $0 + (side.charges[$1]?.coverage.unpriced ?? 0) }
-            Text("所选项目本期缺价 " + String(missing) + " 条").font(.caption).foregroundStyle(.secondary)
+            Text("所选项目本期金额待核 " + String(missing) + " 条").font(.caption).foregroundStyle(.secondary)
         }.padding(16).frame(width: 650, height: 420)
             .onChange(of: showA) { _, _ in page = 0 }
             .task(id: filter) {
@@ -233,7 +233,7 @@ private struct CostProjectDetail: View {
                         guard !Task.isCancelled, filter.showA ? row.inA : row.inB,
                               filter.projects.contains(row.record.event.project) else { return false }
                         guard let category = filter.category else { return true }
-                        return category == .search ? row.record.event.searches > 0 : category.tokens(row.record.event) > 0
+                        return category.tokens(row.record.event) > 0 || row.record.parts.contains { $0.category == category && $0.amount > 0 }
                     }
                 }
                 let fresh = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
@@ -255,7 +255,8 @@ private struct CostProjectDetail: View {
     }
 
     private func charge(_ record: AnalysisRecord) -> String {
-        guard let cost = record.cost else { return "未计价" }
-        return Fmt.money(category.map { c in record.parts.first { $0.category == c }?.amount ?? 0 } ?? cost)
+        guard let category else { return RequestsPage.money(record.charge) }
+        if let part = record.parts.first(where: { $0.category == category }) { return Fmt.money(part.amount) }
+        return record.charge.incomplete ? "待核" : Fmt.money(0)
     }
 }

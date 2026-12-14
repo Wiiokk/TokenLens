@@ -32,7 +32,7 @@ struct ModelTable: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let table = scroll.documentView as? NSTableView else { return }
         context.coordinator.update(table, rows: rows, style: Style(mono: settings.codeFont, units: settings.units,
-                                                                  currency: settings.currency),
+                                                                  currency: settings.displayBook.display),
                                    motion: !reduced && !disabled)
     }
 

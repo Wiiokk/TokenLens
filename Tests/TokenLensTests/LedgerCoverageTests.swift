@@ -74,17 +74,17 @@ struct LedgerCoverageTests {
         let known = helper.event(vendor: .anthropic, at: now.addingTimeInterval(-60))
         let unknown = helper.event(at: now)
         let future = helper.event(at: now.addingTimeInterval(60))
-        let partial = UsageStore.budget(events: [known, unknown, future], costs: [2, nil, 99], now: now)
+        let partial = UsageStore.budget(events: [known, unknown, future], costs: [.complete(2), .unknown, .complete(99)], now: now)
         #expect(partial.spent == 2 && partial.amount.unpriced == 1)
         #expect(partial.points.last?.amount == partial.amount)
         #expect(partial.forecast == nil && partial.remaining(budget: 100) == nil)
         let missing = UsageStore.budget(events: [unknown], costs: [], now: now)
         #expect(missing.amount.entirelyUnpriced && missing.remaining(budget: 100) == nil)
-        let free = UsageStore.budget(events: [known], costs: [0], now: now)
+        let free = UsageStore.budget(events: [known], costs: [.complete(0)], now: now)
         #expect(free.forecast == 0 && free.remaining(budget: 100) == 100)
 
         let book = PriceBook(rules: [], usdToCny: 7, display: .cny)
-        let menu = UsageStore.build(events: [known, unknown], costs: [2, nil], savings: [0, 0],
+        let menu = UsageStore.build(events: [known, unknown], costs: [.complete(2), .unknown], savings: [0, 0],
                                     metas: [:], range: .week, vendor: nil, now: now,
                                     modelOrder: [:], book: book, light: true)
         let today = try #require(menu.buckets.last)

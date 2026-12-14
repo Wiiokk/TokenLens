@@ -2,7 +2,7 @@ import Foundation
 
 /// OpenAI counts cache writes inside input. An aggregate without a consistent split
 /// carries no evidence about its retention period, including on older Codex versions.
-struct CacheWriteRetention: Codable, Sendable {
+struct CacheWriteRetention: Codable, Sendable, Equatable {
     var total: Int
     var thirtyMinutes = 0
     var twelveHours = 0

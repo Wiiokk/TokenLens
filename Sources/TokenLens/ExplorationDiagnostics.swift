@@ -25,7 +25,9 @@ enum ExplorationDiagnostics {
                 case 6, 7:
                     client = .antigravity
                     model = i % 24 == 6 ? "claude-sonnet-4-6" : "gemini-4-argon"
-                    session = "demo-antigravity"
+                    session = AntigravityFiles.ledgerSession("demo-gallery")
+                case 0:
+                    session = "demo-orbit"
                 case 8, 9:
                     client = i % 24 == 8 ? .harness : .claudeCode
                     model = "deepseek-v4-pro"
@@ -48,6 +50,8 @@ enum ExplorationDiagnostics {
                 model: model, vendor: Vendor.detect(model: model), client: client,
                 input: prompt - cached, output: 400 + (i * 71) % 2200, write5m: 0, write1h: 0,
                 cacheRead: cached, fast: false)
+            if session == "demo-orbit" { e.project = "Orbit Studio" }
+            if client == .antigravity { e.project = "Gallery" }
             e.recordID = "demo-response-\(i)"
             e.thinking = e.output / 3
             e.latencyMs = 4500 + i % 12 * 700
@@ -68,7 +72,7 @@ enum ExplorationDiagnostics {
             let now = Date(timeIntervalSince1970: 1_794_636_000)
             let fixture = fixture(now: now)
             let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .cny)
-            var snapshot = ExplorationSnapshot.build(events: fixture.events, costs: fixture.events.map { book.cost($0) },
+            var snapshot = ExplorationSnapshot.build(events: fixture.events, costs: fixture.events.map { book.charge($0) },
                 metas: fixture.metas, interval: DateInterval(start: now.addingTimeInterval(-14 * 86400), end: now),
                 vendor: nil, book: book, now: now)
             snapshot.weekly.scope += " · 合成演示"
@@ -94,7 +98,7 @@ enum ExplorationDiagnostics {
             }
             for count in [10_000, 100_000] {
                 let sample = Self.fixture(now: now, count: count)
-                let costs = sample.events.map { book.cost($0) }
+                let costs = sample.events.map { book.charge($0) }
                 let started = Date()
                 let result = ExplorationSnapshot.build(events: sample.events, costs: costs, metas: sample.metas,
                     interval: DateInterval(start: now.addingTimeInterval(-14 * 86400), end: now), vendor: nil, book: book, now: now)

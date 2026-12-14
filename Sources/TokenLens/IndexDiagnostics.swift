@@ -22,7 +22,9 @@ enum IndexDiagnostics {
             event.detail = nil; event.indexedDetailFile = nil; event.indexedDetailIdentity = nil
             hasher.update(data: try encoder.encode(event))
             total += event.total
-            if let price = book.cost(event) { cost += price } else { unknown += 1 }
+            let charge = book.charge(event)
+            cost += charge.known ?? 0
+            if charge.incomplete { unknown += 1 }
         }
         hasher.update(data: try encoder.encode(result.execution))
         for point in result.quotaHistory {

@@ -119,7 +119,7 @@ struct UsageTests {
         rows.append(event(vendor: .anthropic))
         rows.append(event(at: now.addingTimeInterval(4000)))
         rows.sort { $0.date < $1.date }
-        let csv = UsageStore.requestCSV(events: rows, costs: Array(repeating: 1, count: rows.count),
+        let csv = UsageStore.requestCSV(events: rows, costs: Array(repeating: .complete(1), count: rows.count),
                                        interval: DateInterval(start: now, duration: 4000), vendor: .openai, currency: .usd)
         #expect(csv.split(separator: "\n").count == 3006)
         #expect(!(csv.contains("Claude")))
@@ -130,7 +130,7 @@ struct UsageTests {
         hidden.kind = .compactionEstimate
         let rows = [event(), hidden]
         let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .usd)
-        let snapshot = UsageStore.build(events: rows, costs: [1, 1], savings: [0, 0], metas: [:], range: .all,
+        let snapshot = UsageStore.build(events: rows, costs: [.complete(1), .complete(1)], savings: [0, 0], metas: [:], range: .all,
                                         vendor: .openai, now: now.addingTimeInterval(60), modelOrder: [:], book: book)
         #expect(snapshot.p95Prompt == 180)
         #expect(snapshot.contextBins.reduce(0) { $0 + $1.count } == 1)
@@ -204,9 +204,9 @@ struct UsageTests {
     @Test func testVendorFilteringIsConsistentForTotalsAndLivePulse() {
         let rows = [event(), event(vendor: .anthropic)]
         let book = PriceBook(rules: [], usdToCny: 7, display: .usd)
-        let snap = UsageStore.build(events: rows, costs: [1, 3], savings: [0, 0], metas: [:], range: .today,
+        let snap = UsageStore.build(events: rows, costs: [.complete(1), .complete(3)], savings: [0, 0], metas: [:], range: .today,
                                     vendor: .openai, now: now.addingTimeInterval(1), modelOrder: [:], book: book, light: true)
-        let pulse = UsageStore.pulse(events: rows, costs: [1, 3], savings: [0, 0], vendor: .openai, now: now.addingTimeInterval(1))
+        let pulse = UsageStore.pulse(events: rows, costs: [.complete(1), .complete(3)], savings: [0, 0], vendor: .openai, now: now.addingTimeInterval(1))
         #expect(snap.totals.total == 200)
         #expect(snap.totals.cost == 1)
         #expect(pulse.requestsLastHour == 1)
@@ -220,11 +220,11 @@ struct UsageTests {
         var background = event(at: now.addingTimeInterval(-5))
         background.kind = .background
         let rows = [recent, background, event(at: now.addingTimeInterval(3600))]
-        let pulse = UsageStore.pulse(events: rows, costs: [1, 1, 1], savings: [0, 0, 0], vendor: .openai, now: now)
+        let pulse = UsageStore.pulse(events: rows, costs: [.complete(1), .complete(1), .complete(1)], savings: [0, 0, 0], vendor: .openai, now: now)
         #expect(pulse.last?.id == "last-real")
         #expect(pulse.requestsLastHour == 1)
         #expect(pulse.tokensLast15 == recent.total + background.total)
-        let later = UsageStore.pulse(events: [recent, background], costs: [1, 1], savings: [0, 0], vendor: nil,
+        let later = UsageStore.pulse(events: [recent, background], costs: [.complete(1), .complete(1)], savings: [0, 0], vendor: nil,
                                     now: now.addingTimeInterval(7200))
         #expect(later.last?.id == "last-real" && later.requestsLastHour == 0)
     }

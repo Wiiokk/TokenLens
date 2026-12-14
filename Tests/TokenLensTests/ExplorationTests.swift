@@ -16,7 +16,7 @@ struct ExplorationTests {
         return e
     }
     func snapshot(_ events: [UsageEvent], vendor: Vendor? = nil, interval: DateInterval? = nil) -> ExplorationSnapshot {
-        ExplorationSnapshot.build(events: events, costs: events.map { book.cost($0) }, metas: [:],
+        ExplorationSnapshot.build(events: events, costs: events.map { book.charge($0) }, metas: [:],
                                   interval: interval ?? DateInterval(start: now, duration: 100_000),
                                   vendor: vendor, book: book, now: now.addingTimeInterval(100_000))
     }
@@ -73,7 +73,7 @@ struct ExplorationTests {
             event(index, vendor: index.isMultiple(of: 3) ? .openai : .anthropic,
                   at: now.addingTimeInterval(Double(index - 40)))
         }
-        let costs = events.map(book.cost)
+        let costs = events.map(book.charge)
         let dashboard = UsageStore.build(events: events, costs: costs, savings: events.map(book.savings),
                                          metas: [:], range: .all, vendor: .anthropic, now: now,
                                          modelOrder: [:], book: book)
@@ -107,7 +107,7 @@ struct ExplorationTests {
                        PlanSample(date: now, fiveHour: nil, sevenDay: 20)]
         let events = [event(0, at: start.addingTimeInterval(-600)), event(1, at: start.addingTimeInterval(-599)),
                       event(2, vendor: .deepseek, at: start), event(3, at: now), event(4, at: now.addingTimeInterval(1))]
-        let gaps = UsageStore.untrackedQuota(samples: samples, events: events, costs: [50, 1, 50, 2, 50],
+        let gaps = UsageStore.untrackedQuota(samples: samples, events: events, costs: [.complete(50), .complete(1), .complete(50), .complete(2), .complete(50)],
                                               costPerPoint: 1, now: now)
         #expect(gaps.count == 1)
         #expect(gaps.first?.explained == 3)
@@ -135,7 +135,7 @@ struct ExplorationTests {
         var hidden = event(2)
         hidden.kind = .compactionEstimate
         let events = [event(0), event(1, vendor: .openai), hidden, event(3)]
-        let costs = events.map { book.cost($0) }
+        let costs = events.map { book.charge($0) }
         let scoped = SessionTimeline.build(events: events, costs: costs, metas: [:], compactions: [], sessionID: "session",
                                             interval: DateInterval(start: now, duration: 3), vendor: .anthropic, book: book)
         #expect(scoped.records.count == 2)
@@ -156,12 +156,12 @@ struct ExplorationTests {
         #expect(ca.id != cb.id)
         var snap = Snapshot()
         snap.interval = DateInterval(start: now, duration: 10)
-        UsageStore.annotate(&snap, events: [a, b], costs: [1, 2], compactions: [ca, cb], errors: [], metas: [:], vendor: nil)
+        UsageStore.annotate(&snap, events: [a, b], costs: [.complete(1), .complete(2)], compactions: [ca, cb], errors: [], metas: [:], vendor: nil)
         #expect(snap.compactions.count == 2)
         let row = try #require(snap.compactions.first { $0.sessionId == "a" })
         #expect(row.preTokens == 8000)
         #expect(row.trigger == "manual")
-        #expect(row.cost == 1)
+        #expect(row.amount.value == 1 && row.amount.unpriced == 0)
         #expect(!row.estimated)
     }
 
@@ -185,7 +185,7 @@ struct ExplorationTests {
         let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now))!
         let events = [event(0, at: start.addingTimeInterval(-1)), event(1, at: start),
                       event(2, vendor: .openai, at: start), event(3, at: now)]
-        let report = WeeklyReport.build(events: events, costs: [1, 2, 3, 4], metas: [:],
+        let report = WeeklyReport.build(events: events, costs: [.complete(1), .complete(2), .complete(3), .complete(4)], metas: [:],
                                         vendor: .anthropic, book: book, now: now, calendar: calendar)
         #expect(report.totals.total == 360)
         #expect(report.totals.cost == 2)
@@ -238,7 +238,7 @@ struct ExplorationTests {
         let e = event(0)
         let c = Compaction(date: now.addingTimeInterval(20), sessionId: "session", trigger: "manual",
                            preTokens: 8000, postTokens: 1000, durationMs: 200)
-        let timeline = SessionTimeline.build(events: [e], costs: [1], metas: [:], compactions: [c],
+        let timeline = SessionTimeline.build(events: [e], costs: [.complete(1)], metas: [:], compactions: [c],
                                                sessionID: "session", interval: nil, vendor: nil, book: book)
         #expect(timeline.compactions.count == 1)
         #expect(timeline.interval.end > c.date)
@@ -251,7 +251,7 @@ struct ExplorationTests {
         let noon = start.addingTimeInterval(12 * 3600)
         let events = [event(0, at: start.addingTimeInterval(-20 * 3600)),
                       event(1, at: start.addingTimeInterval(-6 * 3600)), event(2, at: start.addingTimeInterval(3600))]
-        let snap = UsageStore.build(events: events, costs: [1, 1, 1], savings: [0, 0, 0], metas: [:], range: .today,
+        let snap = UsageStore.build(events: events, costs: [.complete(1), .complete(1), .complete(1)], savings: [0, 0, 0], metas: [:], range: .today,
                                      vendor: nil, now: noon, modelOrder: [:], book: book)
         #expect(snap.previous?.total == 360)
     }

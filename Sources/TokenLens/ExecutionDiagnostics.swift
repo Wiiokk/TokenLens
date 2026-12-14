@@ -58,7 +58,7 @@ enum ExecutionDiagnostics {
         let loaded = UsageLoader.load(config: settings.loadConfig, cache: [:])
         let book = settings.priceBook
         let result = ExecutionSnapshot.build(ledger: loaded.execution, events: loaded.events,
-            costs: loaded.events.map { book.cost($0) }, interval: DateInterval(start: .distantPast, end: .now), vendor: .openai)
+            costs: loaded.events.map { book.charge($0) }, interval: DateInterval(start: .distantPast, end: .now), vendor: .openai)
         let c = result.coverage
         print("execution turns=\(c.turns) duration=\(c.timedTurns) firstToken=\(c.firstTokenTurns) responses=\(c.responses) linked=\(c.linkedResponses) activities=\(c.activities) positioned=\(c.positionedActivities) compactions=\(result.compactions.count) agents=\(result.agents.count) matrix=\(result.matrix.count) elapsedMs=\(Int(Date().timeIntervalSince(start) * 1000))")
         let warm = UsageLoader.load(config: settings.loadConfig, cache: loaded.cache)
@@ -75,7 +75,7 @@ enum ExecutionDiagnostics {
             settings.glassPanels = false
             let store = UsageStore(settings: settings, demo: true)
             let book = settings.priceBook
-            let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: events.map { book.cost($0) },
+            let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: events.map { book.charge($0) },
                 interval: DateInterval(start: now.addingTimeInterval(-14 * 86400), end: now), vendor: .openai)
             for section in ["turns", "agents", "tools", "models"] {
                 for dark in [false, true] {

@@ -8,11 +8,19 @@ struct BudgetPage: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
+        if store.pricingIsCurrent {
+            budgetContent
+        } else {
+            ProgressView("正在更新预算与费用").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var budgetContent: some View {
         @Bindable var settings = settings
         let m = store.month
         let budget = settings.monthlyBudget
         let fraction = budget > 0 ? m.spent / budget : 0
-        ScrollView {
+        return ScrollView {
             VStack(spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     GlassCard(padding: 18) {
@@ -28,7 +36,7 @@ struct BudgetPage: View {
                             Spacer()
                         }
                         if m.amount.unpriced > 0 {
-                            RollingNumber("本月有 \(m.amount.unpriced) 条记录缺少价格，补齐后可查看剩余额度与月底预计。")
+                            RollingNumber("本月有 \(m.amount.unpriced) 条记录的金额待核，已知分项已计入本月支出。")
                                 .font(.mono(10.5)).foregroundStyle(.secondary)
                         }
                         if budget > 0, let forecast = m.forecast, forecast > budget {
@@ -59,7 +67,7 @@ struct BudgetPage: View {
                         }
                         .formStyle(.columns)
                         .font(.mono(12))
-                        Text("预算以当前显示货币计。切换货币不会自动换算已填写的金额。")
+                        Text("预算保留录入币种，切换显示币种时按设置汇率换算。")
                             .font(.mono(10.5)).foregroundStyle(.secondary)
                     }
                     .frame(width: 300)
@@ -154,7 +162,9 @@ struct SourcesPage: View {
         ScrollView {
             VStack(spacing: 12) {
                 ScanStatusCard()
-                ExecutionCoverageCard(snapshot: store.execution)
+                if store.executionGeneration >= 0 {
+                    ExecutionCoverageCard(snapshot: store.execution)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(store.sources) { s in SourceCard(source: s) }
                 }
@@ -183,7 +193,7 @@ struct SourcesPage: View {
                                 Text(m.name).font(.mono(12, weight: .medium))
                                 Text(m.model).font(.mono(10.5).monospaced()).foregroundStyle(.secondary)
                                 Spacer()
-                                RollingNumber(m.totals.unpriced > 0 ? "缺价 \(m.totals.unpriced) 条" : (estimateNote(m) ?? ""), value: m.totals.unpriced > 0 ? Double(m.totals.unpriced) : nil)
+                                RollingNumber(m.totals.unpriced > 0 ? "待核 \(m.totals.unpriced) 条" : (estimateNote(m) ?? ""), value: m.totals.unpriced > 0 ? Double(m.totals.unpriced) : nil)
                                     .font(.mono(11)).foregroundStyle(.secondary)
                             }
                         }
@@ -438,7 +448,7 @@ struct ReconcileCard: View {
 
     var body: some View {
         let r = store.reconciliation
-        let reported = settings.priceBook.convert(r.reportedUSD, from: .usd)
+        let reported = settings.displayBook.convert(r.reportedUSD, from: .usd)
         let ours = store.repricedCost
         let diff = reported > 0 ? (ours - reported) / reported : 0
         GlassCard {

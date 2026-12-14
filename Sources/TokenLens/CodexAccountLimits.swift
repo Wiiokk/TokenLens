@@ -3,14 +3,16 @@ import Foundation
 
 /// An explicit refresh reads a single account through the user's installed Codex client.
 /// Keep the buckets together: the legacy projection may duplicate a bucket in the map.
-struct CodexAccountLimits: Sendable {
+struct CodexAccountLimits: Sendable, Codable {
     let root: String
     let observedAt: Date
     let accountKey: String?
     let buckets: [ReportedQuota]
 
     static func decode(_ result: [String: Any], root: String, at date: Date) throws -> Self {
-        let account = (result["accountId"] as? String).flatMap { $0.isEmpty ? nil : LedgerIndex.key($0) }
+        let account = (result["accountId"] as? String).flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : LedgerIndex.key($0)
+        }
         let legacy = result["rateLimits"] as? [String: Any]
         var rows = result["rateLimitsByLimitId"] as? [String: Any] ?? [:]
         if let legacy {
@@ -24,6 +26,7 @@ struct CodexAccountLimits: Sendable {
             guard let raw = rows[key] as? [String: Any], !key.isEmpty else { return nil }
             // Translate only the transport spelling. Window validation also serves the JSONL reader.
             var fields: [String: Any] = [:]
+            fields["limit_id"] = key
             fields["plan_type"] = raw["planType"]
             fields["account_id"] = result["accountId"]
             for id in ["primary", "secondary"] where raw[id] != nil {
@@ -35,7 +38,7 @@ struct CodexAccountLimits: Sendable {
                     fields[id] = mapped
                 } else { fields[id] = NSNull() }
             }
-            guard let snapshot = CodexQuota.parse(fields, at: date) else { return nil }
+            guard let snapshot = CodexQuota.parseReported(fields, at: date) else { return nil }
             let name = (raw["limitName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = (name?.isEmpty == false ? name : nil) ?? Self.displayName(key)
             return ReportedQuota(id: key, label: label, snapshot: snapshot, direct: true)
@@ -44,7 +47,7 @@ struct CodexAccountLimits: Sendable {
         return Self(root: root, observedAt: date, accountKey: account, buckets: buckets)
     }
 
-    private static func displayName(_ key: String) -> String {
+    static func displayName(_ key: String) -> String {
         switch key {
         case "codex": "Codex"
         case "chatgpt": "ChatGPT 聊天"
@@ -137,7 +140,7 @@ struct CodexAccountLimits: Sendable {
             }
             throw LimitReadError.timeout
         }
-        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.18.0"]]])
+        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.18.1"]]])
         _ = try response(0)
         try send(["method": "initialized", "params": [:] as [String: Any]])
         try send(["method": "account/rateLimits/read", "id": 1])

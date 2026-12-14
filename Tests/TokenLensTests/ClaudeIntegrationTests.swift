@@ -114,14 +114,14 @@ struct ClaudeIntegrationTests {
             return e
         }
         let events = [event(0, .chat), event(1, .claudeCode), event(2, .chat), event(3, .claudeCode, .compactionEstimate)]
-        let filtered = SessionTimeline.build(events: events, costs: [nil, 1, nil, nil], metas: [:], compactions: [],
+        let filtered = SessionTimeline.build(events: events, costs: [.unknown, .complete(1), .unknown, .unknown], metas: [:], compactions: [],
                    sessionID: "s", interval: DateInterval(start: start.addingTimeInterval(1), duration: 3), vendor: .anthropic, book: book)
         let plot = TimelinePlotRows(filtered)
         #expect(plot.rows.map(\.id) == ["1"] && plot.overview.map(\.id) == ["1"])
         #expect(plot.estimated.map(\.id) == ["2"] && plot.estimated.first?.feed.client == .chat)
         #expect(filtered.estimatedReplies == 1 && filtered.estimatedReplyTokens == 10 && filtered.measuredRequests == 1)
         #expect(filtered.totals.total == 30 && filtered.totals.hiddenTokens == 10 && filtered.totals.unpriced == 2)
-        let full = SessionTimeline.build(events: events, costs: [nil, 1, nil, nil], metas: [:], compactions: [],
+        let full = SessionTimeline.build(events: events, costs: [.unknown, .complete(1), .unknown, .unknown], metas: [:], compactions: [],
                                          sessionID: "s", interval: nil, vendor: .anthropic, book: book)
         #expect(TimelinePlotRows(full).estimated.map(\.id) == ["0", "2"])
         #expect(full.measuredRequests == 1 && full.estimatedReplies == 2 && full.totals.total == 40)

@@ -340,6 +340,27 @@ struct ApiError: Sendable, Codable {
     let date: Date
     let sessionId: String
     let category: String
+    var eventID: String? = nil
+
+    private enum Identity: Hashable {
+        case record(session: String, id: String)
+        case timestamp(session: String, at: Date, category: String)
+    }
+
+    static func unique(_ errors: [Self]) -> [Self] {
+        // Older indexes have no UUID. A restored copy of a newly parsed record
+        // must not be counted twice; distinct UUIDs in the same slot still count.
+        let knownSlots = Set(errors.compactMap { error -> Identity? in
+            guard let id = error.eventID, !id.isEmpty else { return nil }
+            return .timestamp(session: error.sessionId, at: error.date, category: error.category)
+        })
+        var seen = Set<Identity>()
+        return errors.filter { error in
+            if let id = error.eventID, !id.isEmpty { return seen.insert(.record(session: error.sessionId, id: id)).inserted }
+            let key = Identity.timestamp(session: error.sessionId, at: error.date, category: error.category)
+            return !knownSlots.contains(key) && seen.insert(key).inserted
+        }
+    }
 
     static func categorize(_ text: String) -> String {
         let t = text.lowercased()
@@ -361,25 +382,59 @@ struct SessionMeta: Sendable, Hashable {
 
 // MARK: - Aggregates
 
+/// A per-record subtotal in the current display currency. Partial values contain
+/// only independently priced components, never a guessed upper bound or midpoint.
+enum LedgerCharge: Equatable, Sendable {
+    case complete(Double), partial(Double), unknown
+
+    init(_ exact: Double?) { self = exact.map(Self.complete) ?? .unknown }
+
+    var known: Double? {
+        switch self {
+        case let .complete(value), let .partial(value): value
+        case .unknown: nil
+        }
+    }
+    var exact: Double? {
+        if case let .complete(value) = self { return value }
+        return nil
+    }
+    var incomplete: Bool { exact == nil }
+    var coverageLabel: String {
+        switch self {
+        case .complete: "已计价"
+        case .partial: "部分已核"
+        case .unknown: "未定价"
+        }
+    }
+}
+
 struct PricedAmount: Sendable, Equatable {
     var value = 0.0
     var pricedRecords = 0
     var unpriced = 0
+    var partialRecords = 0
     var entirelyUnpriced: Bool { unpriced > 0 && pricedRecords == 0 }
 
-    mutating func add(_ cost: Double?) {
-        if let cost {
-            value += cost
-            pricedRecords += 1
-        } else {
-            unpriced += 1
-        }
+    mutating func add(_ cost: Double?) { add(LedgerCharge(cost)) }
+
+    mutating func add(_ charge: LedgerCharge) {
+        if let known = charge.known { value += known; pricedRecords += 1 }
+        if charge.incomplete { unpriced += 1 }
+        if case .partial = charge { partialRecords += 1 }
+    }
+
+    mutating func remove(_ charge: LedgerCharge) {
+        if let known = charge.known { value = max(0, value - known); pricedRecords -= 1 }
+        if charge.incomplete { unpriced -= 1 }
+        if case .partial = charge { partialRecords -= 1 }
     }
 
     mutating func merge(_ other: Self) {
         value += other.value
         pricedRecords += other.pricedRecords
         unpriced += other.unpriced
+        partialRecords += other.partialRecords
     }
 }
 
@@ -424,7 +479,11 @@ struct Totals: Sendable, Equatable {
         return denom > 0 ? Double(cacheRead) / denom : 0
     }
 
-    mutating func add(_ e: UsageEvent, cost c: Double?, saved s: Double = 0) {
+    mutating func add(_ e: UsageEvent, cost: Double?, saved: Double = 0) {
+        add(e, cost: LedgerCharge(cost), saved: saved)
+    }
+
+    mutating func add(_ e: UsageEvent, cost c: LedgerCharge, saved s: Double = 0) {
         input += e.input
         output += e.output
         cacheWrite += e.cacheWrite
@@ -449,7 +508,7 @@ struct Totals: Sendable, Equatable {
             if e.kind != .background { compactions += 1 }
             if e.kind == .compactionEstimate || e.client == .chat { estimatedTokens += e.total }
             hiddenTokens += e.total
-            hiddenCost += c ?? 0
+            hiddenCost += c.known ?? 0
         }
     }
 
@@ -686,6 +745,7 @@ enum Fmt {
                              approximate: Bool = false, currency: Currency? = nil) -> String {
         if amount.entirelyUnpriced { return "未定价" }
         let formatted = money(value ?? amount.value, digits: digits, currency: currency)
+        if amount.partialRecords > 0 { return "已核 " + formatted }
         if amount.unpriced > 0 { return "已计 " + formatted }
         return approximate ? "≈ " + formatted : formatted
     }

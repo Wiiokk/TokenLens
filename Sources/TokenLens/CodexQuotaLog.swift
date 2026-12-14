@@ -1,0 +1,113 @@
+import Darwin
+import Foundation
+
+/// Only observations from the configured Codex directory enter this index.
+struct CodexQuotaLog: Sendable {
+    let root: String
+    private var accounts: [String: [String: CodexQuota]] = [:]
+    private var windows = Set<QuotaReading>()
+
+    init(root: String) { self.root = root }
+
+    mutating func add(_ quota: CodexQuota) {
+        let account = quota.accountKey ?? ""
+        let pool = quota.poolID
+        if accounts[account]?[pool].map({ $0.observedAt <= quota.observedAt }) ?? true {
+            accounts[account, default: [:]][pool] = quota
+        }
+        for reading in QuotaReading.points(quota, root: root, pool: pool) { windows.insert(reading) }
+    }
+
+    /// Without a direct identity, prefer the most recent general pool in this directory.
+    private var logAnchor: CodexQuota? {
+        let general = accounts.values.compactMap { $0["codex"] }
+        return CodexQuota.latest(general) ?? CodexQuota.latest(accounts.values.flatMap { $0.values })
+    }
+
+    func reports(direct: CodexAccountLimits?) -> [ReportedQuota] {
+        if let direct {
+            guard direct.root == root else { return [] }
+            guard let account = direct.accountKey else { return direct.buckets }
+            let logs = accounts[account] ?? [:]
+            var reports = direct.buckets
+            for (pool, snapshot) in logs.sorted(by: { $0.key < $1.key }) where snapshot.observedAt > direct.observedAt {
+                if let index = reports.firstIndex(where: { $0.id == pool }) {
+                    reports[index] = ReportedQuota(id: pool, label: reports[index].label, snapshot: snapshot)
+                } else {
+                    reports.append(Self.report(snapshot))
+                }
+            }
+            return reports
+        }
+        guard let anchor = logAnchor else { return [] }
+        guard let account = anchor.accountKey else { return [Self.report(anchor)] }
+        return (accounts[account] ?? [:]).values.sorted {
+            ($0.poolID == anchor.poolID ? 0 : 1, $0.poolID) < ($1.poolID == anchor.poolID ? 0 : 1, $1.poolID)
+        }.map(Self.report)
+    }
+
+    private static func report(_ quota: CodexQuota) -> ReportedQuota {
+        ReportedQuota(id: quota.poolID, label: CodexAccountLimits.displayName(quota.poolID), snapshot: quota)
+    }
+
+    func history(direct samples: [CodexAccountLimits]) -> [QuotaReading] {
+        let direct = samples.last
+        if let direct, direct.root != root { return [] }
+        let anchor = direct == nil ? logAnchor : nil
+        let account = direct == nil ? anchor?.accountKey : direct?.accountKey
+        // With no account identity we cannot join independent local and RPC observations.
+        let logged = direct != nil && account == nil ? [] : windows.filter {
+            $0.account == account && (account != nil || $0.poolID == anchor?.poolID)
+        }
+        var rows = Set(logged)
+        // Keep a direct measurement on an exact-time collision with a local copy.
+        let snapshots = account == nil ? Array(samples.suffix(1)) : samples
+        var directKeys = Set<QuotaReading.Identity>()
+        var directRows: [QuotaReading] = []
+        for sample in snapshots where sample.root == root && sample.accountKey == account {
+            for bucket in sample.buckets {
+                for row in QuotaReading.points(bucket.snapshot, root: root, pool: bucket.id, label: bucket.label, direct: true) {
+                    if directKeys.insert(row.identity).inserted { directRows.append(row) }
+                }
+            }
+        }
+        rows = rows.filter { !directKeys.contains($0.identity) }
+        rows.formUnion(directRows)
+        return rows.sorted { ($0.date, $0.windowKey, $0.used) < ($1.date, $1.windowKey, $1.used) }
+    }
+}
+
+/// Explicit refreshes are infrequent. Keep one compact, atomic file per configured
+/// directory. Its last response is also the account selected on the next launch.
+struct CodexQuotaJournal {
+    let directory: URL
+    static let standard = Self(directory: URL.applicationSupportDirectory.appending(path: "TokenLens/CodexQuota"))
+
+    private func file(_ root: String) -> URL { directory.appending(path: LedgerIndex.key(root) + ".json") }
+
+    func read(_ root: String) throws -> [CodexAccountLimits] {
+        do {
+            return try JSONDecoder().decode([CodexAccountLimits].self, from: Data(contentsOf: file(root)))
+                .filter { $0.root == root }.sorted { $0.observedAt < $1.observedAt }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
+    }
+
+    func append(_ sample: CodexAccountLimits) throws -> [CodexAccountLimits] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let fd = Darwin.open(file(sample.root).path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        defer { Darwin.close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno != EINTR { throw POSIXError(.EIO) }
+        }
+        var samples = try read(sample.root)
+        samples.removeAll { $0.accountKey == sample.accountKey && $0.observedAt == sample.observedAt }
+        samples.append(sample)
+        samples.sort { $0.observedAt < $1.observedAt }
+        let cutoff = (samples.last?.observedAt ?? sample.observedAt).addingTimeInterval(-91 * 86_400)
+        samples.removeAll { $0.observedAt < cutoff }
+        try JSONEncoder().encode(samples).write(to: file(sample.root), options: .atomic)
+        return samples
+    }
+}

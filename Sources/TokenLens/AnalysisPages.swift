@@ -45,7 +45,7 @@ struct TrendsPage: View {
                         EmptyHint(text: "当前范围的记录均未定价").frame(height: 190)
                     } else {
                         if metric == .cost && s.totals.unpriced > 0 {
-                            Text("已计费用 · " + String(s.totals.unpriced) + " 条缺价")
+                            Text("已计费用 · " + String(s.totals.unpriced) + " 条待核")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 190)
@@ -260,7 +260,7 @@ struct ModelsPage: View {
                   note: top.map { Fmt.percent(Double($0.tokens) / Double(max(1, t.total)), digits: 0) }, isName: true),
             .init(label: "综合单价", value: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
             .init(label: "缓存节省", value: Fmt.coveredMoney(t, value: t.saved)),
-            .init(label: "缺价模型", value: "\(unpriced)", note: unpriced > 0 ? "查看价格设置" : (s.models.isEmpty ? nil : "当前记录均已计价")),
+            .init(label: "金额待核模型", value: "\(unpriced)", note: unpriced > 0 ? "查看价格设置" : (s.models.isEmpty ? nil : "当前记录均已计价")),
         ]
     }
 }

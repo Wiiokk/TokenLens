@@ -140,7 +140,7 @@ struct ComparisonSide: Sendable {
     var models: [String: Int] = [:]
     var charges: [String: ProjectCharges] = [:]
 
-    mutating func add(_ event: UsageEvent, cost: Double?, parts: [CostPart]) {
+    mutating func add(_ event: UsageEvent, cost: LedgerCharge, parts: [CostPart]) {
         totals.add(event, cost: cost)
         charges[event.project, default: ProjectCharges()].add(cost: cost, parts: parts)
         projects[event.project, default: 0] += event.total
@@ -163,7 +163,7 @@ struct PeriodComparison: Sendable {
             let inA = event.date >= first.start && event.date < first.end
             let inB = event.date >= second.start && event.date < second.end
             guard inA || inB else { continue }
-            let cost = book.cost(event)
+            let cost = book.charge(event)
             let record = ExplorationSnapshot.record(event, index: i, cost: cost, metas: metas, book: book)
             result.records.append(ComparisonRecord(record: record, inA: inA, inB: inB))
             if inA { result.first.add(event, cost: cost, parts: record.parts) }

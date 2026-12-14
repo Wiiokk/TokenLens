@@ -154,6 +154,7 @@ struct ExecutionTurn: Identifiable, Sendable {
     var status = "recorded"
     var isPartial = false
     var responseIDs: [String] = []
+    var fullyPricedResponses = 0
 }
 
 struct ExecutionHealthPoint: Identifiable, Sendable {
@@ -256,7 +257,7 @@ struct ExecutionSnapshot: Sendable {
         return copy
     }
 
-    static func build(ledger: ExecutionLedger, events: [UsageEvent], costs: [Double?], interval: DateInterval, vendor: Vendor?) -> ExecutionSnapshot {
+    static func build(ledger: ExecutionLedger, events: [UsageEvent], costs: [LedgerCharge], interval: DateInterval, vendor: Vendor?) -> ExecutionSnapshot {
         var result = ExecutionSnapshot(interval: interval)
         var byTurn: [String: ExecutionTurn] = [:]
         var allowedThreads = Set<String>()
@@ -264,18 +265,23 @@ struct ExecutionSnapshot: Sendable {
         var threadVendors: [String: Set<Vendor>] = [:]
         var modelsByTurn: [String: Set<String>] = [:]
         var vendorsByTurn: [String: Set<Vendor>] = [:]
-        for e in events where e.client == .codex {
+        for (index, e) in events.enumerated() {
+            if index.isMultiple(of: 512), Task.isCancelled { return result }
+            guard e.client == .codex else { continue }
             threadVendors[e.sessionId, default: []].insert(e.vendor)
             if let turnID = e.turnID { modelsByTurn[turnID, default: []].insert(e.model); vendorsByTurn[turnID, default: []].insert(e.vendor) }
         }
         func inside(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
-        for (index, e) in events.enumerated() where e.client == .codex && inside(e.date) && (vendor == nil || e.vendor == vendor) {
+        for (index, e) in events.enumerated() {
+            if index.isMultiple(of: 512), Task.isCancelled { return result }
+            guard e.client == .codex, inside(e.date), vendor == nil || e.vendor == vendor else { continue }
             allowedThreads.insert(e.sessionId)
-            let cost = costs.indices.contains(index) ? costs[index] : nil
+            let cost = costs.indices.contains(index) ? costs[index] : .unknown
             direct[e.sessionId, default: Totals()].add(e, cost: cost)
             let key = e.turnID ?? "unlinked:" + e.recordID
             var turn = byTurn[key] ?? ExecutionTurn(id: key, threadID: e.sessionId, date: e.date)
             turn.totals.add(e, cost: cost); turn.responseIDs.append(e.recordID)
+            if e.kind == .request, !cost.incomplete { turn.fullyPricedResponses += 1 }
             turn.project = e.project
             turn.model = (modelsByTurn[key]?.count ?? 0) > 1 ? "多模型" : e.model
             turn.rootTurnID = e.rootTurnID; turn.contextLimit = e.contextWindow
@@ -294,6 +300,7 @@ struct ExecutionSnapshot: Sendable {
             return threadVendors[thread] == Set([vendor])
         }
         for row in ledger.turns.values {
+            if Task.isCancelled { return result }
             let overlaps: Bool
             if let start = row.startedAt {
                 overlaps = start < interval.end && (row.endedAt.map { $0 >= interval.start } ?? true)
@@ -316,6 +323,7 @@ struct ExecutionSnapshot: Sendable {
             byTurn[row.id] = turn; allowedThreads.insert(row.threadID)
         }
         for original in ledger.activities.values {
+            if Task.isCancelled { return result }
             let overlaps = original.startedAt.map { $0 < interval.end && original.endedAt >= interval.start } ?? inside(original.endedAt)
             guard overlaps, allowed(original.threadID, model: ledger.turns[original.turnID]?.model ?? "") else { continue }
             var item = original
@@ -336,6 +344,7 @@ struct ExecutionSnapshot: Sendable {
             inside(mark.date) && allowed(mark.threadID, model: mark.turnID.flatMap { ledger.turns[$0]?.model } ?? ledger.threads[mark.threadID]?.model ?? "")
         }.sorted { $0.date < $1.date }
         for (id, var turn) in byTurn {
+            if Task.isCancelled { return result }
             turn.activities.sort { ($0.startedAt ?? $0.endedAt) < ($1.startedAt ?? $1.endedAt) }
             let timed = turn.activities.filter { $0.kind != .model }.compactMap { activity -> DateInterval? in
                 guard let start = activity.startedAt, activity.endedAt >= start else { return nil }
@@ -350,9 +359,11 @@ struct ExecutionSnapshot: Sendable {
         result.turns = byTurn.values.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
         result.activities.sort { $0.endedAt > $1.endedAt }
         result.health.sort { $0.date < $1.date }
+        guard !Task.isCancelled else { return result }
         result.coverage = coverage(turns: result.turns, activities: result.activities, health: result.health)
         result.matrix = matrix(result.turns)
         (result.tools, result.slowestTools) = tools(result.activities)
+        guard !Task.isCancelled else { return result }
         result.partners = ToolPartners(turns: result.turns)
         result.agents = agents(ledger.threads, direct: direct, active: allowedThreads)
         return result
@@ -383,7 +394,7 @@ struct ExecutionSnapshot: Sendable {
             responses: turns.reduce(0) { $0 + $1.totals.requests },
             linkedResponses: realTurns.reduce(0) { $0 + $1.totals.requests },
             contextResponses: health.filter { $0.occupancy != nil }.count,
-            pricedResponses: turns.reduce(0) { $0 + $1.totals.requests - $1.totals.unpriced },
+            pricedResponses: turns.reduce(0) { $0 + $1.fullyPricedResponses },
             activities: activities.count, positionedActivities: activities.filter { $0.startedAt != nil }.count)
     }
 
@@ -395,18 +406,16 @@ struct ExecutionSnapshot: Sendable {
             let rows = matches.filter { $0.status != "unlinked" }
             guard let first = rows.first else { return nil }
             let durations = rows.compactMap(\.durationMs), firstTokens = rows.compactMap(\.firstTokenMs)
-            var usage = 0, priced = 0, requests = 0, unpriced = 0
+            var usage = 0, priced = 0
             for row in matches {
                 let totals = row.totals
                 if totals.requests > 0 { usage += 1 }
-                if totals.requests > totals.unpriced { priced += 1 }
-                requests += totals.requests
-                unpriced += totals.unpriced
+                if totals.pricedRecords > 0 { priced += 1 }
             }
             return ExecutionMatrixCell(model: first.model, effort: first.effort, turns: rows.count,
                 tokens: rows.reduce(0) { $0 + $1.totals.total }, cost: rows.reduce(0) { $0 + $1.totals.cost },
                 unpriced: rows.reduce(0) { $0 + $1.totals.unpriced }, usageSamples: usage, pricedSamples: priced,
-                entirelyUnpriced: requests > 0 && unpriced >= requests, durationSamples: durations.count,
+                entirelyUnpriced: usage > 0 && priced == 0, durationSamples: durations.count,
                 firstTokenSamples: firstTokens.count, medianDurationMs: median(durations), medianFirstTokenMs: median(firstTokens))
         }.sorted { $0.model == $1.model ? $0.effort < $1.effort : $0.model < $1.model }
     }

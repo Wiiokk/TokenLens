@@ -44,7 +44,7 @@ struct ExecutionTests {
     @Test func scoreKeepsEveryParallelTrackAndTheLastImageThroughTheEndOfTheTurn() throws {
         var events = [event("latest", at: 200)]
         let ledger = ExecutionDiagnostics.fixture(events: &events)
-        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [nil], interval: interval, vendor: nil)
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [.unknown], interval: interval, vendor: nil)
         let layout = ExecutionScoreLayout(try #require(snapshot.turns.first))
         #expect(layout.lanes.count >= 9)
         #expect(Set(layout.lanes.map(\.id)).count == layout.lanes.count)
@@ -171,7 +171,7 @@ struct ExecutionTests {
         let response = try #require(file.events.first?.event)
         #expect(response.sessionId == "child")
         #expect(response.rootTurnID == "root-turn")
-        let snapshot = ExecutionSnapshot.build(ledger: file.execution, events: [response], costs: [1], interval: interval, vendor: .openai)
+        let snapshot = ExecutionSnapshot.build(ledger: file.execution, events: [response], costs: [.complete(1)], interval: interval, vendor: .openai)
         let row = try #require(snapshot.turns.first)
         #expect(row.threadID == "child" && row.totals.total == 120)
         #expect(snapshot.health.first?.threadID == row.threadID)
@@ -202,7 +202,7 @@ struct ExecutionTests {
         ledger.activities["a"] = activity("a", start: 1, end: 6)
         ledger.activities["b"] = activity("b", start: 4, end: 8)
         ledger.activities["c"] = activity("c", start: nil, end: 9)
-        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: [event("r")], costs: [1], interval: interval, vendor: nil)
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: [event("r")], costs: [.complete(1)], interval: interval, vendor: nil)
         let row = try #require(snapshot.turns.first)
         #expect(row.toolBusyMs == 7000)
         #expect(row.unassignedMs == 3000)
@@ -219,7 +219,7 @@ struct ExecutionTests {
         ledger.activities["b"] = activity("b", start: 1, end: 4, turn: "deepseek")
         ledger.activities["edge"] = activity("edge", start: 20, end: 21, turn: "openai")
         let events = [event("a", turn: "openai"), event("b", turn: "deepseek", model: "deepseek-chat"), event("edge", turn: "openai", at: 20)]
-        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, 2, 3],
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [.complete(1), .complete(2), .complete(3)],
             interval: DateInterval(start: base, duration: 20), vendor: .openai)
         #expect(snapshot.turns.count == 1)
         #expect(snapshot.activities.count == 1)
@@ -235,7 +235,7 @@ struct ExecutionTests {
         ledger.threads["cycle-a"] = ExecutionThread(id: "cycle-a", parentID: "cycle-b")
         ledger.threads["cycle-b"] = ExecutionThread(id: "cycle-b", parentID: "cycle-a")
         let events = [event("r"), event("c", thread: "child", turn: "child-turn"), event("f", thread: "fork", turn: "fork-turn"), event("cy", thread: "cycle-a", turn: "cy-turn")]
-        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, 2, 3, 4], interval: interval, vendor: nil)
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [.complete(1), .complete(2), .complete(3), .complete(4)], interval: interval, vendor: nil)
         let root = try #require(snapshot.agents.first { $0.id == "root" })
         #expect(root.directTokens == 200 && root.subtreeTokens == 400)
         #expect(root.directCost == 1 && root.subtreeCost == 3)
@@ -250,14 +250,14 @@ struct ExecutionTests {
         ledger.turns["b"] = turn("b", duration: 3000)
         ledger.turns["b"]?.firstTokenMs = nil
         let events = [event("a", turn: "a"), event("b", turn: "b"), event("unknown", turn: nil)]
-        let all = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, nil, 0], interval: interval, vendor: nil)
+        let all = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [.complete(1), .unknown, .complete(0)], interval: interval, vendor: nil)
         let cell = try #require(all.matrix.first)
         #expect(cell.medianDurationMs == 2000)
         #expect(cell.firstTokenSamples == 1)
         #expect(cell.usageSamples == 2 && cell.pricedSamples == 1 && !cell.entirelyUnpriced)
         #expect(all.coverage.responses == 3 && all.coverage.linkedResponses == 2)
         #expect(all.coverage.unpriced == 1)
-        let partial = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, nil, 0],
+        let partial = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [.complete(1), .unknown, .complete(0)],
             interval: DateInterval(start: base.addingTimeInterval(3), end: base.addingTimeInterval(30)), vendor: nil)
         #expect(partial.turns.filter { $0.status != "unlinked" }.allSatisfy { $0.isPartial && $0.durationMs == nil && $0.firstTokenMs == nil })
     }
@@ -286,7 +286,7 @@ struct ExecutionTests {
         var timeline = SessionTimeline()
         for (i, seconds) in [1.0, 1.0, 3.0, 5.0, 5.0].enumerated() {
             let row = event(String(i), at: seconds)
-            timeline.records.append(AnalysisRecord(id: row.recordID, event: row, cost: nil, parts: [], title: "sample"))
+            timeline.records.append(AnalysisRecord(id: row.recordID, event: row, charge: .unknown, parts: [], title: "sample"))
         }
         let plot = TimelinePlotRows(timeline)
         for offset in [0.0, 1, 1.5, 2, 2.5, 4, 5, 6] {
@@ -300,7 +300,7 @@ struct ExecutionTests {
     @Test func heatDistributionMatchesPerBucketSumsForEveryMetric() {
         var cells: [HeatCell] = []
         for i in 0..<336 {
-            cells.append(HeatCell(weekday: i / 48, slot: i % 48, tokens: i, requests: i % 7, cost: Double(i) / 17))
+            cells.append(HeatCell(weekday: i / 48, slot: i % 48, tokens: i, requests: i % 7, amount: PricedAmount(value: Double(i) / 17, pricedRecords: 1)))
         }
         for metric in HeatMetric.allCases {
             let distribution = HeatDistribution(cells: cells, metric: metric)
@@ -352,7 +352,7 @@ struct ExecutionTests {
     @Test func modelSwitchWithinOneTurnDoesNotAssignEverythingToLastModel() {
         var ledger = ExecutionLedger(); ledger.turns["turn"] = turn("turn")
         let events = [event("a", model: "gpt-a"), event("b", model: "gpt-b")]
-        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, 2], interval: interval, vendor: nil)
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [.complete(1), .complete(2)], interval: interval, vendor: nil)
         #expect(snapshot.matrix.count == 1)
         #expect(snapshot.matrix.first?.model == "多模型")
         #expect(snapshot.matrix.first?.cost == 3)

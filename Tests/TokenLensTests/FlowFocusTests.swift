@@ -9,7 +9,7 @@ struct FlowFocusTests {
                                vendor: .openai, client: .codex, input: input, output: output,
                                write5m: 0, write1h: 0, cacheRead: read, fast: false)
         let parts = cost.map { [CostPart(category: .output, amount: $0 - searches), CostPart(category: .search, amount: searches)] } ?? []
-        return AnalysisRecord(id: project + model, event: event, cost: cost, parts: parts, title: "")
+        return AnalysisRecord(id: project + model, event: event, charge: LedgerCharge(cost), parts: parts, title: "")
     }
 
     private var sample: [AnalysisRecord] {

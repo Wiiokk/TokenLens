@@ -47,7 +47,7 @@ struct RequestTable: NSViewRepresentable {
         coordinator.setOrder = { sortOrder = $0 }
         coordinator.fileForSession = fileForSession
         coordinator.update(table, rows: rows, selected: selection, order: sortOrder,
-                           style: .init(mono: settings.codeFont, units: settings.units, currency: settings.currency),
+                           style: .init(mono: settings.codeFont, units: settings.units, currency: settings.displayBook.display),
                            animate: !reduced && !disabled)
     }
 
@@ -96,7 +96,7 @@ struct RequestTable: NSViewRepresentable {
                 $0.latencyMs.map { String(format: "%.1fs", Double($0) / 1000) } ?? "—"
             },
             Self("speed", "速度", 40, 52, .init(\.speed), number: { $0.speed }) { $0.speed > 0 ? "\(Int($0.speed))/s" : "—" },
-            Self("cost", "费用", 50, 70, .init(\.costValue), number: { $0.cost }) { RequestsPage.money($0.cost) }
+            Self("cost", "费用", 50, 70, .init(\.costValue), number: { $0.cost }) { RequestsPage.money($0.charge) }
         ]
         static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
     }
@@ -236,6 +236,6 @@ private extension FeedItem {
         date == other.date && client == other.client && vendor == other.vendor && model == other.model &&
         project == other.project && branch == other.branch && kind == other.kind && prompt == other.prompt &&
         input == other.input && cacheRead == other.cacheRead && cacheWrite == other.cacheWrite &&
-        output == other.output && thinking == other.thinking && latencyMs == other.latencyMs && cost == other.cost
+        output == other.output && thinking == other.thinking && latencyMs == other.latencyMs && charge == other.charge
     }
 }

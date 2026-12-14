@@ -14,7 +14,7 @@ struct RequestNavigationTests {
 
     @Test func firstScreenAndFiltersUseTheSameLedgerIdentitiesAndCoverage() throws {
         let events = ledger()
-        let costs = events.indices.map { i -> Double? in i.isMultiple(of: 7) ? nil : Double(i) / 100 }
+        let costs = events.indices.map { i -> LedgerCharge in i.isMultiple(of: 7) ? .unknown : .complete(Double(i) / 100) }
         let interval = DateInterval(start: events[50].date, end: now)
         let snapshot = ExplorationSnapshot.build(events: events, costs: costs, metas: [:], interval: interval,
                                                  vendor: nil, book: book, now: now)
@@ -52,7 +52,7 @@ struct RequestNavigationTests {
 
     @Test func lateDeepLinkReconcilesAfterRangeExpansionAndRefresh() throws {
         let events = ledger()
-        let costs = events.map { _ in Double?.none }
+        let costs = events.map { _ in LedgerCharge.unknown }
         func result(_ end: Date) -> RequestLogResult {
             let records = events.enumerated().compactMap { index, event in
                 event.date < end ? ExplorationSnapshot.record(event, index: index, cost: costs[index], metas: [:], book: book) : nil

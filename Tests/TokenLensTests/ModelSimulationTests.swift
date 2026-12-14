@@ -10,7 +10,7 @@ struct ModelSimulationTests {
                                cacheRead: cached, fast: true)
         event.kind = kind
         event.searches = 3
-        return AnalysisRecord(id: UUID().uuidString, event: event, cost: nil, parts: [], title: "")
+        return AnalysisRecord(id: UUID().uuidString, event: event, charge: .unknown, parts: [], title: "")
     }
 
     @Test func compareUsesRequestTiersAndSharedCoverage() {

@@ -20,7 +20,7 @@ struct QuotaHistoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Label((provider == .chatgpt ? "Codex" : provider.label) + " 额度时间线", systemImage: "gauge.with.dots.needle.33percent").font(.title3.weight(.semibold))
+                Label((provider == .chatgpt ? "OpenAI" : provider.label) + " 额度时间线", systemImage: "gauge.with.dots.needle.33percent").font(.title3.weight(.semibold))
                 Spacer()
                 Picker("时间范围", selection: $days) {
                     Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90)
@@ -37,7 +37,7 @@ struct QuotaHistoryView: View {
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .padding(20).frame(width: 716, height: 492)
-        .task(id: "\(days)|\(store.analysisGeneration)|\(store.lastUpdated?.timeIntervalSince1970 ?? 0)|\(store.account.usage?.fetchedAt.timeIntervalSince1970 ?? 0)") {
+        .task(id: "\(days)|\(store.currentAccountLimits?.observedAt.timeIntervalSince1970 ?? 0)|\(store.settings.codexPath)|\(store.settings.codexEnabled)|\(store.analysisGeneration)|\(store.lastUpdated?.timeIntervalSince1970 ?? 0)|\(store.account.usage?.fetchedAt.timeIntervalSince1970 ?? 0)") {
             let range = range(endingAt: .now)
             let result = await store.quotaHistory(for: provider, interval: range)
             guard !Task.isCancelled else { return }
@@ -54,7 +54,15 @@ struct QuotaHistoryView: View {
             let lhs = byWindow[$0]?.points.first?.minutes ?? 0, rhs = byWindow[$1]?.points.first?.minutes ?? 0
             return lhs == rhs ? $0 < $1 : lhs < rhs
         }
-        let currentWindow = byWindow[window] == nil ? (windows.first ?? "") : window
+        // On opening, match the pool and window visible in the collapsed allowance card.
+        let preferred = provider == .chatgpt ? store.reportedQuotas.first : nil
+        let matching = preferred.flatMap { report in
+            windows.first { key in
+                guard let point = byWindow[key]?.points.last, let first = report.snapshot.windows.first else { return false }
+                return point.poolID == report.id && point.window == first.id && point.minutes == first.minutes
+            }
+        }
+        let currentWindow = byWindow[window] == nil ? (matching ?? windows.first ?? "") : window
         let series = byWindow[currentWindow]
         let selected = series?.nearest(to: cursor)
         let domain = interval.start...interval.end
@@ -67,7 +75,7 @@ struct QuotaHistoryView: View {
             }.fixedSize()
             Picker("额度窗口", selection: Binding(get: { currentWindow }, set: { window = $0; cursor = nil })) {
                 ForEach(windows, id: \.self) { key in
-                    if let r = byWindow[key]?.points.first { Text(r.label).tag(key) }
+                    if let points = byWindow[key]?.points, let r = points.last(where: { $0.poolName != nil }) ?? points.first { Text(r.label).tag(key) }
                 }
             }.fixedSize()
             Spacer()
@@ -77,7 +85,7 @@ struct QuotaHistoryView: View {
             RollingNumber(selected.map { Fmt.percent($0.used / 100, digits: 1) } ?? "—", value: selected?.used).font(.mono(27, weight: .semibold))
             Text("已用").font(.caption).foregroundStyle(.secondary)
             Spacer()
-            if let selected { Text(Fmt.stamp(selected.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            if let selected { Text((selected.poolID == nil ? "" : selected.direct == true ? "账户直读 · " : "本机快照 · ") + Fmt.stamp(selected.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
         }
         Chart {
             ForEach(series?.plot ?? [], id: \.self) { r in
@@ -106,7 +114,7 @@ struct QuotaHistoryView: View {
             if let reset = selected?.reset { Text("窗口重置 " + Fmt.stamp(reset)) }
         }.font(.caption).foregroundStyle(.secondary)
         Divider()
-        Text("同期本机项目活动").font(.subheadline.weight(.semibold))
+        Text(provider == .chatgpt ? "同期本机项目活动 · 全部 Codex 账户" : "同期本机项目活动").font(.subheadline.weight(.semibold))
         Chart(data.activity) { a in
             BarMark(x: .value("日期", a.date, unit: .day), y: .value("请求", a.requests), width: .ratio(0.62))
                 .foregroundStyle(Palette.series(2).opacity(0.72))

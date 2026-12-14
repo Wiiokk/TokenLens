@@ -61,8 +61,9 @@ struct CodexQuota: Equatable, Sendable, Codable {
     let windows: [Window]
     var accountKey: String? = nil
     // Older v2 entries only stored general Codex snapshots.
-    private(set) var limitID: Pool? = nil
-    var pool: Pool { limitID ?? .codex }
+    private(set) var limitID: String? = nil
+    var poolID: String { limitID ?? Pool.codex.rawValue }
+    var pool: Pool? { Pool(rawValue: poolID) }
 
     var planLabel: String {
         guard let planType, !planType.isEmpty else { return "套餐未识别" }
@@ -72,9 +73,17 @@ struct CodexQuota: Equatable, Sendable, Codable {
 
     /// Only an explicit ChatGPT pool can populate chat usage. Legacy logs omitted the Codex ID.
     static func parse(_ object: [String: Any], at date: Date, for pool: Pool = .codex) -> CodexQuota? {
-        if let id = object["limit_id"] {
-            guard id as? String == pool.rawValue else { return nil }
-        } else if pool != .codex { return nil }
+        guard let value = parseReported(object, at: date), value.pool == pool else { return nil }
+        return value
+    }
+
+    static func parseReported(_ object: [String: Any], at date: Date) -> CodexQuota? {
+        let id: String
+        if let raw = object["limit_id"] {
+            guard let value = raw as? String, !value.isEmpty, value.utf8.count <= 256,
+                  !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+            id = value
+        } else { id = Pool.codex.rawValue }
         let windows = ["primary", "secondary"].compactMap { key -> Window? in
             guard let raw = object[key] as? [String: Any],
                   let percent = number(raw["used_percent"]), (0...100).contains(percent) else { return nil }
@@ -92,11 +101,11 @@ struct CodexQuota: Equatable, Sendable, Codable {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : LedgerIndex.key($0)
         }
         return CodexQuota(observedAt: date, planType: object["plan_type"] as? String, windows: windows,
-                          accountKey: account, limitID: pool)
+                          accountKey: account, limitID: id)
     }
 
     static func latest(_ samples: [CodexQuota]) -> CodexQuota? {
-        samples.max { $0.observedAt < $1.observedAt }
+        samples.max { ($0.observedAt, $0.accountKey ?? "", $0.poolID) < ($1.observedAt, $1.accountKey ?? "", $1.poolID) }
     }
 
     private static func number(_ value: Any?) -> Double? {
@@ -106,7 +115,7 @@ struct CodexQuota: Equatable, Sendable, Codable {
 
     /// Includes values as well as time, so quota-only writes invalidate the UI cache.
     var fingerprint: String {
-        "\(pool.rawValue)|\(accountKey ?? "")|\(observedAt.timeIntervalSince1970)|\(planType ?? "")|" + windows.map {
+        "\(poolID)|\(accountKey ?? "")|\(observedAt.timeIntervalSince1970)|\(planType ?? "")|" + windows.map {
             "\($0.id):\($0.usedPercent):\($0.minutes ?? 0):\($0.resetsAt?.timeIntervalSince1970 ?? 0)"
         }.joined(separator: "|")
     }

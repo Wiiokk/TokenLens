@@ -69,7 +69,7 @@ struct ArchiveAndSearchTests {
             var e = fixture.event(at: fixture.now.addingTimeInterval(Double(index)))
             e.recordID = "r-\(index)"
             e.model = index >= 3101 ? "another-model" : "gpt-test"
-            return AnalysisRecord(id: e.recordID, event: e, cost: index == 0 ? nil : 0, parts: [],
+            return AnalysisRecord(id: e.recordID, event: e, charge: LedgerCharge(index == 0 ? nil : 0), parts: [],
                                   title: "sample session")
         }
         let book = PriceBook(rules: [], usdToCny: 1, display: .usd)
@@ -109,7 +109,7 @@ struct ArchiveAndSearchTests {
         let exports = [UsageStore.csvSessions(sessions, currency: .usd), UsageStore.csvDaily(buckets, unit: .day, currency: .usd)]
         for csv in exports {
             let rows = csv.split(separator: "\n")
-            #expect(rows[0].hasSuffix("已计价记录数,缺价记录数"))
+            #expect(rows[0].hasSuffix("完整计价记录数,待核或缺价记录数"))
             #expect(rows[1].hasSuffix(",,0,1"))
             #expect(rows[2].hasSuffix(",0.0000,1,1"))
             #expect(rows[3].hasSuffix(",0.0000,1,0"))

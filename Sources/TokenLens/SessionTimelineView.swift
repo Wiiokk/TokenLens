@@ -42,6 +42,7 @@ struct TimelinePlotRows: Sendable {
 struct SessionTimelineView: View {
     let sessionID: String
     let title: String
+    let activitySession: ConsentSession?
     @Environment(UsageStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @ViewState private var fullSession = false
@@ -64,9 +65,10 @@ struct SessionTimelineView: View {
     @ViewState private var zoomSample: [AnalysisRecord] = []
     private var plotScope: PlotScope { .init(loaded: loadedScope, range: zoom) }
 
-    init(sessionID: String, title: String, fullSession: Bool = false, recordID: String? = nil) {
+    init(sessionID: String, title: String, fullSession: Bool = false, recordID: String? = nil, activitySession: ConsentSession? = nil) {
         self.sessionID = sessionID
         self.title = title
+        self.activitySession = activitySession
         _fullSession = ViewState(initialValue: fullSession)
         _selectedID = ViewState(initialValue: recordID)
     }
@@ -86,16 +88,19 @@ struct SessionTimelineView: View {
     }
     private var taskID: String { "\(sessionID)|\(fullSession)|\(store.analysisGeneration)" }
 
+    // Alert windows are bound to one complete session. Keep its last reading on screen during a ledger refresh.
+    private var hasCurrentTimeline: Bool { loadedScope == taskID || (activitySession != nil && loadedScope != nil) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            if loadedScope != taskID {
+            if !hasCurrentTimeline {
                 ProgressView("正在整理完整会话记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !prepared.estimated.isEmpty && (requests.isEmpty || showEstimates) {
                 estimatedReplies
             } else if requests.isEmpty {
                 ContentUnavailableView("此范围没有实测请求", systemImage: "waveform.path",
-                                       description: Text("后台用量仍计入摘要；可切换完整会话查看其他时间的请求。"))
+                                       description: Text(activitySession != nil ? "客户端尚未写入此会话的请求用量。有新记录后会自动显示。" : "后台用量仍计入摘要；可切换完整会话查看其他时间的请求。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(alignment: .top, spacing: 16) {
@@ -120,7 +125,7 @@ struct SessionTimelineView: View {
                     selectionPanel.frame(width: 245)
                 }
             }
-            if loadedScope == taskID {
+            if hasCurrentTimeline {
                 HStack {
                     RollingNumber("\(timeline.measuredRequests) 次实测请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
                     if timeline.estimatedReplies > 0 {
@@ -134,22 +139,24 @@ struct SessionTimelineView: View {
                         .font(.mono(10)).foregroundStyle(Palette.warning)
                 }
                 if timeline.totals.unpriced > 0 {
-                    RollingNumber("\(timeline.totals.unpriced) 条记录未定价，金额为已定价部分。").font(.mono(10)).foregroundStyle(Palette.warning)
+                    RollingNumber("\(timeline.totals.unpriced) 条金额待核，已知分项已计入。").font(.mono(10)).foregroundStyle(Palette.warning)
                 }
             }
         }
         .padding(20).frame(width: 900, height: 640)
         .task(id: taskID) {
             let scope = taskID
-            async let executionResult = store.executionSnapshot(for: sessionID, fullSession: fullSession)
-            let result = await store.timeline(for: sessionID, fullSession: fullSession)
+            async let executionResult = activitySession == nil ? store.executionSnapshot(for: sessionID, fullSession: fullSession) : ExecutionSnapshot()
+            let result = await store.timeline(for: sessionID, fullSession: fullSession, client: activitySession?.client)
             guard !Task.isCancelled else { return }
             let rows = await Task.detached(priority: .userInitiated) { TimelinePlotRows(result) }.value
             let annotations = await executionResult
             guard !Task.isCancelled, taskID == scope else { return }
             timeline = result; execution = annotations; prepared = rows; loadedScope = scope
             if let selectedID, rows.estimated.contains(where: { $0.id == selectedID }) { showEstimates = true }
-            if selectedID.flatMap({ rows.indices[$0] }) == nil { selectedID = rows.rows.first?.id }
+            if selectedID.flatMap({ rows.indices[$0] }) == nil {
+                selectedID = activitySession == nil ? rows.rows.first?.id : rows.rows.last?.id
+            }
         }
         .task(id: ReplayScope(timeline: loadedScope, revision: cacheRevision)) {
             guard prepared.hasClaudeCode, loadedScope == taskID else { cacheMarks = []; hoveredCache = nil; return }
@@ -185,8 +192,11 @@ struct SessionTimelineView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("上下文时间轴").font(.mono(18, weight: .semibold))
-                    Text(title).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text(activitySession == nil ? "上下文时间轴" : title)
+                        .font(.mono(18, weight: .semibold)).lineLimit(2)
+                    if activitySession == nil {
+                        Text(title).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
                 }
                 Spacer()
                 if !requests.isEmpty && !prepared.estimated.isEmpty {
@@ -195,13 +205,23 @@ struct SessionTimelineView: View {
                         Text("估算回复").tag(true)
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
-                Picker("范围", selection: $fullSession) {
-                    Text("当前筛选").tag(false)
-                    Text("完整会话").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                if let activitySession {
+                    if let signal = store.activeAgents.first(where: { $0.destination == activitySession }) {
+                        Label(signal.phase.label, systemImage: signal.phase == .waiting ? "hand.raised.fill" : "terminal")
+                            .font(.mono(11)).foregroundStyle(signal.phase == .waiting ? Palette.warning : .secondary)
+                    }
+                } else {
+                    Picker("范围", selection: $fullSession) {
+                        Text("当前筛选").tag(false)
+                        Text("完整会话").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            if loadedScope == taskID {
+            if let activitySession {
+                Text(activitySession.client.short + " · " + activitySession.session)
+                    .font(.mono(10)).foregroundStyle(.secondary).textSelection(.enabled)
+            } else if loadedScope == taskID {
                 Text((fullSession ? "完整会话" : store.snapshot.rangeTitle) + " · " + (store.scope.label)
                      + " · " + timeline.interval.start.formatted(.dateTime.month().day().hour().minute())
                      + " — " + timeline.interval.end.formatted(.dateTime.month().day().hour().minute()))
@@ -379,7 +399,7 @@ struct SessionTimelineView: View {
                 if r.event.client == .claudeCode { stat("缓存写入", Fmt.tokens(r.event.cacheWrite), Double(r.event.cacheWrite)) }
                 stat("输出（含思考）", Fmt.tokens(r.event.output), Double(r.event.output))
                 stat("其中思考", Fmt.tokens(r.event.thinking), Double(r.event.thinking))
-                stat("API 等价", RequestsPage.money(r.cost), r.cost)
+                stat("API 等价", RequestsPage.money(r.charge), r.cost)
                 Button("查看请求详情") { detail = r }.buttonStyle(.glass).controlSize(.small)
                 Text("上下文来自每次请求的输入记录，不等同于模型上下文上限。")
                     .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
