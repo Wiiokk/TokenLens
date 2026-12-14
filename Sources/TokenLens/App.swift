@@ -280,6 +280,8 @@ struct MenuBarPanel: View {
             monthBlock
         }
         .padding(14)
+        .environment(\.boostCounting, store.boost.enabled)
+        .tint(store.boost.enabled ? BoostStyle.accent : nil)
         .frame(width: 340)
         .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -287,7 +289,7 @@ struct MenuBarPanel: View {
     // MARK: Header
 
     private var header: some View {
-        let last = store.pulse.last?.date
+        let last = [store.pulse.last?.date, store.boost.readout.latest?.date].compactMap { $0 }.max()
         return HStack(spacing: 7) {
             AppIconView().frame(width: 18, height: 18)
             Text("Token Lens").font(.mono(12.5, weight: .semibold))
@@ -295,9 +297,8 @@ struct MenuBarPanel: View {
             TimelineView(.explicit(last.map { [$0, $0.addingTimeInterval(StatusDot.liveWindow)] } ?? [.distantPast])) { clock in
                 let live = StatusDot.isLive(last, at: clock.date)
                 HStack(spacing: 2) {
-                    StatusDot(active: live)
-                    Text(live ? "LIVE" : "IDLE").font(.mono(9, weight: .bold)).kerning(1.2)
-                        .foregroundStyle(live ? StatusDot.labelColor : .secondary)
+                    StatusDot(active: live, boosted: store.boost.enabled)
+                    LiveStatusLabel(active: live, boosted: store.boost.enabled)
                 }
             }
             Spacer()
@@ -335,8 +336,11 @@ struct MenuBarPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("TODAY · 全部来源").font(.mono(9, weight: .bold)).kerning(1.4).foregroundStyle(Palette.accent)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    RollingNumber(number, value: Double(t.total)).font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                    Text(unit.isEmpty ? "tok" : unit).font(.mono(15, weight: .medium)).foregroundStyle(.secondary)
+                    RollingNumber(store.boost.enabled ? Fmt.tokens(t.total) : number, value: Double(t.total), counting: Fmt.compact)
+                        .font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    if !store.boost.enabled || unit.isEmpty {
+                        Text(unit.isEmpty ? "tok" : unit).font(.mono(15, weight: .medium)).foregroundStyle(.secondary)
+                    }
                 }
                 // A whole day vs part of today reads as a drop every morning; show yesterday's total instead.
                 if let y = yesterday, y.total > 0 {
@@ -346,18 +350,18 @@ struct MenuBarPanel: View {
             }
             Spacer(minLength: 8)
             Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 3) {
-                stat("费用", Fmt.coveredMoney(t), t.amount.entirelyUnpriced ? nil : t.cost)
-                stat("请求", "\(t.requests) 次", Double(t.requests))
-                stat("命中", Fmt.percent(t.hitRate, digits: 0), t.hitRate)
-                stat("节省", Fmt.coveredMoney(t, value: t.saved), t.amount.entirelyUnpriced ? nil : t.saved)
+                stat("费用", Fmt.coveredMoney(t), t.amount.entirelyUnpriced ? nil : t.cost) { Fmt.coveredMoney(t, value: $0) }
+                stat("请求", "\(t.requests) 次", Double(t.requests)) { String(Int($0.rounded())) + " 次" }
+                stat("命中", Fmt.percent(t.hitRate, digits: 0), t.hitRate) { Fmt.percent($0, digits: 0) }
+                stat("节省", Fmt.coveredMoney(t, value: t.saved), t.amount.entirelyUnpriced ? nil : t.saved) { Fmt.coveredMoney(t, value: $0) }
             }
         }
     }
 
-    private func stat(_ label: String, _ value: String, _ numeric: Double?) -> some View {
+    private func stat(_ label: String, _ value: String, _ numeric: Double?, counting: @escaping (Double) -> String) -> some View {
         GridRow {
             Text(label).font(.mono(10)).foregroundStyle(.secondary)
-            RollingNumber(value, value: numeric).font(.mono(11.5, weight: .semibold)).monospacedDigit().lineLimit(1)
+            RollingNumber(value, value: numeric, counting: counting).font(.mono(11.5, weight: .semibold)).monospacedDigit().lineLimit(1)
         }
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 import Charts
 
@@ -36,6 +37,14 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .activity: "calendar.day.timeline.left"
         case .budget: "gauge.with.dots.needle.67percent"
         case .sources: "externaldrive.connected.to.line.below"
+        }
+    }
+
+    /// Keep table cells, inspectors and the flow canvas anchored throughout rapid clicks.
+    var entranceOffset: CGFloat {
+        switch self {
+        case .requests, .models, .projects, .sessions, .flow: 0
+        case .overview, .trends, .execution, .activity, .budget, .sources: 6
         }
     }
 
@@ -81,6 +90,8 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionDisabled) private var motionDisabled
     @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
+    @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @ViewState private var refreshPulse = 0
     @ViewState private var showWeeklyReport = false
     @ViewState private var recentRequestID: String?
     @ViewState private var requestQuery = RequestLogQuery()
@@ -88,6 +99,8 @@ struct RootView: View {
     @ViewState private var requestBrowser = RequestBrowserState()
     @ViewState private var sessionFilter = SessionLogFilter()
     @ViewState private var sessionBrowser = SessionBrowserState()
+
+    private var suppressMotion: Bool { motionDisabled || reduceMotion || lowPower }
 
     var body: some View {
         NavigationSplitView {
@@ -98,13 +111,19 @@ struct RootView: View {
             GeometryReader { _ in
                 NavigationSurface(selection: page) { detail }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .modifier(PageEntrance(page: page))
             }
+            // Never sample an incoming table or chart through the title bar.
+            .scrollEdgeEffectHidden(true, for: .top)
             .navigationTitle(page.title)
             .navigationSubtitle(subtitle)
         }
         .toolbar { toolbar }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .frame(minWidth: 960, minHeight: 620)
-        .background(WindowBackdrop())
+        .background(WindowBackdrop(boosted: store.boost.enabled))
+        .tint(store.boost.enabled ? BoostStyle.accent : nil)
+        .environment(\.boostCounting, store.boost.enabled)
         .background(WindowAccessor())
         .fontDesign(settings.codeFont ? .monospaced : .default)
         .id(settings.codeFont)
@@ -113,8 +132,13 @@ struct RootView: View {
             if destination != .requests { recentRequestID = nil }
         }
         .sheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
+        .environment(\.motionDisabled, motionDisabled || lowPower)
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+            .receive(on: RunLoop.main)) { _ in
+                lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
         .transaction { transaction in
-            if reduceMotion || motionDisabled {
+            if suppressMotion {
                 transaction.animation = nil
                 transaction.disablesAnimations = true
             }
@@ -219,10 +243,11 @@ struct RootView: View {
 
         ToolbarItem(id: "tokenlens.refresh", placement: .primaryAction) {
             Button {
+                if !suppressMotion { refreshPulse &+= 1 }
                 Task { await store.reload() }
             } label: {
-                // No spinner: reloads run every few seconds while an agent writes, and a looping animation keeps the GPU busy.
                 Label("刷新", systemImage: "arrow.clockwise")
+                    .symbolEffect(.rotate, options: .speed(1.5), value: refreshPulse)
             }
             .keyboardShortcut("r")
             .help("刷新（⌘R）")
@@ -305,12 +330,13 @@ struct SidebarSummary: View {
                 Spacer()
                 Text(Fmt.span(store.snapshot.interval)).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
             }
-            RollingNumber(Fmt.tokens(t.total), value: Double(t.total))
+            RollingNumber(Fmt.tokens(t.total), value: Double(t.total), counting: Fmt.compact)
                 .font(.mono(20, weight: .semibold))
             HStack {
-                RollingNumber(Fmt.coveredMoney(t, approximate: true), value: t.cost)
+                RollingNumber(Fmt.coveredMoney(t, approximate: true), value: t.cost,
+                              counting: { Fmt.coveredMoney(t, value: $0, approximate: true) })
                 Spacer()
-                RollingNumber("\(t.requests) 次", value: Double(t.requests))
+                RollingNumber("\(t.requests) 次", value: Double(t.requests), counting: { String(Int($0.rounded())) + " 次" })
             }
             .font(.mono(11).monospacedDigit())
             .foregroundStyle(.secondary)

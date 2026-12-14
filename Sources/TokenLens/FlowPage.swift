@@ -34,10 +34,11 @@ struct FlowPage: View {
     private var graph: FlowGraph { metric == .tokens ? store.exploration.tokenFlow : store.exploration.costFlow }
     private struct RecordQuery: Equatable {
         let generation: Int
+        let metric: FlowMetric
         let filter: FlowFilter?
     }
     @ViewState private var filtered: (query: RecordQuery, index: FlowRecordIndex)?
-    private var query: RecordQuery { RecordQuery(generation: store.analysisGeneration, filter: store.flowSelection) }
+    private var query: RecordQuery { RecordQuery(generation: store.analysisGeneration, metric: metric, filter: store.flowSelection) }
 
     var body: some View {
         let request = query
@@ -92,7 +93,7 @@ struct FlowPage: View {
                             Label(filter.label, systemImage: "line.3.horizontal.decrease.circle.fill")
                                 .font(.mono(12, weight: .semibold))
                             Spacer()
-                            Button("清除筛选") { select(nil) }.controlSize(.small)
+                            Button("清除筛选") { select(nil) }.controlSize(.small).keyboardShortcut(.cancelAction)
                         }
                         if let projects = filter.projects {
                             Text("项目：" + projects.sorted().map { $0.isEmpty ? "未归属项目" : $0 }.joined(separator: "、"))
@@ -115,6 +116,10 @@ struct FlowPage: View {
             }.padding(16)
         }
         .onChange(of: store.analysisGeneration) { _, _ in offset = 0 }
+        .onChange(of: metric) { _, next in
+            offset = 0
+            if next == .tokens && store.flowSelection?.category == .search { select(nil) }
+        }
         .task(id: request) { await updateRecords(for: request, records: snapshot.records) }
         .sheet(item: $selectedRecord) { row in
             RecordDetailSheet(record: row)
@@ -126,7 +131,7 @@ struct FlowPage: View {
         filtered = nil
         guard request.filter != nil || selectedID != nil else { return }
         let work = Task.detached(priority: .userInitiated) {
-            let index = request.filter.flatMap { FlowRecordIndex(records: records, matching: $0) }
+            let index = request.filter.flatMap { FlowRecordIndex(records: records, matching: $0, metric: request.metric) }
             let detail = !Task.isCancelled ? selectedID.flatMap { id in records.first { $0.id == id } } : nil
             return (index, detail)
         }
@@ -226,14 +231,52 @@ struct RecordDetailSheet: View {
 
 /// Labels occupy dedicated lanes; the two ribbon fields never pass behind text.
 struct FlowGeometry {
+    enum Target: Equatable {
+        case node(String)
+        case link(String)
+    }
+
     struct Ribbon: Identifiable {
         let link: FlowLink
-        let path: Path
+        let start: CGPoint
+        let end: CGPoint
+        let height: CGFloat
         var id: String { link.id }
+        var path: Path { path(fraction: 1) }
+
+        // Subsets of a shared link take up exactly their portion of the original width.
+        func path(fraction: Double) -> Path {
+            let dx = (end.x - start.x) * 0.44
+            let h = height * fraction
+            let inset = (height - h) / 2
+            let a = start.y + inset, b = end.y + inset
+            var path = Path()
+            path.move(to: CGPoint(x: start.x, y: a))
+            path.addCurve(to: CGPoint(x: end.x, y: b), control1: CGPoint(x: start.x + dx, y: a),
+                          control2: CGPoint(x: end.x - dx, y: b))
+            path.addLine(to: CGPoint(x: end.x, y: b + h))
+            path.addCurve(to: CGPoint(x: start.x, y: a + h), control1: CGPoint(x: end.x - dx, y: b + h),
+                          control2: CGPoint(x: start.x + dx, y: a + h))
+            path.closeSubpath()
+            return path
+        }
+
+        // All ribbons in one field share the cubic's x control points. Solve its x once per pointer event.
+        func verticalProgress(at x: CGFloat) -> CGFloat {
+            let position = (x - start.x) / (end.x - start.x)
+            var t = position
+            for _ in 0..<4 {
+                let x = t * (1.32 + t * (-0.96 + 0.64 * t))
+                let slope = 1.32 + 1.92 * t * (t - 1)
+                t -= (x - position) / slope
+            }
+            return t * t * (3 - 2 * t)
+        }
     }
     var rects: [String: CGRect] = [:]
     var inlets: [String: CGRect] = [:]
     var labelRects: [String: CGRect] = [:]
+    private var nodeTargets: [(id: String, bounds: CGRect)] = []
     var ribbons: [Ribbon] = []
     var labelWidth: CGFloat = 0
 
@@ -264,9 +307,15 @@ struct FlowGeometry {
                 let rowHeight = max(slot, h)
                 let center = y + rowHeight / 2
                 let rect = CGRect(x: x, y: center - h / 2, width: 4, height: h)
+                let inlet = column == 1 ? CGRect(x: labelX - 10, y: rect.minY, width: 4, height: h) : rect
+                let label = CGRect(x: labelX, y: center - slot / 2, width: labelWidth, height: slot)
                 rects[node.id] = rect
-                inlets[node.id] = column == 1 ? CGRect(x: labelX - 10, y: rect.minY, width: 4, height: h) : rect
-                labelRects[node.id] = CGRect(x: labelX, y: center - slot / 2, width: labelWidth, height: slot)
+                inlets[node.id] = inlet
+                labelRects[node.id] = label
+                let dy = -max(0, (8 - h) / 2)
+                nodeTargets.append((node.id, label))
+                nodeTargets.append((node.id, rect.insetBy(dx: 0, dy: dy)))
+                if column == 1 { nodeTargets.append((node.id, inlet.insetBy(dx: 0, dy: dy))) }
                 y += rowHeight + gap
             }
         }
@@ -281,20 +330,33 @@ struct FlowGeometry {
             let h = link.value * scale
             let a = source.minY + out[link.source, default: 0], b = target.minY + input[link.target, default: 0]
             out[link.source, default: 0] += h; input[link.target, default: 0] += h
-            let x1 = source.maxX, x2 = target.minX, dx = (x2 - x1) * 0.44
-            var path = Path()
-            path.move(to: CGPoint(x: x1, y: a))
-            path.addCurve(to: CGPoint(x: x2, y: b), control1: CGPoint(x: x1 + dx, y: a), control2: CGPoint(x: x2 - dx, y: b))
-            path.addLine(to: CGPoint(x: x2, y: b + h))
-            path.addCurve(to: CGPoint(x: x1, y: a + h), control1: CGPoint(x: x2 - dx, y: b + h), control2: CGPoint(x: x1 + dx, y: a + h))
-            path.closeSubpath()
-            ribbons.append(Ribbon(link: link, path: path))
+            ribbons.append(Ribbon(link: link, start: CGPoint(x: source.maxX, y: a),
+                                  end: CGPoint(x: target.minX, y: b), height: h))
         }
     }
 
+    func target(at point: CGPoint) -> Target? {
+        // Labels and bars take priority over a thin ribbon’s enlarged pointer target.
+        if let hit = nodeTargets.first(where: { $0.bounds.contains(point) }) { return .node(hit.id) }
+        return ribbon(at: point).map { .link($0.id) }
+    }
+
     func ribbon(at point: CGPoint) -> Ribbon? {
-        ribbons.first { $0.path.contains(point) }
-            ?? ribbons.first { $0.path.strokedPath(.init(lineWidth: 8)).contains(point) }
+        var progress: CGFloat?
+        var nearest: Ribbon?
+        var distance: CGFloat = 4
+        // Last drawn wins at a crossing. Only expand a thin target if no actual fill contains the point.
+        for ribbon in ribbons.reversed() where point.x >= ribbon.start.x && point.x <= ribbon.end.x {
+            if progress == nil { progress = ribbon.verticalProgress(at: point.x) }
+            let y = ribbon.start.y + (ribbon.end.y - ribbon.start.y) * (progress ?? 0)
+            let d = abs(point.y - y - ribbon.height / 2)
+            if d <= ribbon.height / 2 { return ribbon }
+            if d < distance {
+                nearest = ribbon
+                distance = d
+            }
+        }
+        return nearest
     }
 }
 
@@ -303,107 +365,123 @@ struct FlowSankey: View {
     let metric: FlowMetric
     var selection: FlowFilter? = nil
     var onSelect: (FlowFilter) -> Void
-    @ViewState private var hover: String?
-    @ViewState private var hoveredNode: String?
-    @ViewState private var hoverText: String?
-    @Environment(\.colorScheme) private var scheme
 
-    private var activeNode: String? {
-        if hover != nil || hoveredNode != nil { return hoveredNode }
-        return selection.flatMap { selected in graph.nodes.first { $0.filter == selected }?.id }
+    var body: some View {
+        GeometryReader { geo in
+            let size = CGSize(width: geo.size.width, height: max(1, geo.size.height - 28))
+            FlowPlot(graph: graph, metric: metric, selection: selection, onSelect: onSelect,
+                     layout: FlowGeometry(graph: graph, size: size), size: size)
+                .id(metric)
+        }
     }
-    private var activeLink: String? {
-        if hover != nil || hoveredNode != nil { return hover }
-        return selection.flatMap { selected in graph.links.first { $0.filter == selected }?.id }
+}
+
+/// Keep pointer state here so a movement between paths never rebuilds the chart geometry or record list.
+private struct FlowPlot: View {
+    let graph: FlowGraph
+    let metric: FlowMetric
+    let selection: FlowFilter?
+    let onSelect: (FlowFilter) -> Void
+    let layout: FlowGeometry
+    let size: CGSize
+    @ViewState private var hover: FlowGeometry.Target?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.motionDisabled) private var motionDisabled
+
+    private func filter(for target: FlowGeometry.Target) -> FlowFilter? {
+        switch target {
+        case .node(let id): graph.nodes.first { $0.id == id }?.filter
+        case .link(let id): graph.links.first { $0.id == id }?.filter
+        }
+    }
+
+    private func name(for filter: FlowFilter) -> String {
+        let labels = graph.nodes.compactMap { node -> String? in
+            switch node.column {
+            case 0 where filter.projects == node.filter.projects: return node.label
+            case 1 where filter.models == node.filter.models: return node.label
+            case 2 where filter.category == node.category: return node.label
+            default: return nil
+            }
+        }
+        return labels.isEmpty ? filter.label : labels.joined(separator: " → ")
     }
 
     var body: some View {
+        let preview = hover.flatMap(filter(for:))
+        let active = preview ?? selection
+        let focus = active.map { graph.focus(for: $0) }
         VStack(spacing: 6) {
-            GeometryReader { geo in
-                let layout = FlowGeometry(graph: graph, size: geo.size)
-                ZStack(alignment: .topLeading) {
-                    flowCanvas(layout)
-                    columnHeaders(layout, width: geo.size.width).allowsHitTesting(false)
-                    nodeLabels(layout)
-                }
+            ZStack(alignment: .topLeading) {
+                Canvas { context, _ in drawFlows(&context, focus: focus) }
+                    .contentShape(Rectangle())
+                    .gesture(SpatialTapGesture().onEnded { event in
+                        if let hit = layout.target(at: event.location), let filter = filter(for: hit) { onSelect(filter) }
+                    })
+                    .accessibilityHidden(true)
+                columnHeaders(layout, width: size.width).allowsHitTesting(false)
+                nodeLabels(focus: focus, active: active)
+                    .environment(\.motionDisabled, motionDisabled || preview != nil)
             }
+            .frame(width: size.width, height: size.height)
+            .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                let next: FlowGeometry.Target?
+                switch phase {
+                case .active(let point): next = layout.target(at: point)
+                case .ended: next = nil
+                }
+                if hover != next { hover = next }
+            }
+            .onChange(of: size) { _, _ in hover = nil }
             Divider()
             HStack(spacing: 6) {
-                Image(systemName: hoverText == nil ? "cursorarrow" : "arrow.triangle.branch").foregroundStyle(.secondary)
-                Text(hoverText ?? "悬停查看数值与占比，点击流带或节点筛选关联记录。")
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-            }.font(.mono(10)).foregroundStyle(.secondary).frame(height: 15)
+                if let active, let focus {
+                    Image(systemName: preview != nil ? "cursorarrow" : "pin.fill")
+                    Text(name(for: active)).fontWeight(.semibold).truncationMode(.middle)
+                    Text(FlowStyle.value(focus.total, metric: metric) + " · 占总量 " + Fmt.percent(focus.total / graph.total))
+                        .monospacedDigit().fixedSize()
+                    Spacer(minLength: 0)
+                    Text("各列占比按所选用量计算").foregroundStyle(.secondary).fixedSize()
+                } else {
+                    Image(systemName: "cursorarrow")
+                    Text("悬停查看完整流向，点击节点或流带锁定筛选。")
+                    Spacer(minLength: 0)
+                }
+            }.font(.mono(10)).lineLimit(1).frame(height: 15)
         }
     }
 
-    private func flowCanvas(_ layout: FlowGeometry) -> some View {
-        Canvas { context, _ in drawFlows(&context, layout: layout) }
-            .onContinuousHover { phase in updateRibbonHover(phase, layout: layout) }
-            .gesture(SpatialTapGesture().onEnded { event in selectRibbon(at: event.location, layout: layout) })
-            .accessibilityHidden(true)
-    }
-
-    private func drawFlows(_ context: inout GraphicsContext, layout: FlowGeometry) {
-        let nodeID = activeNode, linkID = activeLink
-        let focus = nodeID != nil || linkID != nil
-        let edges = layout.ribbons.sorted { left, right in
-            // Paint the focused path last where branches cross.
-            func matched(_ edge: FlowLink) -> Bool {
-                linkID == edge.id || nodeID == edge.source || nodeID == edge.target
-            }
-            return !matched(left.link) && matched(right.link)
-        }
+    private func drawFlows(_ context: inout GraphicsContext, focus: FlowFocus?) {
         let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
-        for ribbon in edges {
-            let link = ribbon.link
-            guard let from = nodes[link.source], let to = nodes[link.target],
-                  let source = layout.rects[link.source], let target = layout.inlets[link.target] else { continue }
-            let active = linkID == link.id || nodeID == link.source || nodeID == link.target
-            let opacity = active ? 0.83 : focus ? 0.10 : scheme == .dark ? 0.55 : 0.48
+        func draw(_ ribbon: FlowGeometry.Ribbon, fraction: Double, opacity: Double) {
+            guard let from = nodes[ribbon.link.source], let to = nodes[ribbon.link.target] else { return }
             let gradient = Gradient(colors: [FlowStyle.color(from).opacity(opacity * 0.72), FlowStyle.color(to).opacity(opacity)])
-            context.fill(ribbon.path, with: .linearGradient(gradient, startPoint: CGPoint(x: source.maxX, y: 0),
-                                                            endPoint: CGPoint(x: target.minX, y: 0)))
+            context.fill(ribbon.path(fraction: fraction), with: .linearGradient(gradient,
+                         startPoint: CGPoint(x: ribbon.start.x, y: 0), endPoint: CGPoint(x: ribbon.end.x, y: 0)))
         }
-        let selectedEdge = graph.links.first { $0.id == linkID }
+        for ribbon in layout.ribbons {
+            draw(ribbon, fraction: 1, opacity: focus != nil ? 0.095 : scheme == .dark ? 0.55 : 0.48)
+        }
         for node in graph.nodes {
             guard let rect = layout.rects[node.id], let inlet = layout.inlets[node.id] else { continue }
-            let active = nodeID == node.id || selectedEdge?.source == node.id || selectedEdge?.target == node.id
-            let color = FlowStyle.color(node).opacity(focus && !active ? 0.55 : 0.95)
+            let color = FlowStyle.color(node).opacity(focus == nil ? 0.95 : 0.25)
             context.fill(Path(rect), with: .color(color))
             if node.column == 1 { context.fill(Path(inlet), with: .color(color)) }
         }
-    }
-
-    private func updateRibbonHover(_ phase: HoverPhase, layout: FlowGeometry) {
-        switch phase {
-        case .active(let point):
-            hoveredNode = nil
-            guard let ribbon = layout.ribbon(at: point) else { hover = nil; hoverText = nil; return }
-            hover = ribbon.id
-            let from = graph.nodes.first { $0.id == ribbon.link.source }?.label ?? ""
-            let to = graph.nodes.first { $0.id == ribbon.link.target }?.label ?? ""
-            let value = FlowStyle.value(ribbon.link.value, metric: metric)
-            let percent = Fmt.percent(ribbon.link.value / graph.total)
-            hoverText = "\(from) → \(to) · \(value) · \(percent)"
-        case .ended:
-            hover = nil
-            if hoveredNode == nil { hoverText = nil }
-        }
-    }
-
-    private func selectRibbon(at point: CGPoint, layout: FlowGeometry) {
-        if let ribbon = layout.ribbon(at: point) { onSelect(ribbon.link.filter) }
-    }
-
-    private func updateNodeHover(_ inside: Bool, nodeID: String) {
-        if inside, let node = graph.nodes.first(where: { $0.id == nodeID }) {
-            hoveredNode = nodeID
-            hover = nil
-            hoverText = node.label + " · " + FlowStyle.value(node.value, metric: metric) + " · " + Fmt.percent(node.value / graph.total)
-        } else if hoveredNode == nodeID {
-            hoveredNode = nil
-            hoverText = nil
+        guard let focus else { return }
+        for ribbon in layout.ribbons {
+            let link = ribbon.link
+            guard let value = focus.links[ribbon.id], let from = nodes[link.source], let to = nodes[link.target],
+                  let source = layout.rects[link.source], let target = layout.inlets[link.target] else { continue }
+            let fraction = min(1, value / link.value)
+            draw(ribbon, fraction: fraction, opacity: 0.9)
+            let height = ribbon.height * fraction
+            let inset = (ribbon.height - height) / 2
+            context.fill(Path(CGRect(x: source.minX, y: ribbon.start.y + inset, width: source.width, height: height)),
+                         with: .color(FlowStyle.color(from)))
+            context.fill(Path(CGRect(x: target.minX, y: ribbon.end.y + inset, width: target.width, height: height)),
+                         with: .color(FlowStyle.color(to)))
         }
     }
 
@@ -428,48 +506,40 @@ struct FlowSankey: View {
         .position(x: x, y: 8)
     }
 
-    private func nodeLabels(_ layout: FlowGeometry) -> some View {
-        let nodeID = activeNode, linkID = activeLink
-        let link = graph.links.first { $0.id == linkID }
-        return ForEach(graph.nodes) { node in
+    private func nodeLabels(focus: FlowFocus?, active: FlowFilter?) -> some View {
+        ForEach(graph.nodes) { node in
             if let label = layout.labelRects[node.id] {
-                nodeButton(node, label: label, highlighted: nodeID == node.id || link?.source == node.id || link?.target == node.id)
+                let value = focus.map { $0.nodes[node.id] ?? 0 } ?? node.value
+                let ratio = value / max(focus?.total ?? graph.total, Double.leastNormalMagnitude)
+                let description = node.label + " · " + FlowStyle.value(value, metric: metric) + " · " + Fmt.percent(ratio)
+                Button { onSelect(node.filter) } label: {
+                    FlowNodeLabel(node: node, metric: metric, value: value, ratio: ratio,
+                                  highlighted: focus != nil && value > 0, primary: node.filter == active, size: label.size)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(description)
+                .position(x: label.midX, y: label.midY)
             }
         }
     }
-
-    private func nodeButton(_ node: FlowNode, label: CGRect, highlighted: Bool) -> some View {
-        let value = FlowStyle.value(node.value, metric: metric)
-        let percent = Fmt.percent(node.value / graph.total)
-        let description = "\(node.label) · \(value) · \(percent)"
-        return Button { onSelect(node.filter) } label: {
-            FlowNodeLabel(node: node, metric: metric, total: graph.total,
-                          highlighted: highlighted, size: label.size)
-        }
-        .buttonStyle(.plain)
-        .position(x: label.midX, y: label.midY)
-        .onHover { inside in updateNodeHover(inside, nodeID: node.id) }
-        .help(description)
-        .accessibilityLabel(description)
-    }
-
-
 }
 
 private struct FlowNodeLabel: View {
     let node: FlowNode
     let metric: FlowMetric
-    let total: Double
+    let value: Double
+    let ratio: Double
     let highlighted: Bool
+    let primary: Bool
     let size: CGSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(node.label).font(.mono(11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             HStack(spacing: 3) {
-                RollingNumber(FlowStyle.value(node.value, metric: metric), value: node.value).foregroundStyle(.secondary).lineLimit(1)
+                RollingNumber(FlowStyle.value(value, metric: metric), value: value).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
-                RollingNumber(Fmt.percent(node.value / total, digits: 1), value: node.value / total).foregroundStyle(FlowStyle.color(node))
+                RollingNumber(Fmt.percent(ratio, digits: 1), value: ratio).foregroundStyle(FlowStyle.color(node))
                     .lineLimit(1).fixedSize()
             }.font(.mono(9)).monospacedDigit()
         }
@@ -477,7 +547,8 @@ private struct FlowNodeLabel: View {
         .frame(width: size.width, height: size.height, alignment: .leading)
         .background(FlowStyle.color(node).opacity(highlighted ? 0.17 : node.column == 1 ? 0.055 : 0),
                     in: RoundedRectangle(cornerRadius: 5))
-        .overlay { if highlighted { RoundedRectangle(cornerRadius: 5).strokeBorder(FlowStyle.color(node).opacity(0.5), lineWidth: 1) } }
+        .overlay { if primary { RoundedRectangle(cornerRadius: 5).strokeBorder(FlowStyle.color(node), lineWidth: 1) } }
+        .opacity(value > 0 ? 1 : 0.46)
         .contentShape(Rectangle())
     }
 }

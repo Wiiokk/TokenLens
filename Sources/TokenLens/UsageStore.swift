@@ -1,5 +1,26 @@
 import SwiftUI
 
+/// A one-shot deadline, never a periodic poll. Leave room for the UI on an
+/// unusually expensive ledger by spacing scans by twice their last runtime.
+struct LedgerReloadPlan {
+    private var lastStart: ContinuousClock.Instant?
+    private(set) var deadline: ContinuousClock.Instant?
+
+    mutating func started(at now: ContinuousClock.Instant = .now) {
+        lastStart = now
+        deadline = nil
+    }
+
+    mutating func request(boostWrite: Bool, active: Bool, scanMillis: Int,
+                          now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+        let gap: Duration = boostWrite ? .milliseconds(2 * min(2_500, max(500, scanMillis))) : .seconds(active ? 5 : 30)
+        let target = max(now, lastStart.map { $0.advanced(by: gap) } ?? now)
+        if let deadline, deadline <= target { return nil }
+        deadline = target
+        return target
+    }
+}
+
 struct Bucket: Identifiable, Sendable {
     let date: Date
     var totals = Totals()
@@ -178,6 +199,7 @@ struct BudgetPoint: Identifiable, Sendable {
 }
 
 struct Snapshot: Sendable {
+    var boostBasis: [String: BoostBasis] = [:]
     var client: Client?
     var vendor: Vendor?
     var range: TimeRange = .month
@@ -304,6 +326,8 @@ struct PlanStatus: Sendable {
 @Observable
 final class UsageStore {
     let settings: AppSettings
+    let boost = BoostMonitor()
+    var isDemo: Bool { demo }
 
     private(set) var customPeriod = CustomPeriod.load(from: AppPreferences.defaults)
     private(set) var range: TimeRange = .month
@@ -373,7 +397,7 @@ final class UsageStore {
     }
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var clockAt = Date.distantPast
-    @ObservationIgnored private var cache: [String: FileParse] = [:]
+    @ObservationIgnored private(set) var cache: [String: FileParse] = [:]
     @ObservationIgnored private var modelOrder: [String: Int] = [:]
     @ObservationIgnored private var modelRank: [String: Int] = [:]
     @ObservationIgnored private var signature = ""
@@ -382,8 +406,9 @@ final class UsageStore {
     @ObservationIgnored private var lastConfig: LoadConfig?
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var reloadPending = false
-    @ObservationIgnored private var reloadScheduled = false
-    @ObservationIgnored private var lastReload = Date.distantPast
+    @ObservationIgnored private var boostPending = false
+    @ObservationIgnored private var scheduledReload: Task<Void, Never>?
+    @ObservationIgnored private var reloadPlan = LedgerReloadPlan()
     @ObservationIgnored private var buildGeneration = 0
 
     @ObservationIgnored private let demo: Bool
@@ -565,6 +590,7 @@ final class UsageStore {
     func selectScope(_ next: UsageScope) {
         guard next != scope else { return }
         scope = next
+        if boost.enabled { boost.reset(scope: scope) }
         revision += 1
         rebuild()
     }
@@ -590,6 +616,7 @@ final class UsageStore {
         if selectedHomeProvider != settings.homeProvider {
             selectedHomeProvider = settings.homeProvider
             scope = selectedHomeProvider.scope
+            if boost.enabled { boost.reset(scope: scope) }
             revision += 1
         }
         if demo {
@@ -599,6 +626,7 @@ final class UsageStore {
         }
         scheduleTimer()
         if loadConfig != lastConfig && hasLoaded {
+            if boost.enabled { boost.reset(scope: nil) }
             startWatching()
             requestReload()
         } else {
@@ -609,7 +637,7 @@ final class UsageStore {
 
     private func startWatching() {
         watchedPaths = loadConfig.watchedPaths
-        watcher = DirectoryWatcher(paths: watchedPaths) { [weak self] in
+        watcher = DirectoryWatcher(paths: watchedPaths) { [weak self] _ in
             Task { @MainActor in self?.requestReload() }
         }
     }
@@ -628,32 +656,39 @@ final class UsageStore {
         timer?.tolerance = Double(interval) * 0.2
     }
 
-    /// File events arrive every couple of seconds while an agent is writing; reload at most every 5 s,
-    /// or every 30 s while Token Lens is in the background (the menu bar figure doesn't need more).
-    func requestReload() {
-        if isLoading { reloadPending = true; return }
-        let gap: TimeInterval = NSApp?.isActive == true ? 5 : 30
-        let wait = gap - Date().timeIntervalSince(lastReload)
-        guard wait > 0 else { Task { await reload() }; return }
-        guard !reloadScheduled else { return }
-        reloadScheduled = true
-        Task {
-            try? await Task.sleep(for: .seconds(wait))
-            reloadScheduled = false
-            await reload()
+    /// A real usage write can advance an already scheduled background scan. Bursts
+    /// never postpone an earlier deadline or leave another task waiting behind it.
+    func requestReload(boostWrite: Bool = false) {
+        if isLoading {
+            reloadPending = true
+            boostPending = boostPending || boostWrite
+            return
+        }
+        guard let deadline = reloadPlan.request(boostWrite: boostWrite && boost.acceptsRapidUpdates,
+                                                active: NSApp?.isActive == true, scanMillis: scanMillis) else { return }
+        scheduledReload?.cancel()
+        scheduledReload = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self, self.reloadPlan.deadline == deadline else { return }
+            self.scheduledReload = nil
+            await self.reload()
         }
     }
 
     func reload() async {
         if demo { await rebuildNow(); return }
         guard !isLoading else { reloadPending = true; return }
+        scheduledReload?.cancel()
+        scheduledReload = nil
+        reloadPlan.started()
         isLoading = true
-        lastReload = .now
         defer {
             isLoading = false
             if reloadPending {
+                let rapid = boostPending
                 reloadPending = false
-                requestReload()
+                boostPending = false
+                requestReload(boostWrite: rapid)
             }
         }
         let config = loadConfig
@@ -679,6 +714,7 @@ final class UsageStore {
         }.value
         guard config == loadConfig else { reloadPending = true; isCheckingCachedLedger = false; return }
         await applyLoad(result, at: .now, configChanged: configChanged && !isCheckingCachedLedger)
+        if config == loadConfig { boost.reconcile(events, scannedFrom: started) }
         isCheckingCachedLedger = false
         scanMillis = Int(Date().timeIntervalSince(started) * 1000)
         StartupTrace.mark("ready")
@@ -757,6 +793,7 @@ final class UsageStore {
     private func applyProjectJournal() {
         projectJournal.save(to: settings.defaults)
         projectCatalog.apply(projectJournal, to: &events)
+        boost.reconcile(events, scannedFrom: .distantPast)
         flowSelection = nil
         revision += 1
         rebuild()
@@ -889,6 +926,7 @@ final class UsageStore {
         buildGeneration += 1
         let generation = buildGeneration
         let wanted = revision
+        let boostStart = boost.started
         let global = (events, costs, savings)
         let scoped = scopedLedger, client = scope.client
         let input = (scoped.events, scoped.costs, scoped.savings, metas, range, vendorFilter, modelOrder, modelRank, settings.priceBook)
@@ -899,7 +937,7 @@ final class UsageStore {
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             var snap = UsageStore.build(events: events, costs: costs, savings: savings, metas: metas, range: range,
-                                        vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book, custom: period)
+                                        vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book, custom: period, boostStart: boostStart)
             snap.client = client
             UsageStore.annotate(&snap, events: events, costs: costs, compactions: extras.0, errors: extras.1,
                                 metas: metas, vendor: vendor)
@@ -927,6 +965,7 @@ final class UsageStore {
         if self.demo { self.exploration.weekly.scope += " · 合成演示" }
         self.analysisGeneration += 1
         self.snapshot = output.snapshot
+        if !boost.outstanding.isEmpty { boost.updateProjection(over: output.snapshot) }
         self.lastWeek = output.week
         self.today = output.today
         self.scopedToday = output.scopedToday
@@ -1320,7 +1359,7 @@ final class UsageStore {
     nonisolated static func build(events: [UsageEvent], costs: [Double?], savings: [Double],
                                   metas: [String: SessionMeta], range: TimeRange, vendor: Vendor?, now: Date,
                                   modelOrder: [String: Int], modelRank: [String: Int] = [:], book: PriceBook,
-                                  light: Bool = false, custom: CustomPeriod = .recent(14)) -> Snapshot {
+                                  light: Bool = false, custom: CustomPeriod = .recent(14), boostStart: Date? = nil) -> Snapshot {
         let cal = Calendar.current
         var s = Snapshot()
         s.vendor = vendor
@@ -1373,6 +1412,9 @@ final class UsageStore {
             guard vendor == nil || e.vendor == vendor else { continue }
             let c = costs[i], sv = savings[i]
             s.totals.add(e, cost: c, saved: sv)
+            if let boostStart, e.date >= boostStart, e.kind == .request, !e.recordID.isEmpty {
+                s.boostBasis[e.recordID] = BoostBasis(tokens: e.total, cost: c)
+            }
 
             let key = cal.dateInterval(of: s.unit, for: e.date)!.start
             if let b = bucketIndex[key] { s.buckets[b].add(e, cost: c, saved: sv, light: light) }

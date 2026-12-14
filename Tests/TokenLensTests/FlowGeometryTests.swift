@@ -52,3 +52,41 @@ struct FlowGeometryTests {
         #expect(layout.ribbon(at: point)?.id == tiny.id)
     }
 }
+
+extension FlowGeometryTests {
+    @Test func hoverAndClickUseOnlyVisibleLabelAndBarLanes() throws {
+        for width in [650.0, 950.0, 1240.0] {
+            let layout = FlowGeometry(graph: graph, size: CGSize(width: width, height: 310))
+            for node in graph.nodes {
+                let label = try #require(layout.labelRects[node.id])
+                for x in [label.minX + 1, label.midX, label.maxX - 1] {
+                    #expect(layout.target(at: CGPoint(x: x, y: label.midY)) == .node(node.id))
+                }
+                for rect in [layout.inlets[node.id], layout.rects[node.id]].compactMap({ $0 }) {
+                    #expect(layout.target(at: CGPoint(x: rect.midX, y: rect.midY)) == .node(node.id))
+                }
+                #expect(layout.target(at: CGPoint(x: label.midX, y: label.maxY + 2)) == nil)
+            }
+            #expect(layout.target(at: CGPoint(x: width / 2, y: 8)) == nil)
+        }
+    }
+
+    @Test func curvedRibbonsAndThinHitAreasFollowTheDrawnPath() throws {
+        let layout = FlowGeometry(graph: graph, size: CGSize(width: 920, height: 310))
+        let tiny = try #require(layout.ribbons.first { $0.link.source == "p6" })
+        let x = (tiny.start.x + tiny.end.x) / 2
+        let y = (tiny.start.y + tiny.end.y + tiny.height) / 2
+        #expect(layout.target(at: CGPoint(x: x, y: y + 3)) == .link(tiny.id))
+        #expect(layout.target(at: CGPoint(x: x, y: y + 6)) == nil)
+        let curved = try #require(layout.ribbons.first { $0.link.source == "m0" })
+        for i in 1...9 {
+            let x = curved.start.x + (curved.end.x - curved.start.x) * CGFloat(i) / 10
+            let y = curved.start.y + (curved.end.y - curved.start.y) * curved.verticalProgress(at: x)
+            let point = CGPoint(x: x, y: y + curved.height / 2)
+            #expect(curved.path.contains(point))
+            #expect(layout.target(at: point) == .link(curved.id))
+            #expect(!curved.path(fraction: 0.1).contains(CGPoint(x: x, y: y + 0.25 * curved.height)))
+            #expect(curved.path(fraction: 0.1).contains(point))
+        }
+    }
+}

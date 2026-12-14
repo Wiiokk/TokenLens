@@ -1,0 +1,235 @@
+import Foundation
+import Testing
+@testable import TokenLens
+
+struct BoostTests {
+    @Test func liveWriteAdvancesExistingDeadlineAndCoalescesWithoutPolling() {
+        let start = ContinuousClock.now
+        var plan = LedgerReloadPlan()
+        plan.started(at: start)
+        let at = start.advanced(by: .milliseconds(160))
+        let foreground = start.advanced(by: .seconds(5))
+        let rapid = start.advanced(by: .seconds(1))
+        #expect(plan.request(boostWrite: false, active: false, scanMillis: 0, now: at) == start.advanced(by: .seconds(30)))
+        #expect(plan.request(boostWrite: false, active: true, scanMillis: 0, now: at) == foreground)
+        #expect(plan.request(boostWrite: true, active: false, scanMillis: 120, now: at) == rapid)
+        for ms in stride(from: 200, to: 1_000, by: 50) {
+            let time = start.advanced(by: .milliseconds(ms))
+            #expect(plan.request(boostWrite: true, active: true, scanMillis: 120, now: time) == nil)
+        }
+        #expect(plan.deadline == rapid)
+        plan.started(at: rapid)
+        #expect(plan.deadline == nil)
+        #expect(plan.request(boostWrite: true, active: true, scanMillis: 890, now: rapid) == rapid.advanced(by: .milliseconds(1_780)))
+        plan.started(at: rapid)
+        let afterIdle = start.advanced(by: .seconds(62))
+        #expect(plan.request(boostWrite: true, active: true, scanMillis: 120, now: afterIdle) == afterIdle)
+    }
+
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func row(_ id: String, at seconds: Double = 1, tokens: Int = 70, project: String = "Atlas",
+                     client: Client = .codex, vendor: Vendor = .openai) -> UsageEvent {
+        UsageEvent(recordID: id, date: start.addingTimeInterval(seconds), sessionId: "s", project: project,
+                   model: "gpt-6.1-sol", vendor: vendor, client: client, input: tokens - 10,
+                   output: 10, write5m: 0, write1h: 0, cacheRead: 0, fast: false)
+    }
+
+    @Test func sessionScopeProjectsAndLedgerHandoff() throws {
+        let scope = UsageScope.vendor(.openai)
+        var counter = BoostCounter(start: start, scope: scope)
+        let first = row("a"), another = row("b", at: 2, tokens: 30, project: "Orbit")
+        var hidden = row("bg")
+        hidden.kind = .background
+        let candidates = [first, first, another, row("past", at: -1), row("other", vendor: .anthropic),
+                          row("web", client: .chat), hidden]
+        counter.append(candidates.compactMap { BoostReading($0, scope: scope, since: start) }, at: start.addingTimeInterval(3))
+        #expect(counter.readout(project: nil).tokens == 100)
+        #expect(counter.readout(project: "Atlas").requests == 1)
+        #expect(counter.readout(project: "Orbit").latest?.id == "b")
+        counter.reconcile(sorted: [first], scannedFrom: start.addingTimeInterval(2))
+        #expect(counter.readout(project: nil).tokens == 100)
+        #expect(counter.outstanding.count == 1)
+        counter.reconcile(sorted: [first, another], scannedFrom: start.addingTimeInterval(4))
+        #expect(counter.readout(project: nil).tokens == 100 && counter.outstanding.isEmpty)
+        let newer = try #require(BoostReading(row("a", tokens: 90), scope: scope, since: start))
+        counter.append([newer], at: start.addingTimeInterval(5))
+        #expect(counter.readout(project: nil).tokens == 120 && counter.readout(project: nil).requests == 2)
+        #expect(BoostReading(row("a"), scope: .antigravity, since: start) == nil)
+        #expect(BoostReading(row("a", client: .antigravity, vendor: .anthropic), scope: .antigravity, since: start) != nil)
+    }
+
+    @Test func headlinePreviewCannotDoubleCountOrLeakAcrossPeriods() throws {
+        var snapshot = Snapshot()
+        snapshot.interval = DateInterval(start: start, duration: 30)
+        let first = row("1"), second = row("2", at: 3)
+        snapshot.totals.add(first, cost: 1)
+        snapshot.boostBasis["1"] = BoostBasis(tokens: first.total, cost: 1)
+        var counter = BoostCounter(start: start, scope: .all)
+        counter.append([first, second, row("later", at: 30)].compactMap {
+            BoostReading($0, scope: .all, since: start, cost: 1)
+        }, at: start.addingTimeInterval(4))
+        let preview = BoostProjection(snapshot: snapshot, pending: counter.outstanding)
+        #expect(preview.tokens == 140 && preview.amount.value == 2)
+        #expect(snapshot.totals.total == 70)
+    }
+
+    @Test func laterClaudeBlocksReplacePricedOrUnpricedBasisUntilTheDashboardCatchesUp() throws {
+        let first = row("cc|r", client: .claudeCode, vendor: .anthropic)
+        let next = row("cc|r", at: 5, tokens: 90, client: .claudeCode, vendor: .anthropic)
+        let scope = UsageScope.vendor(.anthropic)
+        let book = PriceBook(rules: [], usdToCny: 7, display: .usd)
+        func dashboard(_ event: UsageEvent, cost: Double?, since: Date?) -> Snapshot {
+            UsageStore.build(events: [event], costs: [cost], savings: [0], metas: [:], range: .today,
+                             vendor: .anthropic, now: start.addingTimeInterval(12), modelOrder: [:], book: book, boostStart: since)
+        }
+        #expect(dashboard(first, cost: 1, since: nil).boostBasis.isEmpty)
+        #expect(dashboard(first, cost: 1, since: next.date).boostBasis.isEmpty)
+        let stale = dashboard(first, cost: 1, since: start)
+        var counter = BoostCounter(start: start, scope: scope)
+        counter.reconcile(sorted: [first], scannedFrom: start)
+        let reading = try #require(BoostReading(next, scope: scope, since: start, cost: 2))
+        counter.append([reading], at: next.date)
+        let preview = BoostProjection(snapshot: stale, pending: counter.outstanding)
+        #expect(preview.tokens == 90 && preview.amount == PricedAmount(value: 2, pricedRecords: 1))
+        let missing = dashboard(first, cost: nil, since: start)
+        let priced = BoostProjection(snapshot: missing, pending: counter.outstanding)
+        #expect(priced.tokens == 90 && priced.amount == preview.amount)
+        let unpriced = try #require(BoostReading(next, scope: scope, since: start))
+        #expect(BoostProjection(snapshot: stale, pending: [unpriced.id: unpriced]).amount == PricedAmount(unpriced: 1))
+        var switched = stale
+        switched.vendor = .openai
+        #expect(BoostProjection(snapshot: switched, pending: counter.outstanding).tokens == first.total)
+        let onScreen = counter.outstanding
+        counter.reconcile(sorted: [next], scannedFrom: next.date)
+        #expect(counter.outstanding.isEmpty && counter.readout(project: nil).tokens == 90)
+        let retained = counter.projection(over: stale, retaining: onScreen)
+        #expect(BoostProjection(snapshot: stale, pending: retained).tokens == 90)
+        let current = dashboard(next, cost: 2, since: start)
+        #expect(counter.projection(over: current, retaining: retained).isEmpty)
+        #expect(BoostProjection(snapshot: current, pending: retained).amount == preview.amount)
+    }
+
+    @Test func rootUsesOneCursorAndLedgerOffsetForConfiguredAndPhysicalPaths() async throws {
+        let alias = "/tmp/boost-alias-" + UUID().uuidString
+        let folder = URL(fileURLWithPath: alias).appending(path: "tokenlens-usage")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: alias) }
+        let root = BoostTail.Root(path: alias, client: .antigravity)
+        let configured = alias + "/tokenlens-usage/atlas.jsonl"
+        let physical = "/private" + configured
+        #expect(root.accepts(configured) && root.accepts(physical))
+        let physicalRoot = BoostTail.Root(path: "/private" + alias, client: .antigravity)
+        #expect(physicalRoot.accepts(configured) && physicalRoot.canonical(configured) == physical)
+        #expect(!root.accepts(alias + "-other/tokenlens-usage/atlas.jsonl"))
+        #expect(root.canonical(configured) == physical && root.canonical(physical) == physical)
+        let url = URL(fileURLWithPath: configured)
+        let line = #"{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-09T09:15:12Z","model":"gemini-2.5-pro","input_tokens":100,"output_tokens":20}"# + "\n"
+        try Data(line.utf8).write(to: url)
+        var parsed = FileParse(modified: .now, size: line.utf8.count)
+        parsed.offset = line.utf8.count
+        parsed.indexIdentity = LedgerFileIdentity(url)
+        let stream = try FileHandle(forWritingTo: url)
+        defer { try? stream.close() }
+        try stream.seekToEnd()
+        try stream.write(contentsOf: Data(line.replacingOccurrences(of: "index\":1", with: "index\":2").utf8))
+        let tail = BoostTail()
+        let book = PriceBook(rules: [], usdToCny: 7, display: .usd)
+        let batch = await tail.read(paths: [physical], roots: [root], cache: [configured: parsed], catalog: .init(),
+                                    scope: .antigravity, since: .distantPast, book: book)
+        #expect(batch.rows.map(\.id) == ["antigravity:atlas:2"])
+        let replay = await tail.read(paths: [configured], roots: [root], cache: [physical: parsed], catalog: .init(),
+                                     scope: .antigravity, since: .distantPast, book: book)
+        #expect(replay.rows.isEmpty && !replay.requiresScan)
+    }
+
+    @Test func claudeTailPreservesFirstTimestampAndPerFieldMaximaAcrossWrites() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "chat.jsonl")
+        let first = #"{"type":"assistant","sessionId":"s","timestamp":"2026-12-09T09:15:12Z","requestId":"r","message":{"id":"a","model":"claude-opus-4-6","usage":{"input_tokens":60,"output_tokens":10}}}"# + "\n"
+        let next = #"{"type":"assistant","sessionId":"s","timestamp":"2026-12-09T09:15:17Z","requestId":"r","message":{"id":"a","model":"claude-opus-4-6","usage":{"output_tokens":30}}}"# + "\n"
+        try Data(first.utf8).write(to: url)
+        let tail = BoostTail()
+        let book = PriceBook(rules: [], usdToCny: 7, display: .usd)
+        func read(_ cache: [String: FileParse] = [:], since: Date = .distantPast) async -> BoostTail.Batch {
+            await tail.read(paths: [url.path], roots: [.init(path: folder.path, client: .claudeCode)], cache: cache,
+                            catalog: .init(), scope: .all, since: since, book: book)
+        }
+        let firstBatch = await read()
+        let original = try #require(firstBatch.rows.first)
+        let stream = try FileHandle(forWritingTo: url)
+        defer { try? stream.close() }
+        try stream.seekToEnd()
+        try stream.write(contentsOf: Data(next.utf8))
+        let later = await read()
+        let merged = try #require(later.rows.first)
+        #expect(merged.date == original.date && merged.id == original.id && merged.tokens == 90)
+        #expect(merged.model == "claude-opus-4-6")
+        try stream.truncate(atOffset: 0)
+        try stream.seek(toOffset: 0)
+        try stream.write(contentsOf: Data(first.utf8))
+        let truncated = await read()
+        #expect(truncated.requiresScan && truncated.rows.isEmpty)
+        var parsed = FileParse(modified: .now, size: first.utf8.count)
+        UsageLoader.consume(Data(first.utf8), into: &parsed, kind: .claudeCode)
+        parsed.indexIdentity = LedgerFileIdentity(url)
+        try stream.write(contentsOf: Data(next.utf8))
+        let recovered = await read([url.path: parsed])
+        #expect(recovered.rows == [merged])
+        try stream.write(contentsOf: Data(repeating: 0x20, count: 2 * 1024 * 1024 + 1))
+        let oversized = await read([url.path: parsed])
+        #expect(oversized.requiresScan && oversized.rows.isEmpty)
+    }
+
+    @Test func openFileTailUsesCompleteResponseRowsAcrossPartialWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "rollout-s.jsonl")
+        let prefix = """
+        {"type":"session_meta","payload":{"id":"session","cwd":"/demo/Atlas"}}
+        {"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
+        """ + "\n"
+        try Data(prefix.utf8).write(to: file)
+        let stream = try FileHandle(forWritingTo: file)
+        defer { try? stream.close() }
+        try stream.seekToEnd()
+        let tail = BoostTail()
+        let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .usd)
+        func read() async -> [BoostReading] {
+            await tail.read(paths: [file.path], roots: [.init(path: root.path, client: .codex)], cache: [:], catalog: .init(),
+                            scope: .vendor(.openai), since: .distantPast, book: book).rows
+        }
+        let text = """
+        {"type":"token_usage_record","timestamp":"2026-12-09T09:15:12Z","payload":{"response_id":"test","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":20,"reasoning_output_tokens":10}}}
+        """
+        try stream.write(contentsOf: Data(text.utf8))
+        let incomplete = await read()
+        #expect(incomplete.isEmpty)
+        try stream.write(contentsOf: Data("\n".utf8))
+        let rows = await read()
+        #expect(rows.count == 1 && rows[0].tokens == 120 && rows[0].id == "cx|test" && rows[0].cost != nil)
+        let repeated = await read()
+        #expect(repeated.isEmpty)
+        let duplicate = #"{"type":"event_msg","timestamp":"2026-12-09T09:15:12Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120},"last_token_usage":{"input_tokens":100,"output_tokens":20}}}}"#
+        try stream.write(contentsOf: Data((duplicate + "\n").utf8))
+        let totals = await read()
+        #expect(totals.isEmpty)
+    }
+
+    @Test func cumulativeChartMatchesTheBucketUnderThePointer() {
+        var first = Bucket(date: start), last = Bucket(date: start.addingTimeInterval(7200))
+        first.add(row("a"), cost: 0.1, saved: 0, light: true)
+        last.add(row("b", tokens: 140), cost: nil, saved: 0, light: true)
+        let series = CumulativeSeries([first, Bucket(date: start.addingTimeInterval(3600)), last])
+        #expect(series.points.map(\.total) == [70, 70, 210])
+        #expect(series.points.map(\.added) == [70, 0, 140])
+        #expect(series.points.last?.accumulated.unpriced == 1)
+        #expect(series.index(at: 0, width: 300) == 0 && series.index(at: 99, width: 300) == 0)
+        #expect(series.index(at: 100, width: 300) == 1 && series.index(at: 300, width: 300) == 2)
+        #expect(series.index(at: -1, width: 300) == nil && series.index(at: 1, width: 0) == nil)
+        #expect(CumulativeSeries([]).index(at: 0, width: 200) == nil)
+    }
+}

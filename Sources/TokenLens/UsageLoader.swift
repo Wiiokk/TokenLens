@@ -663,7 +663,7 @@ enum UsageLoader {
     /// Append-only JSONL is the supported fast path. Cover small files fully and sample three
     /// 4 KiB blocks of long prefixes to detect rotations and in-place rewrites at bounded cost.
     /// An explicit full rescan bypasses the witness and rereads the complete source.
-    private static func appendWitness(url: URL, through count: Int) -> Data? {
+    static func appendWitness(url: URL, through count: Int) -> Data? {
         guard count > 0, let input = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? input.close() }
         let width = min(count, 4 * 1024)
@@ -680,7 +680,7 @@ enum UsageLoader {
     }
 
     /// Parses only complete lines, so a half-written last line is picked up on the next read.
-    private static func consume(_ data: Data, into p: inout FileParse, kind: Client) {
+    static func consume(_ data: Data, into p: inout FileParse, kind: Client) {
         guard let lastNewline = data.lastIndex(of: 0x0A) else { return }
         let complete = data[data.startIndex...lastNewline]
         switch kind {
@@ -1493,23 +1493,38 @@ extension Data {
 /// FSEvents on the transcript folders, so new requests show up within seconds without polling.
 final class DirectoryWatcher: @unchecked Sendable {
     private var stream: FSEventStreamRef?
-    private let onChange: @Sendable () -> Void
+    // FSEvents may have a callback enqueued while a window is closing. The stream owns
+    // the callback independently from the watcher's lifetime.
+    private final class Handler {
+        let receive: @Sendable ([String]) -> Void
+        init(_ receive: @escaping @Sendable ([String]) -> Void) { self.receive = receive }
+    }
 
-    init(paths: [String], latency: TimeInterval = 2.0, onChange: @escaping @Sendable () -> Void) {
-        self.onChange = onChange
+    init(paths: [String], latency: TimeInterval = 2.0, fileEvents: Bool = false,
+         onChange: @escaping @Sendable ([String]) -> Void) {
         let existing = paths.filter { FileManager.default.fileExists(atPath: $0) }
         guard !existing.isEmpty else { return }
-        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
-                                           retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        let handler = Handler(onChange)
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(handler).toOpaque(),
+            retain: { pointer in
+                guard let pointer else { return nil }
+                return UnsafeRawPointer(Unmanaged<Handler>.fromOpaque(pointer).retain().toOpaque())
+            }, release: { pointer in
+                if let pointer { Unmanaged<Handler>.fromOpaque(pointer).release() }
+            }, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
             guard let info else { return }
-            Unmanaged<DirectoryWatcher>.fromOpaque(info).takeUnretainedValue().onChange()
+            let paths = Unmanaged<NSArray>.fromOpaque(paths).takeUnretainedValue()
+            Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue().receive(paths as? [String] ?? [])
         }
-        stream = FSEventStreamCreate(nil, callback, &context, existing as CFArray,
-                                     FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency,
-                                     FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer))
+        var flags = kFSEventStreamCreateFlagUseCFTypes
+        flags |= fileEvents ? kFSEventStreamCreateFlagFileEvents : kFSEventStreamCreateFlagNoDefer
+        stream = withExtendedLifetime(handler) {
+            FSEventStreamCreate(nil, callback, &context, existing as CFArray,
+                                FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, FSEventStreamCreateFlags(flags))
+        }
         if let stream {
-            FSEventStreamSetDispatchQueue(stream, DispatchQueue.global(qos: .utility))
+            FSEventStreamSetDispatchQueue(stream, DispatchQueue(label: "local.tokenlens.file-events", qos: .utility))
             FSEventStreamStart(stream)
         }
     }

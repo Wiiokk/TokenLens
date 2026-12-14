@@ -49,13 +49,13 @@ struct FlowRecordIndex: Sendable {
         positions = nil
     }
 
-    init?(records: [AnalysisRecord], matching filter: FlowFilter) {
+    init?(records: [AnalysisRecord], matching filter: FlowFilter, metric: FlowMetric? = nil) {
         var matches: [Int] = []
         var tokens = 0
         for index in records.indices {
             if index.isMultiple(of: 512), Task.isCancelled { return nil }
             let record = records[index]
-            if filter.matches(record) {
+            if filter.matches(record), filter.contributes(record, to: metric) {
                 matches.append(index)
                 tokens += record.event.total
             }
@@ -94,24 +94,37 @@ struct FlowLink: Identifiable, Sendable {
 struct FlowGraph: Sendable {
     var nodes: [FlowNode] = []
     var links: [FlowLink] = []
+    var routes: [FlowPair: FlowRoute] = [:]
     var total = 0.0
     var unpriced = 0
     var recordCount = 0
 
     static func build(records: [AnalysisRecord], metric: FlowMetric) -> FlowGraph {
         var graph = FlowGraph()
-        graph.unpriced = records.filter { $0.cost == nil }.count
         graph.recordCount = records.count
-        func weights(_ r: AnalysisRecord) -> [(CostCategory, Double)] {
-            metric == .tokens
-                ? CostCategory.allCases.map { ($0, Double($0.tokens(r.event))) }
-                : r.parts.map { ($0.category, $0.amount) }
-        }
+        // Aggregate the joint distribution before ranking. Splitting by a model’s global
+        // category mix loses the actual contribution of each project that used it.
+        var raw: [FlowPair: [CostCategory: Double]] = [:]
         var projectWeights: [String: Double] = [:], modelWeights: [String: Double] = [:]
-        for r in records {
-            let value = weights(r).reduce(0) { $0 + $1.1 }
-            projectWeights[r.event.project, default: 0] += value
-            modelWeights[r.modelKey, default: 0] += value
+        for record in records {
+            if record.cost == nil { graph.unpriced += 1 }
+            let key = FlowPair(project: record.event.project, model: record.modelKey)
+            var total = 0.0
+            func add(_ category: CostCategory, _ amount: Double) {
+                guard amount.isFinite, amount > 0 else { return }
+                raw[key, default: [:]][category, default: 0] += amount
+                total += amount
+            }
+            switch metric {
+            case .tokens:
+                for category in CostCategory.allCases { add(category, Double(category.tokens(record.event))) }
+            case .cost:
+                for part in record.parts { add(part.category, part.amount) }
+            }
+            guard total > 0 else { continue }
+            projectWeights[key.project, default: 0] += total
+            modelWeights[key.model, default: 0] += total
+            graph.total += total
         }
         func ranking(_ values: [String: Double]) -> [String] {
             values.keys.filter { values[$0, default: 0] > 0 }.sorted {
@@ -130,18 +143,22 @@ struct FlowGraph: Sendable {
             if var old = edgeValues[key] { old.value += value; edgeValues[key] = old }
             else { edgeValues[key] = FlowLink(source: source, target: target, value: value, filter: filter) }
         }
-        for r in records {
-            let p = projectID(r.event.project), m = modelID(r.modelKey)
-            let ps = topProjects.contains(r.event.project) ? Set([r.event.project]) : otherProjects
-            let ms = topModels.contains(r.modelKey) ? Set([r.modelKey]) : otherModels
-            let parts = weights(r).filter { $0.1 > 0 && $0.1.isFinite }
-            let amount = parts.reduce(0) { $0 + $1.1 }
-            guard amount > 0 else { continue }
-            graph.total += amount
-            add(p, m, amount, FlowFilter(projects: ps, models: ms, label: "项目 → 模型"))
-            for (category, value) in parts {
+        for (pair, parts) in raw {
+            let p = projectID(pair.project), m = modelID(pair.model)
+            let route = FlowPair(project: p, model: m)
+            graph.routes[route, default: FlowRoute()].members[pair] = parts
+            for (category, amount) in parts {
+                graph.routes[route, default: FlowRoute()].totals[category, default: 0] += amount
+            }
+        }
+        for (pair, route) in graph.routes {
+            let ps = pair.project == "p:other" ? otherProjects : Set(route.members.keys.map(\.project))
+            let ms = pair.model == "m:other" ? otherModels : Set(route.members.keys.map(\.model))
+            add(pair.project, pair.model, route.totals.values.reduce(0, +),
+                FlowFilter(projects: ps, models: ms, label: "项目 → 模型"))
+            for (category, value) in route.totals {
                 categoryValues[category, default: 0] += value
-                add(m, "c:" + category.rawValue, value,
+                add(pair.model, "c:" + category.rawValue, value,
                     FlowFilter(models: ms, category: category, label: "模型 → " + category.label))
             }
         }

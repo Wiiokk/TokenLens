@@ -7,6 +7,29 @@ enum Motion {
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
     static let hover = Animation.spring(response: 0.25, dampingFraction: 0.9)
 
+    /// An interrupted entrance settles immediately instead of kicking the next page back down.
+    static func pageFrames(from position: CGFloat, enabled: Bool) -> some Keyframes<CGFloat> {
+        KeyframeTrack {
+            if enabled && position == 0 {
+                MoveKeyframe(CGFloat(1))
+                LinearKeyframe(CGFloat(0), duration: 0.20, timingCurve: .easeOut)
+            } else {
+                MoveKeyframe(CGFloat(0))
+            }
+        }
+    }
+
+    /// Retarget from the last number actually painted, even during a burst.
+    static func countFrames(from current: Double, to target: Double) -> some Keyframes<Double> {
+        KeyframeTrack {
+            if current != target && (target - current).isFinite {
+                LinearKeyframe(target, duration: 0.65, timingCurve: .easeOut)
+            } else {
+                MoveKeyframe(target)
+            }
+        }
+    }
+
     /// How long a chart's entrance runs, for `Entrance`.
     static let entranceLength = 1.25
 
@@ -30,7 +53,16 @@ private struct MotionDisabledKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct BoostCountingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    var boostCounting: Bool {
+        get { self[BoostCountingKey.self] }
+        set { self[BoostCountingKey.self] = newValue }
+    }
+
     /// Set when rendering to an image, where nothing will ever animate in.
     var motionDisabled: Bool {
         get { self[MotionDisabledKey.self] }
@@ -51,14 +83,96 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
     }
 }
 
+/// Apply the presentation transform only to the incoming content. The toolbar and the
+/// split view retain their fixed frames. SwiftUI calls just the lightweight proxy closure per frame.
+struct PageEntrance: ViewModifier {
+    let page: Page
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+    @Environment(\.appearsActive) private var active
+
+    func body(content: Content) -> some View {
+        let enabled = active && !disabled && !reduced
+        let distance = page.entranceOffset
+        content.keyframeAnimator(initialValue: CGFloat.zero, trigger: page) { body, position in
+            let fraction = enabled ? position : 0
+            // Request rows have their own entrance. Other anchored screens can soften
+            // into place without moving their hit targets or lighting up the title bar.
+            body.offset(y: distance * fraction)
+                .opacity(1 - (distance == 0 && page != .requests ? 0.16 : 0) * fraction)
+        } keyframes: { position in
+            Motion.pageFrames(from: position, enabled: enabled && page != .requests)
+        }
+    }
+}
+
+/// The final text reserves the label width so a changing number never lays out the
+/// neighboring cards frame by frame. Sample the curve only during a live transition.
+private struct CountUp: View {
+    let text: String
+    let target: Double
+    let format: (Double) -> String
+    @ViewState private var displayed: Double
+
+    init(_ text: String, target: Double, format: @escaping (Double) -> String) {
+        self.text = text
+        self.target = target
+        self.format = format
+        _displayed = ViewState(initialValue: target)
+    }
+
+    var body: some View {
+        Text(verbatim: text).monospacedDigit().hidden()
+            .overlay(alignment: .leading) {
+                // Reading the presentation value only inside Canvas keeps per-frame
+                // updates out of the surrounding SwiftUI text layout and chart tree.
+                Canvas { context, size in
+                    guard size.width > 0, size.height > 0 else { return }
+                    let value = displayed == target ? text : format(displayed)
+                    let label = context.resolve(Text(verbatim: value).monospacedDigit())
+                    let natural = label.measure(in: CGSize(width: 10_000, height: 1_000))
+                    let scale = min(1, size.width / max(1, natural.width), size.height / max(1, natural.height))
+                    context.scaleBy(x: scale, y: scale)
+                    context.draw(label, at: CGPoint(x: 0, y: size.height / (2 * scale)), anchor: .leading)
+                }
+                .allowsHitTesting(false)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: text))
+            .task(id: target) {
+                guard displayed != target else { return }
+                guard format(displayed) != text else { displayed = target; return }
+                let start = displayed
+                let timeline = KeyframeTimeline(initialValue: start) {
+                    Motion.countFrames(from: start, to: target)
+                }
+                // Numeric readouts do not need a 120 Hz layout pass. Sleep until the
+                // next sample, skipping missed frames and stopping on cancellation.
+                let began = ProcessInfo.processInfo.systemUptime
+                while !Task.isCancelled {
+                    let elapsed = ProcessInfo.processInfo.systemUptime - began
+                    if elapsed >= timeline.duration { displayed = target; return }
+                    displayed = timeline.value(time: elapsed)
+                    do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                }
+            }
+    }
+}
+
 /// Native digit replacement stays local to this label, including on a background ledger refresh.
 struct RollingNumber: View {
     let text: String
     let value: Double?
+    let counting: ((Double) -> String)?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
+    @Environment(\.boostCounting) private var boostCounting
 
-    init(_ text: String, value: Double? = nil) { self.text = text; self.value = value }
+    init(_ text: String, value: Double? = nil, counting: ((Double) -> String)? = nil) {
+        self.text = text
+        self.value = value
+        self.counting = counting
+    }
 
     private var transition: ContentTransition {
         guard !reduced, !disabled else { return .identity }
@@ -67,10 +181,21 @@ struct RollingNumber: View {
     }
 
     var body: some View {
-        Text(verbatim: text)
-            .monospacedDigit()
-            .contentTransition(transition)
-            .animation(reduced || disabled ? nil : Motion.number, value: text)
+        Group {
+            if boostCounting {
+                if !reduced, !disabled, let counting, let value, value.isFinite, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    CountUp(text, target: value, format: counting)
+                } else {
+                    Text(verbatim: text).monospacedDigit().contentTransition(.identity)
+                }
+            } else {
+                Text(verbatim: text)
+                    .monospacedDigit()
+                    .contentTransition(transition)
+                    .animation(reduced || disabled ? nil : Motion.number, value: text)
+            }
+        }
+        .transition(.identity)
     }
 }
 

@@ -23,7 +23,7 @@ struct OverviewPage: View {
                     Section {
                         dashboardRows(s, wide: wide, side: side)
                     } header: {
-                        if store.hasLoaded && store.eventCount > 0 {
+                        if store.hasLoaded && (store.eventCount > 0 || store.boost.enabled) {
                             LiveStrip(goToBudget: { page = .budget }, openRecentRequest: openRecentRequest)
                                 .padding(.vertical, 5).padding(.horizontal, 14)
                                 .background { if liveStripPinned { Rectangle().fill(.regularMaterial) } }
@@ -83,15 +83,19 @@ struct OverviewPage: View {
         .padding(.bottom, 10)
     }
 
-    private var providerPicker: some View {
+    private var providerChoice: some View {
         @Bindable var settings = settings
-        return HStack(spacing: 12) {
-            Picker("主要用量", selection: $settings.homeProvider) {
-                ForEach(HomeProvider.allCases) { provider in
-                    Text(provider.label).tag(provider)
-                }
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+        return Picker("主要用量", selection: $settings.homeProvider) {
+            ForEach(HomeProvider.allCases) { provider in Text(provider.label).tag(provider) }
+        }
+    }
+
+    private var providerPicker: some View {
+        return HStack(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                providerChoice.pickerStyle(.segmented).fixedSize()
+                providerChoice.pickerStyle(.menu).fixedSize()
+            }.labelsHidden()
             .accessibilityLabel("首页主要显示的服务")
             if store.scope != settings.homeProvider.scope {
                 Text("当前筛选 · " + (store.scope.label))
@@ -100,6 +104,7 @@ struct OverviewPage: View {
                     .controlSize(.small)
             }
             Spacer(minLength: 4)
+            BoostSwitch()
             HStack(spacing: 10) {
                 Button { page = .flow } label: { Label("用量流向", systemImage: "arrow.triangle.branch") }
                 Divider().frame(height: 12)
@@ -139,13 +144,22 @@ struct LiveStrip: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        GlassCard(padding: 9) {
+        GlassCard(padding: 9, spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 strip(statusWidth: 201, chartWidth: 76, showToday: true)
                 strip(statusWidth: 151, chartWidth: 44, showToday: true)
                 strip(statusWidth: 132, chartWidth: 32, showToday: false)
             }
+            if store.boost.enabled {
+                Divider().overlay(BoostStyle.amber.opacity(0.2))
+                BoostStrip().padding(.horizontal, 4)
+            }
         }.fixedSize(horizontal: false, vertical: true)
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(BoostStyle.amber.opacity(store.boost.enabled ? 0.44 : 0), lineWidth: pixel)
+                .allowsHitTesting(false)
+        }
     }
 
     private func strip(statusWidth: CGFloat, chartWidth: CGFloat, showToday: Bool) -> some View {
@@ -153,43 +167,50 @@ struct LiveStrip: View {
         return HStack(spacing: 0) {
             TimelineView(.periodic(from: p.last?.date ?? .now, by: 10)) { _ in
                 let now = Date.now
-                let age = p.last.map { now.timeIntervalSince($0.date) } ?? .infinity
-                let live = StatusDot.isLive(p.last?.date, at: now)
+                let latest = store.boost.readout.latest
+                let ahead = (latest?.date ?? .distantPast) > (p.last?.date ?? .distantPast)
+                let date = ahead ? latest?.date : p.last?.date
+                let model = ahead ? latest.map { Pricing.displayName($0.model) } : p.last?.model
+                let age = date.map { now.timeIntervalSince($0) } ?? .infinity
+                let live = StatusDot.isLive(date, at: now)
                 Button {
                     if let last = p.last { openRecentRequest(last) }
                 } label: {
                     HStack(spacing: 3) {
-                        StatusDot(active: live)
+                        StatusDot(active: live, boosted: store.boost.enabled)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
                                 Text("实时用量").font(.system(size: 12, weight: .semibold))
-                                Text(live ? "LIVE" : "IDLE").font(.mono(9, weight: .bold))
-                                    .foregroundStyle(live ? StatusDot.labelColor : .secondary)
+                                LiveStatusLabel(active: live, boosted: store.boost.enabled)
                                 Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary)
                             }
-                            Text(p.last.map { Self.ago(age) + " · " + $0.model } ?? "暂无请求")
+                            Text(model.map { Self.ago(age) + " · " + $0 } ?? "暂无请求")
                                 .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }
                     }.frame(width: statusWidth, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(p.last == nil)
                     .accessibilityLabel("实时用量，查看最近请求")
-                    .accessibilityValue((live ? "活跃，" : "空闲，") + (p.last.map { Self.ago(age) + "，" + $0.model } ?? "暂无请求"))
-                    .help(p.last.map { "在请求流中定位 " + $0.model + " 最近一次请求" } ?? "当前来源暂无请求")
+                    .accessibilityValue((live ? "活跃，" : "空闲，") + (model.map { Self.ago(age) + "，" + $0 } ?? "暂无请求"))
+                    .help(ahead ? "最新请求正在同步，点击查看上一条已入账的请求" : (p.last.map { "在请求流中定位 " + $0.model + " 最近一次请求" } ?? "当前来源暂无请求"))
             }
             segmentDivider
-            segment("速率 · 15 分钟均值", Fmt.tokens(p.ratePerMinute) + "/min", raw: Double(p.ratePerMinute)) {
-                Sparkline(values: p.perMinute).frame(width: chartWidth, height: 22)
+            segment("速率 · 15 分钟均值", Fmt.tokens(p.ratePerMinute) + "/min", raw: Double(p.ratePerMinute),
+                    counting: { Fmt.tokens(Int($0.rounded())) + "/min" }) {
+                Sparkline(values: p.perMinute, color: store.boost.enabled ? BoostStyle.accent : Palette.accent).frame(width: chartWidth, height: 22)
                     .accessibilityHidden(true).help("近 60 分钟每分钟 Token")
             }
             segmentDivider
-            segment("近 1 小时", Fmt.exact(p.requestsLastHour) + " 次请求", raw: Double(p.requestsLastHour)) { EmptyView() }
+            segment("近 1 小时", Fmt.exact(p.requestsLastHour) + " 次请求", raw: Double(p.requestsLastHour),
+                    counting: { Fmt.exact(Int($0.rounded())) + " 次请求" }) { EmptyView() }
             if showToday {
                 segmentDivider
-                segment("今日", Fmt.tokens(store.scopedToday.total) + " · " + Fmt.coveredMoney(store.scopedToday)) { EmptyView() }
+                let today = store.scopedToday
+                segment("今日", Fmt.tokens(today.total) + " · " + Fmt.coveredMoney(today), raw: Double(today.total),
+                        counting: { Fmt.compact($0) + " · " + Fmt.coveredMoney(today) }) { EmptyView() }
             }
             segmentDivider
             Button(action: goToBudget) {
-                segment("本月 API 等价", monthText, raw: store.scopedMonth.cost) {
+                segment("本月 API 等价", monthText(store.scopedMonth.cost), raw: store.scopedMonth.cost, counting: monthText) {
                     if settings.monthlyBudget > 0 && store.scope == .all && !store.month.amount.entirelyUnpriced {
                         let fraction = store.month.spent / settings.monthlyBudget
                         MeterBar(fraction: fraction, color: fraction >= 1 ? Palette.critical : Palette.accent)
@@ -200,8 +221,8 @@ struct LiveStrip: View {
         }
     }
 
-    private var monthText: String {
-        let spent = Fmt.coveredMoney(store.scopedMonth, digits: 0)
+    private func monthText(_ amount: Double) -> String {
+        let spent = Fmt.coveredMoney(store.scopedMonth, value: amount, digits: 0)
         return settings.monthlyBudget > 0 && store.scope == .all ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
     }
 
@@ -209,11 +230,12 @@ struct LiveStrip: View {
         Rectangle().fill(Color.primary.opacity(0.1)).frame(width: pixel, height: 25).padding(.horizontal, 8)
     }
 
-    private func segment<Extra: View>(_ label: String, _ value: String, raw: Double? = nil, @ViewBuilder extra: () -> Extra) -> some View {
+    private func segment<Extra: View>(_ label: String, _ value: String, raw: Double? = nil,
+                                      counting: ((Double) -> String)? = nil, @ViewBuilder extra: () -> Extra) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                RollingNumber(value, value: raw).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
+                RollingNumber(value, value: raw, counting: counting).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
             }
             extra()
         }
@@ -233,31 +255,50 @@ struct LiveStrip: View {
 
 // MARK: - Headline
 
+/// A fast write refreshes just these two labels, not the chart or the surrounding dashboard.
+private struct HeroNumbers: View {
+    let snapshot: Snapshot
+    @Environment(UsageStore.self) private var store
+
+    var body: some View {
+        let boosted = store.boost.enabled
+        let live = BoostProjection(snapshot: snapshot, pending: store.boost.outstanding)
+        let amount = live.amount
+        let total = live.tokens
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(boosted ? "Token · 实时" : "Token").font(.mono(10)).foregroundStyle(.secondary)
+                let (number, unit) = boosted ? (Fmt.exact(total), "") : Fmt.compactParts(Double(total))
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    RollingNumber(number, value: Double(total), counting: { Fmt.exact(Int($0.rounded())) })
+                        .font(.mono(boosted ? 25 : 32, weight: .semibold)).minimumScaleFactor(0.6)
+                    Text(unit).font(.mono(13, weight: .medium)).foregroundStyle(.secondary)
+                }.lineLimit(1).help(Fmt.exact(total) + " Token")
+            }
+            Divider().frame(height: 31)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text("API 等价金额")
+                    if amount.unpriced > 0 { Image(systemName: "info.circle") }
+                }.font(.mono(10)).foregroundStyle(.secondary)
+                    .help(amount.unpriced > 0 ? "\(amount.unpriced) 条记录未定价，金额包含已定价的部分。" : "按当前 API 价格折算")
+                RollingNumber(Fmt.coveredMoney(amount, approximate: true), value: amount.pricedRecords > 0 ? amount.value : nil,
+                              counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) }).font(.mono(17, weight: .semibold))
+                    .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
 struct HeroCard: View {
     let snapshot: Snapshot
     let openChange: (ChangeInsight) -> Void
     @Environment(UsageStore.self) private var store
-    @ViewState private var selection: Date?
-
-    private struct Sample: Identifiable {
-        let date: Date
-        let total: Int
-        var id: Date { date }
-    }
-
-    private var samples: [Sample] {
-        var running = 0
-        return snapshot.buckets.map { bucket in
-            running += bucket.tokens
-            return Sample(date: bucket.date, total: running)
-        }
-    }
 
     var body: some View {
         let t = snapshot.totals
-        let series = samples
-        let selected = selection.flatMap { date in series.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } }
-        let tone = store.vendorFilter?.color ?? Palette.accent
+        let tone = store.boost.enabled ? BoostStyle.accent : (store.vendorFilter?.color ?? Palette.accent)
         GlassCard(padding: 14, spacing: 7) {
             HStack {
                 Label("累计用量", systemImage: "chart.line.uptrend.xyaxis")
@@ -266,46 +307,23 @@ struct HeroCard: View {
                 Text(snapshot.rangeTitle + " · " + (store.scope.label))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
-            HStack(alignment: .center, spacing: 16) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Token").font(.mono(10)).foregroundStyle(.secondary)
-                    let (number, unit) = Fmt.compactParts(Double(t.total))
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        RollingNumber(number, value: Double(t.total)).font(.mono(32, weight: .semibold)).monospacedDigit()
-                        Text(unit).font(.mono(13, weight: .medium)).foregroundStyle(.secondary)
-                    }.lineLimit(1).help(Fmt.exact(t.total) + " Token")
+            HeroNumbers(snapshot: snapshot)
+            HStack(spacing: 8) {
+                Text(snapshot.unit == .hour ? "逐小时累计" : "逐日累计")
+                Label("新增", systemImage: "chart.bar.fill").foregroundStyle(tone)
+                if snapshot.previous != nil {
+                    DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
                 }
-                Divider().frame(height: 31)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text("API 等价金额")
-                        if t.unpriced > 0 { Image(systemName: "info.circle") }
-                    }.font(.mono(10)).foregroundStyle(.secondary)
-                        .help(t.unpriced > 0 ? "\(t.unpriced) 条记录未定价，金额包含已定价的部分。" : "按当前 API 价格折算")
-                    RollingNumber(Fmt.coveredMoney(t, approximate: true), value: t.pricedRecords > 0 ? t.cost : nil).font(.mono(17, weight: .semibold))
-                        .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            if let selected {
-                Text(Fmt.stamp(selected.date) + " · 累计 " + Fmt.tokens(selected.total) + " Token")
-                    .font(.mono(10)).foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 8) {
-                    Text(snapshot.unit == .hour ? "逐小时累计" : "逐日累计").font(.mono(10)).foregroundStyle(.secondary)
-                    if snapshot.previous != nil {
-                        DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
-                    }
-                }
-            }
+            }.font(.mono(10)).foregroundStyle(.secondary)
             Group {
                 if t.total > 0 {
-                    cumulativeChart(series, selected: selected, tone: tone)
+                    CumulativeChart(series: CumulativeSeries(snapshot.buckets), hourly: snapshot.unit == .hour, tone: tone)
+                        .id(store.scope)
                 } else {
                     Text("当前筛选暂无 Token 用量").font(.mono(11)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.frame(minHeight: 84, idealHeight: 100, maxHeight: 135)
+            }.frame(minHeight: 117, idealHeight: 124, maxHeight: 150)
             if let insight = store.exploration.insight, store.range != .all {
                 Divider().opacity(0.5)
                 Button { openChange(insight) } label: {
@@ -324,50 +342,6 @@ struct HeroCard: View {
         }
     }
 
-    private func cumulativeChart(_ data: [Sample], selected: Sample?, tone: Color) -> some View {
-        let upper = max(1, Double(data.last?.total ?? 0))
-        let targetStep = upper / 2.5
-        let magnitude = pow(10, floor(log10(targetStep)))
-        let tickStep = max(1, [1.0, 2, 2.5, 5, 10].map { $0 * magnitude }
-            .min { abs($0 - targetStep) < abs($1 - targetStep) } ?? 1)
-        let step = max(1, Int(ceil(Double(data.count) / 4)))
-        var ticks = data.enumerated().compactMap { i, sample in i.isMultiple(of: step) ? sample.date : nil }
-        if let last = data.last?.date, ticks.last != last, (data.count - 1) % step >= max(1, step / 2) { ticks.append(last) }
-        let active = selected ?? data.last
-        return Chart {
-            AreaPlot(data, x: .value("时间", \.date), y: .value("累计 Token", \.total))
-                .foregroundStyle(LinearGradient(colors: [tone.opacity(0.28), tone.opacity(0.025)],
-                                                startPoint: .top, endPoint: .bottom))
-            LinePlot(data, x: .value("时间", \.date), y: .value("累计 Token", \.total))
-                .foregroundStyle(tone).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
-            if let active {
-                if selected != nil {
-                    RuleMark(x: .value("时间", active.date)).foregroundStyle(tone.opacity(0.45))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                }
-                PointMark(x: .value("时间", active.date), y: .value("累计 Token", active.total))
-                    .foregroundStyle(tone).symbolSize(selected == nil ? 23 : 40)
-            }
-        }
-        .chartYScale(domain: 0...(upper * 1.07))
-        .chartYAxis {
-            AxisMarks(position: .leading, values: Array(stride(from: 0.0, through: upper * 1.07, by: tickStep))) { v in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(.primary.opacity(0.18))
-                AxisValueLabel { if let y = v.as(Double.self) { Text(Fmt.compact(y)).font(.mono(9)) } }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: ticks) { value in
-                let date = value.as(Date.self)
-                let anchor: UnitPoint = date == ticks.first ? .topLeading : date == ticks.last ? .topTrailing : .top
-                AxisValueLabel(format: snapshot.unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day(),
-                               centered: false, anchor: anchor)
-                    .font(.mono(9))
-            }
-        }
-        .chartXSelection(value: $selection)
-        .accessibilityLabel("累计 Token")
-    }
 }
 
 /// The Claude subscription: the 5-hour and weekly limit windows, and what the usage would cost on the API.
