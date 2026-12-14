@@ -112,6 +112,11 @@ struct RequestBrowserState: Equatable {
         showInspector = id != nil
     }
 
+    mutating func activate(_ id: FeedItem.ID) {
+        if selection == id && showInspector { select(nil) }
+        else { select(id) }
+    }
+
     mutating func reconcile(_ result: RequestLogResult, target: String?) -> Bool {
         if let target, let found = result.page(containing: target) {
             page = found
@@ -148,6 +153,8 @@ struct RequestsPage: View {
         })
         let currentPage = min(browser.page, visible.pageCount - 1)
         let rows = sameScope ? visible.page(currentPage) : []
+        let liveScope = sameScope && currentPage == 0 && query.sort == RequestLogQuery.newestOrder
+            ? visible.scope.map { RequestTable.LiveScope(query: query, scope: $0) } : nil
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $query.client)
@@ -160,7 +167,10 @@ struct RequestsPage: View {
             GlassCard(padding: 8) {
                 // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
                 RequestTable(rows: rows, selection: rowSelection, sortOrder: $query.sort,
-                             scrollPosition: scrollPosition, fileForSession: { [store] in store.filePath(for: $0) })
+                             scrollPosition: scrollPosition, liveScope: liveScope, activate: { id in
+                                 pendingRequest = nil
+                                 browser.activate(id)
+                             }, fileForSession: { [store] in store.filePath(for: $0) })
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
 

@@ -60,6 +60,20 @@ struct RequestNavigationTests {
         }
     }
 
+    @Test func clickingTheInspectedRowTogglesWhileSelectingAnotherOpensIt() {
+        var browser = RequestBrowserState()
+        browser.activate("first")
+        #expect(browser.selection == "first" && browser.showInspector)
+        browser.activate("second")
+        #expect(browser.selection == "second" && browser.showInspector)
+        browser.activate("second")
+        #expect(browser.selection == nil && !browser.showInspector)
+        browser.activate("second")
+        #expect(browser.selection == "second" && browser.showInspector)
+        browser.select("second")
+        #expect(browser.showInspector)
+    }
+
     @Test func cancelledInspectorSkipsReadingThePreviousFile() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try Data("fixture\n".utf8).write(to: url)

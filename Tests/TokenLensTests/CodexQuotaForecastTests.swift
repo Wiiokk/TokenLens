@@ -14,21 +14,33 @@ struct CodexQuotaForecastTests {
                      poolID: pool, direct: direct)
     }
 
-    func result(_ used: Double, history: [QuotaReading], account: String? = "a") -> (CodexQuotaForecast, CodexQuota.Window) {
+    func result(_ used: Double, history: [QuotaReading], account: String? = "a", work: [CodexQuotaWork]? = nil) -> (CodexQuotaForecast, CodexQuota.Window) {
         let window = CodexQuota.Window(id: "primary", usedPercent: used, minutes: 300, resetsAt: reset)
         let snapshot = CodexQuota(observedAt: end, planType: "pro", windows: [window], accountKey: account)
         let report = ReportedQuota(id: "codex", label: "Codex", snapshot: snapshot)
         let sorted = history.sorted { $0.date < $1.date }
-        return (.build(report: report, window: window, root: "/test", readings: sorted), window)
+        let receipts = work ?? [CodexQuotaWork(id: "active", date: end, tokens: 100, model: "test")]
+        return (.build(report: report, window: window, root: "/test", readings: sorted, work: receipts, at: end), window)
     }
 
     @Test func paceScenarioUsesThePrimaryRemainingReading() throws {
         let (trend, window) = result(40, history: [reading(60, 4), reading(30, 22)])
         let rate = try #require(trend.pointsPerSecond)
         #expect(abs(rate - 0.01) < 0.00001)
-        let now = end.addingTimeInterval(600)
+        let now = end.addingTimeInterval(60)
         #expect(trend.projection(window: window, observed: end, now: now).outcome == .beforeReset(now.addingTimeInterval(6_000)))
         #expect(trend.projection(window: window, observed: end, now: now, remainingEstimate: 57).outcome == .beforeReset(now.addingTimeInterval(5_700)))
+    }
+
+    @Test func idleOrUnattributedWorkCannotProduceADepletionTime() {
+        let history = [reading(60, 4), reading(30, 22)]
+        let (active, window) = result(40, history: history)
+        #expect(active.projection(window: window, observed: end, now: end.addingTimeInterval(119)).outcome != nil)
+        #expect(active.projection(window: window, observed: end, now: end.addingTimeInterval(120)).outcome == nil)
+        let unknown = CodexQuotaWork(id: "unassigned", date: end, tokens: 500, model: "test", provisional: true)
+        let idle = result(40, history: history, work: [unknown]).0
+        #expect(idle.pointsPerSecond != nil && idle.lastActivity == nil)
+        #expect(idle.projection(window: window, observed: end, now: end, remainingEstimate: 0).outcome == nil)
     }
 
     @Test func evidenceIsScopedAndCorrectionsRestartTheFit() {

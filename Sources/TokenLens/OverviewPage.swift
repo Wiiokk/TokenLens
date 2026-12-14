@@ -90,6 +90,7 @@ struct OverviewPage: View {
         @Bindable var settings = settings
         return GlassSegments("首页主要显示的服务", selection: $settings.homeProvider,
                              values: HomeProvider.allCases, image: ProviderMarks.image(for:)) { $0.label }
+            .controlSize(.extraLarge)
             .fixedSize()
     }
 

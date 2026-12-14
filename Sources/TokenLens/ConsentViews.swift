@@ -206,52 +206,60 @@ struct ConsentLiveButton: View {
     }
 }
 
-/// Separate tracks prevent waits in different sessions from being added to Codex tool time.
-struct ConsentScoreCard: View {
+/// These bounded intervals have already ended. Live prompts appear in the dashboard.
+struct ConsentHistoryCard: View {
     let spans: [ConsentSpan]
-    @ViewState private var all = false
+    @Environment(\.openWindow) private var openWindow
+    @ViewState private var expanded = false
+    @ViewState private var limit = 8
+
     var body: some View {
         GlassCard(padding: 12, spacing: 7) {
-            CardHeader(title: "执行乐谱 · 等待确认", subtitle: nil, symbol: "hand.raised") {
-                Text("\(spans.count) 段").font(.mono(10)).foregroundStyle(.secondary)
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(Palette.accent)
+                    Text("提问与审批记录").font(.mono(12, weight: .semibold))
+                    Spacer()
+                    Text("已结束 \(spans.count) 段").font(.mono(10)).foregroundStyle(.secondary)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
+                }.contentShape(Rectangle())
             }
-            let ordered = spans.sorted { $0.end > $1.end }
-            let rows = Array(ordered.prefix(all ? 64 : 4))
-            let lower = rows.map(\.signal.since).min() ?? .now
-            let upper = rows.map(\.end).max() ?? lower
-            let axis = max(1, upper.timeIntervalSince(lower))
-            ForEach(rows) { span in
-                let elapsed = span.end.timeIntervalSince(span.signal.since)
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(span.signal.displayName).font(.mono(11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                        Text(span.signal.client.short + " · " + String(span.signal.session.prefix(8))).font(.mono(9)).foregroundStyle(.secondary)
-                    }.frame(minWidth: 80, idealWidth: 170, maxWidth: 220, alignment: .leading)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.secondary.opacity(0.12))
-                            let start = geo.size.width * CGFloat(span.signal.since.timeIntervalSince(lower) / axis)
-                            Capsule().fill(Palette.warning.opacity(0.88))
-                                .frame(width: min(geo.size.width - start, max(1, geo.size.width * CGFloat(elapsed / axis))))
-                                .offset(x: start)
-                        }
-                    }.frame(height: 5).accessibilityHidden(true)
-                    Text((span.measured ? "" : "至回报 ") + (elapsed < 60 ? "\(Int(elapsed.rounded())) 秒" : Fmt.shortDuration(elapsed))).font(.mono(10)).frame(minWidth: 82, alignment: .trailing)
-                }.help(span.signal.client == .codex ? "从 Codex 发出请求到收到回复或结束的记录区间。" : span.measured ? "Antigravity 两次状态回调之间的等待区间" : "从权限通知到工具批次或会话回报，可能包含工具执行时间。")
+            .buttonStyle(.plain)
+            .accessibilityHint(expanded ? "收起历史记录" : "展开历史记录")
+            if expanded {
+                let ordered = spans.sorted { $0.end > $1.end }
+                ForEach(ordered.prefix(limit)) { span in
+                    Divider()
+                    Button { openWindow(value: span.signal.destination) } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(span.signal.displayName).font(.mono(11, weight: .semibold))
+                                Text(span.signal.client.short + " · " + String(span.signal.session.prefix(8)))
+                                    .font(.mono(9)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            ViewThatFits(in: .horizontal) {
+                                Text(span.signal.since.formatted(.dateTime.month().day().hour().minute().second())
+                                     + " – " + span.end.formatted(.dateTime.hour().minute().second()))
+                                Text(span.signal.since.formatted(.dateTime.month().day().hour().minute()))
+                            }.font(.mono(10)).foregroundStyle(.secondary)
+                            Text(duration(span)).font(.mono(10, weight: .semibold))
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityHint("打开会话记录")
+                }
+                if ordered.count > limit {
+                    Button("显示更早记录") { limit += 8 }.controlSize(.small)
+                }
             }
-            HStack {
-                Text(lower.formatted(.dateTime.month().day().hour().minute().second()))
-                Spacer()
-                Text(upper.formatted(.dateTime.month().day().hour().minute().second()))
-            }.font(.mono(9)).foregroundStyle(.secondary)
-            if rows.contains(where: { !$0.measured }) {
-                Text("Claude 显示从权限通知至工具批次或会话回报的间隔，含可能的工具执行耗时。")
-                    .font(.mono(9)).foregroundStyle(.secondary)
-            }
-            if ordered.count > 4 {
-                Button(all ? "收起" : "展开最近 \(min(64, ordered.count)) 段") { all.toggle() }.controlSize(.small)
-            }
-        }.fixedSize(horizontal: false, vertical: true)
-            .interactionMotion(value: all)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .interactionMotion(value: expanded)
+    }
+
+    private func duration(_ span: ConsentSpan) -> String {
+        let seconds = span.end.timeIntervalSince(span.signal.since)
+        let value = seconds < 60 ? "\(Int(seconds.rounded())) 秒" : Fmt.shortDuration(seconds)
+        return (span.measured ? "等待 " : "至回报 ") + value
     }
 }

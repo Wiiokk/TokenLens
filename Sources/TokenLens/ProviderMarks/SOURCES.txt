@@ -1,16 +1,17 @@
-Token Lens uses these marks to identify the service displayed in the dashboard.
-Brand names and marks belong to their respective owners.
+Token Lens uses these app icons to identify the active service. Each mark belongs
+to its respective owner. All four crops are stored locally.
 
-Source: Lobe Icons, @lobehub/icons-static-svg 1.107.0 (MIT).
-Repository: https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9
-Source archive: https://registry.npmjs.org/@lobehub/icons-static-svg/-/icons-static-svg-1.107.0.tgz
+ChatGPT: OpenAI's macOS application, 26.1204.51411, electron.icns.
+https://chatgpt.com/download/
+Claude: Anthropic's macOS application, 6.28899.6, electron.icns.
+https://claude.com/download
+Antigravity: Google's macOS application, 2.38.0, icon.icns.
+https://antigravity.google/download/
+DeepSeek: the official DeepSeek app icon from its download page.
+https://www.deepseek.com/en/download/
+https://www.deepseek.com/images/download/app-icon-120.webp
 
-chatgpt.png      package/icons/openai.svg
-claude.png       package/icons/claude-color.svg
-antigravity.png  package/icons/antigravity-color.svg
-deepseek.png     package/icons/deepseek-color.svg
-
-Each original keeps its aspect ratio. The transparent 160 x 160 artwork
-centers the visible mark with room for a shared 19 pt circular outline.
-AppKit draws the outline at the current display scale and appearance. The
-OpenAI badge is a template; the other marks retain their original colors.
+The source colors are preserved. The macOS icon padding and squircle shadow
+are cropped off before applying a circular mask to the original tile. Crop
+insets at the extracted source resolution: ChatGPT 103/1024 px, Claude
+103/1024 px, Antigravity 49/512 px per edge. DeepSeek uses the full tile.

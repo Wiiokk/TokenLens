@@ -140,7 +140,7 @@ struct CodexAccountLimits: Sendable, Codable {
             }
             throw LimitReadError.timeout
         }
-        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.19.8"]]])
+        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.19.9"]]])
         _ = try response(0)
         try send(["method": "initialized", "params": [:] as [String: Any]])
         try send(["method": "account/rateLimits/read", "id": 1])

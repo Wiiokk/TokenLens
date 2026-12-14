@@ -54,6 +54,48 @@ struct RequestTableTests {
         #expect(new.fileForSession == nil && new.setOrder == nil && new.setSelection == nil)
     }
 
+    @MainActor @Test func arrivalsShiftRetainedRowsWithoutChangingInspectedRequest() throws {
+        _ = NSApplication.shared
+        let suite = "local.tokenlens.tests.requests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let coordinator = RequestTable.Coordinator(defaults: defaults)
+        let scroll = RequestTable.makeScroll(coordinator: coordinator)
+        let table = try #require(scroll.documentView as? RequestTable.RowsView)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let rows = (0..<105).reversed().map { i in
+            UsageStore.feedItem(UsageTests().event(at: date.addingTimeInterval(Double(i)), input: i),
+                                index: i, cost: .unknown, saved: 0)
+        }
+        let context = RequestTable.LiveScope(query: RequestLogQuery(), scope: .init(
+            interval: .init(start: date, duration: 1000), vendor: nil))
+        let style = RequestTable.Style(mono: true, units: .chinese, currency: .cny)
+        let older = Array(rows.suffix(100)), newer = Array(rows.prefix(100))
+        let chosen = older[3].id
+        var changes = 0
+        coordinator.setSelection = { _ in changes += 1 }
+        func update(_ items: [FeedItem]) {
+            coordinator.update(table, rows: items, selected: chosen, order: RequestLogQuery.newestOrder,
+                               style: style, animate: false, liveScope: context)
+        }
+        update(older)
+        #expect(table.selectedRow == 3 && table.numberOfRows == 100)
+        #expect(RequestTable.Coordinator.leadingArrivals(previous: older, incoming: newer) == 5)
+        update(newer)
+        #expect(table.selectedRow == 8 && table.numberOfRows == 100 && changes == 0)
+        #expect(newer[table.selectedRow].id == chosen)
+        let column = try #require(table.tableColumns.first { $0.identifier.rawValue == "input" })
+        let first = try #require(coordinator.tableView(table, viewFor: column, row: 0))
+        #expect(first.accessibilityValue() as? String == Fmt.tokens(104))
+        #expect(RequestTable.Coordinator.leadingArrivals(previous: newer, incoming: older) == nil)
+        #expect(RequestTable.Coordinator.leadingArrivals(previous: newer, incoming: newer) == nil)
+        var revised = newer
+        revised.swapAt(2, 3)
+        #expect(RequestTable.Coordinator.leadingArrivals(previous: newer, incoming: revised) == nil)
+        #expect(RequestTable.Coordinator.leadingArrivals(previous: [], incoming: [rows[0]]) == 1)
+        #expect(RequestTable.Coordinator.leadingArrivals(previous: [rows[1]], incoming: [rows[0], rows[1]]) == 1)
+    }
+
     @MainActor @Test func savedColumnsRestoreFirstOccurrenceAndAppendNewFieldsOnce() throws {
         _ = NSApplication.shared
         let suite = "local.tokenlens.tests.request-columns." + UUID().uuidString

@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import TokenLens
 
@@ -26,19 +26,60 @@ struct ExecutionTests {
             endedAt: base.addingTimeInterval(end), durationMs: start.map { (end - $0) * 1000 }, status: "completed", exitCode: 0)
     }
 
-    @Test func scoreKeepsFullRangeWhenDrawingOnlyTheFirst240Spans() {
+    @Test func denseScoreKeepsLateActivityAndOnlyUsesRecordedBoundaries() throws {
         var turn = ExecutionTurn(id: "t", threadID: "s", date: base)
-        for i in 0..<302 {
-            let start = base.addingTimeInterval(Double(i))
-            turn.activities.append(ExecutionActivity(id: String(i), threadID: "s", turnID: "t", kind: .command,
-                startedAt: i == 301 ? nil : start, endedAt: start.addingTimeInterval(3)))
+        turn.startedAt = base.addingTimeInterval(-1000)
+        turn.endedAt = base.addingTimeInterval(30_000)
+        for i in 0..<10_000 {
+            let begin = Double(i + (i >= 5_000 ? 1_000 : 0))
+            turn.activities.append(activity(String(i), start: begin, end: begin + 2))
         }
+        var late = activity("last-image", start: 12_000, end: 12_001)
+        late.kind = .image
+        turn.activities.append(late)
+        turn.activities.append(activity("unknown-start", start: nil, end: 13_000))
         let layout = ExecutionScoreLayout(turn)
-        #expect(layout.start == base && layout.end == base.addingTimeInterval(303))
-        #expect(layout.timedCount == 301 && layout.missing == 1)
+        #expect(layout.start == base && layout.end == base.addingTimeInterval(12_001))
+        #expect(layout.timedCount == 10_001 && layout.missing == 1)
         #expect(layout.lanes.count == 3)
-        let drawn = layout.lanes.flatMap { $0.activities }
-        #expect(Set(drawn.map(\.id)) == Set((0..<240).map(String.init)))
+        #expect(layout.lanes.flatMap(\.activities).count == 10_001)
+        let last = try #require(layout.lanes.last)
+        #expect(last.activity(at: layout.end, tolerance: 0)?.id == "last-image")
+        #expect(last.activity(at: layout.end.addingTimeInterval(0.5), tolerance: 1)?.id == "last-image")
+        #expect(last.activity(at: layout.end.addingTimeInterval(2), tolerance: 1) == nil)
+        #expect(layout.lanes.allSatisfy { $0.activity(at: base.addingTimeInterval(5_500), tolerance: 1) == nil })
+    }
+
+    @MainActor @Test func denseScorePaintsLateActivityAndPreservesTheLoggedGap() throws {
+        var turn = ExecutionTurn(id: "t", threadID: "s", date: base)
+        for i in 0..<500 {
+            let start = Double(i + (i < 250 ? 0 : 500))
+            turn.activities.append(activity(String(i), start: start, end: start + 1))
+        }
+        let view = ExecutionScore(layout: ExecutionScoreLayout(turn), selectedID: .constant(nil))
+            .frame(width: 800)
+            .environment(\.colorScheme, .light)
+            .background(Color.white)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        func hasInk(at x: Int) -> Bool {
+            (0..<bitmap.pixelsHigh).contains { y in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return color.blueComponent - color.redComponent > 0.2
+            }
+        }
+        #expect(hasInk(at: 160))
+        #expect(!hasInk(at: 445))
+        #expect(hasInk(at: 755))
+    }
+
+    @Test func zeroDurationScoreKeepsOneRealInstant() {
+        var turn = ExecutionTurn(id: "t", threadID: "s", date: base)
+        turn.activities = [activity("point", start: 1, end: 1)]
+        let layout = ExecutionScoreLayout(turn)
+        #expect(layout.start == base.addingTimeInterval(1) && layout.end == layout.start)
+        #expect(layout.lanes.first?.activity(at: layout.start, tolerance: 0)?.id == "point")
     }
 
     @Test func scoreKeepsEveryParallelTrackAndTheLastImageThroughTheEndOfTheTurn() throws {

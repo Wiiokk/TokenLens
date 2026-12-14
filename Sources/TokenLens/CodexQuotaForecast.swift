@@ -22,6 +22,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
     let trace: [Point]
     var estimate: CodexQuotaEstimate?
     var atMeasurement = false
+    var lastActivity: Date?
 
     static let empty = Self(sampleCount: 0, duration: 0, pointsPerSecond: nil, trace: [])
 
@@ -99,7 +100,22 @@ struct CodexQuotaForecast: Equatable, Sendable {
         let step = max(1, (points.count - 1 + 14) / 15)
         var trace = stride(from: 0, to: points.count - 1, by: step).map { points[$0] }
         trace.append(points[points.count - 1])
-        return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, estimate: fit.estimate, atMeasurement: fit == .atMeasurement)
+        // A poll can refresh a reading even when nobody is using the account. For
+        // Codex, only attributed responses count. Other pools have no local receipts:
+        // a measured increase is bounded by the *earlier* of its two observations.
+        let activity: Date?
+        if report.id == "codex" {
+            activity = work.last {
+                !$0.provisional && $0.tokens > 0 && $0.date >= start && $0.date <= now
+                    && ($0.confirmedAt ?? $0.date) <= now
+            }?.date
+        } else {
+            activity = points.indices.dropFirst().reversed().first {
+                points[$0].used > points[$0 - 1].used
+            }.map { points[$0 - 1].date }
+        }
+        return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace,
+                    estimate: fit.estimate, atMeasurement: fit == .atMeasurement, lastActivity: activity)
     }
 
     /// Parallel conversations sometimes briefly alternate between adjacent integer readings.
@@ -154,8 +170,13 @@ struct CodexQuotaForecast: Equatable, Sendable {
         var projection = Projection()
         guard let reset = window.resetsAt, now >= observed, reset > now else { return projection }
         let remaining = remainingEstimate ?? window.remainingPercent
+        if window.remainingPercent == 0 {
+            projection.outcome = .exhausted
+            return projection
+        }
+        guard StatusDot.isLive(lastActivity, at: now) else { return projection }
         if remaining == 0 {
-            projection.outcome = window.remainingPercent == 0 ? .exhausted : .beforeReset(now)
+            projection.outcome = .beforeReset(now)
             return projection
         }
 

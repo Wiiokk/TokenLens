@@ -52,7 +52,7 @@ struct FrequentPageHostTests {
                     if page == .requests {
                         RequestTable(rows: [row], selection: .constant(row.id),
                                      sortOrder: .constant(RequestLogQuery.newestOrder),
-                                     scrollPosition: position, fileForSession: { _ in nil })
+                                     scrollPosition: position, liveScope: nil, activate: { _ in }, fileForSession: { _ in nil })
                     } else { Marker(page: page) }
                 }
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)

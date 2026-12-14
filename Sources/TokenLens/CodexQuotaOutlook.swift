@@ -44,14 +44,21 @@ struct CodexQuotaOutlook: View {
                         && $0.forecast.estimate?.showsFractionalRemaining == true
                 } ?? false
                 let estimate = forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf)
-                let projection = forecast.projection(window: visible.window, observed: visible.observed, now: asOf,
-                                                     remainingEstimate: estimate?.remaining)
                 VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
                                     separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
                                     atMeasurement: forecast.atMeasurement || newMeasuredStep,
                                     compact: compact, showDetails: expanded)
-                    content(forecast, projection, at: asOf)
+                    // Reuse the LIVE expiry boundary so an open, idle panel loses its
+                    // scenario on time without polling the account or the ledger.
+                    TimelineView(.explicit(StatusDot.refreshDates(last: forecast.lastActivity, presentedAt: asOf))) { _ in
+                        let clock = max(asOf, Date.now)
+                        let projection = forecast.projection(window: visible.window, observed: visible.observed,
+                                                             now: clock, remainingEstimate: estimate?.remaining)
+                        if projection.outcome != nil {
+                            content(forecast, projection, at: clock)
+                        }
+                    }
                     if expanded && explainsForecast {
                         if let pending = next.pending {
                             Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
@@ -111,7 +118,7 @@ struct CodexQuotaOutlook: View {
             return unit + Fmt.percent($0 / 100, digits: 1)
         }
         let headline: String = switch projection.outcome {
-        case .beforeReset(let end): end <= now ? "估计接近用尽" : "约 " + Self.duration(end.timeIntervalSince(now)) + "后用尽"
+        case .beforeReset(let end): end <= now ? "估计接近用尽" : "按近期用量，约 " + Self.duration(end.timeIntervalSince(now)) + "后用尽"
         case .atReset(let remaining): "重置前预计余 " + Fmt.percent(remaining / 100, digits: 0)
         case .steady: "近期额度持平"
         case .exhausted: "本窗口已用尽"

@@ -316,6 +316,7 @@ private struct DashboardDocument: View {
                     }
                 )
                 .frame(width: bounds.size.width, height: bounds.size.height)
+                .onExitCommand(perform: page == .requests && showsDetailPanel ? closeDetailPanel : nil)
             }
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
@@ -385,13 +386,15 @@ private struct DashboardDocument: View {
             HStack {
                 Text(title).font(.headline)
                 Spacer()
-                Button(action: closeDetailPanel) {
-                    Image(systemName: "sidebar.trailing")
+                if !isRequest {
+                    Button(action: closeDetailPanel) {
+                        Image(systemName: "sidebar.trailing")
+                    }
+                    .accessibilityLabel("收起" + title)
+                    .help("收起" + title)
+                    .keyboardShortcut(.cancelAction)
+                    .controlSize(.small)
                 }
-                .accessibilityLabel("收起" + title)
-                .help("收起" + title)
-                .keyboardShortcut(.cancelAction)
-                .controlSize(.small)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             Divider()

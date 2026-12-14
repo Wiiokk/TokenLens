@@ -115,7 +115,7 @@ private struct ExecutionWorkspace: View {
                     }
                 }.fixedSize(horizontal: false, vertical: true)
                 let waits = waitResult?.query == waitQuery ? waitResult?.rows ?? [] : []
-                if !waits.isEmpty && section == .turns { ConsentScoreCard(spans: waits) }
+                if !waits.isEmpty && section == .turns { ConsentHistoryCard(spans: waits) }
                 if snapshot.turns.isEmpty && snapshot.activities.isEmpty {
                     if waits.isEmpty || section != .turns {
                         GlassCard {
@@ -220,6 +220,12 @@ private struct ExecutionTurnsCard: View {
 
 struct ExecutionScoreCard: View {
     let turn: ExecutionTurn
+    private let layout: ExecutionScoreLayout
+    init(turn: ExecutionTurn) {
+        self.turn = turn
+        self.layout = ExecutionScoreLayout(turn)
+    }
+
     @ViewState private var selectedActivityID: String?
     private var selectedActivity: ExecutionActivity? {
         selectedActivityID.flatMap { id in turn.activities.first { $0.id == id } }
@@ -232,7 +238,7 @@ struct ExecutionScoreCard: View {
                 TagLabel(text: turn.isPartial ? "部分轮次" : ExecutionFormat.status(turn.status))
             }
             readouts
-            ExecutionScore(layout: ExecutionScoreLayout(turn), selectedID: $selectedActivityID)
+            ExecutionScore(layout: layout, selectedID: $selectedActivityID)
                 .help("点击时间片段查看活动类型、耗时和状态")
             activityDetail
             if turn.isPartial {
@@ -288,6 +294,20 @@ struct ScoreLane: Identifiable {
     var activities: [ExecutionActivity]
     var id: String { "\(kind.rawValue)|\(ordinal)" }
     var label: String { isParallel ? "\(kind.label) \(ordinal)" : kind.label }
+
+    /// Search the non-overlapping intervals in this lane. Only snap to a neighbour
+    /// within the pointer tolerance, so clicking a real gap does not select a record.
+    func activity(at date: Date, tolerance: TimeInterval) -> ExecutionActivity? {
+        let next = activities.partitioningIndex { $0.startedAt! > date }
+        let previous = next > 0 ? activities[next - 1] : nil
+        if let previous, date <= previous.endedAt { return previous }
+        let past = previous.map { date.timeIntervalSince($0.endedAt) } ?? .infinity
+        let following = next < activities.count ? activities[next] : nil
+        let future = following.map { $0.startedAt!.timeIntervalSince(date) } ?? .infinity
+        guard min(past, future) <= tolerance else { return nil }
+        return past <= future ? previous : following
+    }
+
 }
 
 private extension ExecutionActivityKind {
@@ -313,19 +333,20 @@ struct ExecutionScoreLayout {
     let lanes: [ScoreLane]
 
     init(_ turn: ExecutionTurn) {
-        // Snapshot construction orders activities by start time. Only 240 spans are drawn,
-        // but the window and missing count still cover every activity.
+        // Snapshot activities are chronological. Each overlapping operation gets
+        // its own lane; the horizontal scale follows only recorded activity.
         var order: [ExecutionActivityKind] = []
         var tracks: [ExecutionActivityKind: [ScoreLane]] = [:]
-        var first = turn.startedAt ?? turn.date, last = turn.endedAt ?? turn.date, count = 0
+        var first: Date?, last: Date?
+        var count = 0
         for activity in turn.activities {
             guard let start = activity.startedAt, start <= activity.endedAt else { continue }
-            first = min(first, start); last = max(last, activity.endedAt)
+            first = first ?? start
+            last = max(last ?? activity.endedAt, activity.endedAt)
             count += 1
-            guard count <= 240 else { continue }
             let kind = activity.kind
-            if let lane = tracks[kind]?.firstIndex(where: { ($0.activities.last?.endedAt ?? .distantPast) <= start }) {
-                tracks[kind]?[lane].activities.append(activity)
+            if let lane = tracks[kind]?.firstIndex(where: { $0.activities.last!.endedAt <= start }) {
+                tracks[kind, default: []][lane].activities.append(activity)
             } else {
                 let ordinal = (tracks[kind]?.count ?? 0) + 1
                 if ordinal == 1 { order.append(kind) }
@@ -334,13 +355,14 @@ struct ExecutionScoreLayout {
                     isParallel: ordinal > 1, activities: [activity]))
             }
         }
-        self.start = first; self.end = max(first.addingTimeInterval(0.001), last)
+        self.start = first ?? turn.date
+        self.end = last ?? turn.date
         self.timedCount = count; self.missing = turn.activities.count - count
         self.lanes = order.flatMap { tracks[$0] ?? [] }
     }
 }
 
-private struct ExecutionScore: View {
+struct ExecutionScore: View {
     let layout: ExecutionScoreLayout
     @Binding var selectedID: String?
     private let labelWidth: CGFloat = 88
@@ -356,14 +378,14 @@ private struct ExecutionScore: View {
                 // through track nine and separate the time axis from the last row.
                 laneRows
                 HStack {
-                    Text(axisTime(layout.start))
+                    Text("活动时段 · " + axisTime(layout.start))
                     Spacer()
-                    Text(axisTime(layout.end))
+                    if layout.end != layout.start { Text(axisTime(layout.end)) }
                 }.font(.mono(9.5)).foregroundStyle(.secondary).padding(.leading, labelWidth + 10)
             }
             let missing = layout.missing
-            if missing > 0 || layout.timedCount > 240 {
-                RollingNumber("\(missing) 项缺少起止时间" + (layout.timedCount > 240 ? " · 绘制前 240 项；汇总保留完整活动" : ""))
+            if missing > 0 {
+                RollingNumber("\(missing) 项缺少起止时间")
                     .font(.mono(9)).foregroundStyle(.secondary)
             }
         }
@@ -377,7 +399,12 @@ private struct ExecutionScore: View {
                         Circle().fill(lane.kind.trackColor).frame(width: 5, height: 5)
                         Text(lane.label).font(.mono(10)).lineLimit(1).minimumScaleFactor(0.85)
                     }.frame(width: labelWidth, alignment: .leading)
-                    laneTrack(lane).frame(height: trackHeight)
+                    if layout.timedCount > 240 {
+                        DenseScoreTrack(lane: lane, start: layout.start, end: layout.end, selected: $selectedID)
+                            .frame(height: trackHeight)
+                    } else {
+                        laneTrack(lane).frame(height: trackHeight)
+                    }
                 }
             }
         }.fixedSize(horizontal: false, vertical: true)
@@ -402,7 +429,7 @@ private struct ExecutionScore: View {
     }
 
     private func activityBar(_ activity: ExecutionActivity, width: CGFloat) -> some View {
-        let duration = layout.end.timeIntervalSince(layout.start)
+        let duration = max(0.001, layout.end.timeIntervalSince(layout.start))
         let x = (activity.startedAt ?? activity.endedAt).timeIntervalSince(layout.start) / duration * width
         let span = max(0, activity.endedAt.timeIntervalSince(activity.startedAt ?? activity.endedAt)) / duration * width
         let targetWidth = min(width, max(8, span))
@@ -421,6 +448,81 @@ private struct ExecutionScore: View {
         .buttonStyle(.plain).position(x: targetX + targetWidth / 2, y: trackHeight / 2)
         .help(activity.kind.label + " · " + ExecutionFormat.duration(activity.durationMs))
         .accessibilityLabel(activity.kind.label + "、" + ExecutionFormat.duration(activity.durationMs) + "、" + ExecutionFormat.status(activity.status))
+    }
+}
+
+/// Large scores use one drawing surface per lane. All original intervals remain
+/// available for hit testing, keyboard navigation and the activity detail.
+private struct DenseScoreTrack: View {
+    let lane: ScoreLane
+    let start: Date
+    let end: Date
+    @Binding var selected: String?
+    @FocusState private var focused: Bool
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        GeometryReader { proxy in
+            let duration = max(0.001, end.timeIntervalSince(start))
+            Canvas { context, size in
+                guard size.width > 0 else { return }
+                let scale = size.width / duration
+                context.fill(Path(CGRect(x: 0, y: size.height / 2, width: size.width, height: 1)),
+                             with: .color(.primary.opacity(0.09)))
+                var ink = Path()
+                var selectedRect: CGRect?
+                let pixel = 1 / max(1, displayScale)
+                var run: CGRect?
+                for activity in lane.activities {
+                    guard let begin = activity.startedAt else { continue }
+                    let x = min(begin.timeIntervalSince(start) * scale, max(0, size.width - 0.8))
+                    let width = min(size.width - x, max(0.8, activity.endedAt.timeIntervalSince(begin) * scale))
+                    let rect = CGRect(x: x, y: (size.height - 10) / 2, width: width, height: 10)
+                    if activity.id == selected { selectedRect = rect.insetBy(dx: 0, dy: -1.5) }
+                    // Coalesce only marks that touch at the display's resolution.
+                    // Wide gaps remain empty, and path complexity is bounded by pixels.
+                    if let last = run, rect.minX <= last.maxX + pixel {
+                        run = last.union(rect)
+                    } else {
+                        if let last = run { ink.addRoundedRect(in: last, cornerSize: CGSize(width: 2, height: 2)) }
+                        run = rect
+                    }
+                }
+                if let run { ink.addRoundedRect(in: run, cornerSize: CGSize(width: 2, height: 2)) }
+                context.fill(ink, with: .color(lane.kind.trackColor.opacity(0.80)))
+                if let selectedRect {
+                    context.fill(Path(roundedRect: selectedRect, cornerRadius: 2), with: .color(lane.kind.trackColor))
+                }
+            }
+            .contentShape(Rectangle())
+            .focusable()
+            .focused($focused)
+            .onTapGesture { point in
+                guard proxy.size.width > 0 else { return }
+                let secondsPerPoint = duration / proxy.size.width
+                let date = start.addingTimeInterval(point.x * secondsPerPoint)
+                guard let match = lane.activity(at: date, tolerance: 4 * secondsPerPoint) else { return }
+                selected = match.id
+                focused = true
+            }
+            .onKeyPress(.leftArrow) { move(-1); return .handled }
+            .onKeyPress(.rightArrow) { move(1); return .handled }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(lane.label + "，\(lane.activities.count) 项活动")
+            .accessibilityValue(selected.flatMap { id in lane.activities.first { $0.id == id } }.map {
+                ExecutionFormat.time($0.endedAt) + "，" + ExecutionFormat.duration($0.durationMs)
+            } ?? "未选择")
+            .accessibilityAdjustableAction { direction in
+                if direction == .increment { move(1) }
+                if direction == .decrement { move(-1) }
+            }
+        }
+    }
+
+    private func move(_ step: Int) {
+        guard !lane.activities.isEmpty else { return }
+        let current = lane.activities.firstIndex { $0.id == selected } ?? (step > 0 ? -1 : lane.activities.count)
+        selected = lane.activities[min(lane.activities.count - 1, max(0, current + step))].id
     }
 }
 

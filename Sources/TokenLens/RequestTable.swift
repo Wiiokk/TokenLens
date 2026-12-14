@@ -8,12 +8,22 @@ struct RequestTable: NSViewRepresentable {
     @Binding var sortOrder: [KeyPathComparator<FeedItem>]
     let fileForSession: (String) -> String?
     let scrollPosition: ScrollPosition
+    let liveScope: LiveScope?
+    let activate: (String) -> Void
+
+    struct LiveScope: Equatable {
+        let query: RequestLogQuery
+        let scope: RequestLogScope
+    }
     @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
 
     init(rows: [FeedItem], selection: Binding<String?>, sortOrder: Binding<[KeyPathComparator<FeedItem>]>,
-         scrollPosition: ScrollPosition, fileForSession: @escaping (String) -> String?) {
+         scrollPosition: ScrollPosition, liveScope: LiveScope?, activate: @escaping (String) -> Void,
+         fileForSession: @escaping (String) -> String?) {
+        self.liveScope = liveScope
+        self.activate = activate
         self.scrollPosition = scrollPosition
         self.rows = rows
         self._selection = selection
@@ -93,15 +103,17 @@ struct RequestTable: NSViewRepresentable {
         guard let table = scroll.documentView as? RowsView else { return }
         let coordinator = context.coordinator
         coordinator.setSelection = { [_selection] in _selection.wrappedValue = $0 }
+        coordinator.activate = activate
         coordinator.setOrder = { [_sortOrder] in _sortOrder.wrappedValue = $0 }
         coordinator.fileForSession = fileForSession
         coordinator.update(table, rows: rows, selected: selection, order: sortOrder,
                            style: .init(mono: settings.codeFont, units: settings.units, currency: settings.displayBook.display),
-                           animate: !reduced && !disabled)
+                           animate: !reduced && !disabled, liveScope: liveScope)
     }
 
     static func dismantleNSView(_ scroll: Scroll, coordinator: Coordinator) {
         coordinator.position?.detach(scroll)
+        coordinator.activate = nil
         coordinator.setSelection = nil
         coordinator.setOrder = nil
         coordinator.fileForSession = nil
@@ -159,6 +171,16 @@ struct RequestTable: NSViewRepresentable {
 
     final class RowsView: NSTableView {
         var rowMenu: ((Int) -> NSMenu?)?
+        private(set) var handlingClick = false
+
+        override func mouseDown(with event: NSEvent) {
+            // NSTableView sends both a selection notification and an action for one click.
+            // Only its action can distinguish clicking an already-selected row.
+            handlingClick = true
+            defer { handlingClick = false }
+            super.mouseDown(with: event)
+        }
+
         override func menu(for event: NSEvent) -> NSMenu? {
             let index = row(at: convert(event.locationInWindow, from: nil))
             return index >= 0 ? rowMenu?(index) : super.menu(for: event)
@@ -168,11 +190,13 @@ struct RequestTable: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         private let columns: NativeTableColumns
         private var rows: [FeedItem] = []
+        private var previousScope: LiveScope?
         private var style: Style?
         private var appliedOrder: [KeyPathComparator<FeedItem>]?
         weak var position: ScrollPosition?
         private var syncing = false
         var setSelection: ((String?) -> Void)?
+        var activate: ((String) -> Void)?
         var setOrder: (([KeyPathComparator<FeedItem>]) -> Void)?
         var fileForSession: ((String) -> String?)?
 
@@ -190,10 +214,12 @@ struct RequestTable: NSViewRepresentable {
         }
 
         func update(_ table: NSTableView, rows: [FeedItem], selected: String?, order: [KeyPathComparator<FeedItem>],
-                    style: Style, animate: Bool) {
+                    style: Style, animate: Bool, liveScope: LiveScope? = nil) {
             // The default first page is prepared once per ledger revision. SwiftUI
             // can ask for it again while the surrounding toolbar or inspector changes.
             let nativeSelection = self.rows.indices.contains(table.selectedRow) ? self.rows[table.selectedRow].id : nil
+            let sameStream = liveScope != nil && liveScope == previousScope
+            previousScope = liveScope
             if self.style == style, appliedOrder == order, nativeSelection == selected,
                self.rows.count == rows.count, table.numberOfRows == rows.count,
                rows.withUnsafeBufferPointer({ incoming in
@@ -213,12 +239,32 @@ struct RequestTable: NSViewRepresentable {
             let old = self.rows, oldStyle = self.style
             self.rows = rows
             self.style = style
-            if !sameRows || oldStyle != style {
+            let arrivals = !sameRows && sameStream && oldStyle == style
+                ? Self.leadingArrivals(previous: old, incoming: rows) : nil
+            if let arrivals {
+                // The first page is capped. Removing its old tail and inserting its new
+                // head together lets AppKit move retained rows and their selection by ID.
+                let kept = rows.count - arrivals
+                let motion = animate && !table.isHiddenOrHasHiddenAncestor &&
+                    table.window?.occlusionState.contains(.visible) == true
+                NSAnimationContext.runAnimationGroup { animation in
+                    animation.duration = motion ? 0.22 : 0
+                    table.beginUpdates()
+                    if kept < old.count {
+                        table.removeRows(at: IndexSet(integersIn: kept..<old.count), withAnimation: [])
+                    }
+                    table.insertRows(at: IndexSet(integersIn: 0..<arrivals), withAnimation: motion ? .slideLeft : [])
+                    table.endUpdates()
+                }
+            } else if !sameRows || oldStyle != style {
                 table.reloadData()
-            } else {
+            }
+            if oldStyle == style && (sameRows || arrivals != nil) {
+                let offset = arrivals ?? 0
                 let range = table.rows(in: table.visibleRect)
                 if range.location != NSNotFound {
-                    for index in range.location..<min(NSMaxRange(range), rows.count) where !rows[index].sameTableValues(as: old[index]) {
+                    let visible = range.location..<min(NSMaxRange(range), rows.count)
+                    for index in visible where index >= offset && !rows[index].sameTableValues(as: old[index - offset]) {
                         for (number, column) in table.tableColumns.enumerated() where !column.isHidden {
                             if let cell = table.view(atColumn: number, row: index, makeIfNecessary: false) as? ModelTable.ValueCell,
                                let field = Field.byID[column.identifier.rawValue] {
@@ -235,17 +281,33 @@ struct RequestTable: NSViewRepresentable {
             }
         }
 
+        /// Same stream, newest first: [A, B, C] → [D, A, B]. A sort, historical
+        /// insertion or rewrite falls back to the regular reload.
+        static func leadingArrivals(previous: [FeedItem], incoming: [FeedItem]) -> Int? {
+            guard !incoming.isEmpty, incoming.count >= previous.count else { return nil }
+            guard let head = previous.first else { return incoming.count }
+            let count = incoming.firstIndex { $0.id == head.id } ?? incoming.count
+            guard count > 0, incoming.count - count <= previous.count,
+                  incoming[count - 1].date >= head.date,
+                  incoming.dropFirst(count).elementsEqual(previous.prefix(incoming.count - count), by: { $0.id == $1.id })
+            else { return nil }
+            let oldIDs = Set(previous.map(\.id))
+            return incoming.prefix(count).contains(where: { oldIDs.contains($0.id) }) ? nil : count
+        }
+
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
         // Selection notifications omit another click on the same row after its inspector closed.
         @objc private func activateRow(_ table: NSTableView) {
             let index = table.clickedRow
             guard rows.indices.contains(index), table.selectedRow == index else { return }
-            setSelection?(rows[index].id)
+            activate?(rows[index].id)
         }
 
         func tableViewSelectionDidChange(_ note: Notification) {
-            guard !syncing, let index = columns.table?.selectedRow else { return }
+            guard !syncing, let table = columns.table else { return }
+            let index = table.selectedRow
+            if (table as? RowsView)?.handlingClick == true && index >= 0 { return }
             setSelection?(rows.indices.contains(index) ? rows[index].id : nil)
         }
 
