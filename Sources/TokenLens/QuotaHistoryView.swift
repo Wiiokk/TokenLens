@@ -7,6 +7,7 @@ struct QuotaHistoryView: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var days = 7
     @ViewState private var history: QuotaHistoryData?
+    @ViewState private var recoveryMarks: [String: [String: WindowRecoveryMarks]] = [:]
     @ViewState private var source = ""
     @ViewState private var window = ""
     @ViewState private var hovered: Date?
@@ -76,10 +77,14 @@ struct QuotaHistoryView: View {
             let requested = historyScope
             let range = range(endingAt: .now)
             let result = await store.quotaHistory(for: provider, interval: range, hourly: days == 1)
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .utility) { WindowRecoveryMarks.index(result) }
+            let marks = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, requested == historyScope else { return }
             loadedScope = requested
             interval = range
             history = result
+            recoveryMarks = marks
         }
     }
 
@@ -101,6 +106,7 @@ struct QuotaHistoryView: View {
         }
         let currentWindow = byWindow[window] == nil ? (matching ?? windows.first ?? "") : window
         let series = byWindow[currentWindow]
+        let marks = recoveryMarks[currentSource]?[currentWindow]
         let cards = data.resetCards.flatMap { $0.scope == currentSource ? $0.history : nil }
         let selected = series?.nearest(to: cursor)
         let domain = interval.start...interval.end
@@ -138,7 +144,7 @@ struct QuotaHistoryView: View {
             if let selected { Text((selected.poolID == nil ? "" : selected.direct == true ? "账户直读 · " : "本机快照 · ") + Fmt.stamp(selected.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
         }
         if let changes = series?.replenishment {
-            QuotaChangeSummary(changes: changes, cards: series?.points.first?.poolID == "codex" ? cards : nil) { date in
+            QuotaChangeSummary(changes: changes, marks: marks) { date in
                 pinned = date
                 chartFocused = true
             }.id([currentSource, currentWindow])
@@ -146,15 +152,24 @@ struct QuotaHistoryView: View {
         Chart {
             ForEach(series?.trace ?? []) { sample in
                 let r = sample.reading
-                let confirmed = series?.replenishmentObservations.contains(r.date) == true
+                let recovery = marks?.byObservation[r.date]
                 LineMark(x: .value("观测", r.date), y: .value("已用 %", r.used),
                          series: .value("连续观测", sample.run))
                     .interpolationMethod(.stepEnd)
                     .lineStyle(StrokeStyle(lineWidth: 1.4))
                     .foregroundStyle(Palette.accent.opacity(0.65))
-                PointMark(x: .value("观测", r.date), y: .value("已用 %", r.used))
-                    .symbolSize(confirmed ? 25 : 10)
-                    .foregroundStyle(confirmed ? Palette.series(2) : Palette.accent)
+                if recovery != .official && recovery != .inferred {
+                    PointMark(x: .value("观测", r.date), y: .value("已用 %", r.used))
+                        .symbol(recovery?.shape ?? .circle)
+                        .symbolSize(recovery != nil ? 28 : 10)
+                        .foregroundStyle(recovery?.color ?? Palette.accent)
+                }
+            }
+            // Account-linked changes remain visible even when the regular trace is downsampled.
+            ForEach(marks?.cardPoints ?? []) { point in
+                PointMark(x: .value("恢复观测", point.date), y: .value("已用 %", point.used))
+                    .symbol(point.cause.shape).symbolSize(58).foregroundStyle(point.cause.color)
+                    .accessibilityLabel(point.cause.rawValue)
             }
             ForEach(resets, id: \.self) { d in
                 RuleMark(x: .value("重置", d)).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
@@ -166,7 +181,8 @@ struct QuotaHistoryView: View {
                         .foregroundStyle(Color.secondary.opacity(0.5)).lineStyle(StrokeStyle(lineWidth: 1))
                 }
                 PointMark(x: .value("选中", selected.date), y: .value("已用 %", selected.used))
-                    .symbolSize(45).foregroundStyle(Palette.accent)
+                    .symbol(marks?.byObservation[selected.date]?.shape ?? .circle)
+                    .symbolSize(60).foregroundStyle(marks?.byObservation[selected.date]?.color ?? Palette.accent)
             }
         }
         .chartYAxis { AxisMarks(position: .leading, values: [0, 50, 100]) { v in
@@ -191,8 +207,8 @@ struct QuotaHistoryView: View {
 
         HStack {
             Label("实测", systemImage: "circle.fill").foregroundStyle(Palette.accent)
-            if series?.replenishmentObservations.isEmpty == false {
-                Label("确认变动", systemImage: "circle.fill").foregroundStyle(Palette.series(2))
+            ForEach(marks?.legend ?? [], id: \.self) { cause in
+                Label(cause.rawValue, systemImage: cause.symbol).foregroundStyle(cause.color)
             }
             if !resets.isEmpty { Label("预定重置", systemImage: "line.diagonal").foregroundStyle(Palette.series(6)) }
             Spacer()
@@ -298,9 +314,87 @@ struct QuotaHistoryView: View {
     }
 }
 
+enum QuotaRecoveryCause: String, CaseIterable, Sendable {
+    case official = "官方已兑换"
+    case inferred = "疑似用卡"
+    case other = "其他额度恢复"
+    case cycle = "周期重置"
+
+    var color: Color {
+        switch self {
+        case .official: Palette.series(2)
+        case .inferred: Palette.series(1)
+        case .other: Palette.series(6)
+        case .cycle: .secondary
+        }
+    }
+
+    var shape: BasicChartSymbolShape {
+        switch self {
+        case .official: .diamond
+        case .inferred: .triangle
+        case .other: .square
+        case .cycle: .circle
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .official: "diamond.fill"
+        case .inferred: "triangle.fill"
+        case .other: "square.fill"
+        case .cycle: "circle.fill"
+        }
+    }
+}
+
+/// Resolve evidence once per history revision, before a pointer starts scrubbing the chart.
+struct WindowRecoveryMarks: Sendable {
+    struct CardPoint: Identifiable, Sendable {
+        var id: Date { date }
+        let date: Date
+        let used: Double
+        let cause: QuotaRecoveryCause
+    }
+    var byObservation: [Date: QuotaRecoveryCause] = [:]
+    var cardPoints: [CardPoint] = []
+    var legend: [QuotaRecoveryCause] = []
+
+    static func index(_ data: QuotaHistoryData) -> [String: [String: Self]] {
+        data.series.mapValues { windows in
+            windows.compactMapValues { series in
+                guard !series.replenishmentObservations.isEmpty, let changes = series.replenishment,
+                      let point = series.points.first else { return nil }
+                let cards = data.resetCards.flatMap { point.poolID == "codex" && $0.scope == point.scope ? $0.history : nil }
+                var marks = Self()
+                for event in changes.events {
+                    if Task.isCancelled { return nil }
+                    let cause: QuotaRecoveryCause
+                    if event.kind == .cycleReset {
+                        cause = .cycle
+                    } else if cards?.sawRedemption(between: event.previousDate, and: event.observedAt) == true {
+                        cause = .official
+                    } else if cards?.sawInferredRedemption(between: event.previousDate, and: event.observedAt) == true {
+                        cause = .inferred
+                    } else {
+                        cause = .other
+                    }
+                    marks.byObservation[event.observedAt] = cause
+                    if (cause == .official || cause == .inferred), let sample = series.nearest(to: event.observedAt) {
+                        marks.cardPoints.append(CardPoint(date: sample.date, used: sample.used, cause: cause))
+                    }
+                }
+                let present = Set(marks.byObservation.values)
+                marks.legend = QuotaRecoveryCause.allCases.filter { present.contains($0) }
+                return marks
+            }
+        }
+    }
+}
+
 private struct QuotaChangeSummary: View {
     let changes: QuotaReplenishment
-    let cards: CodexResetCardHistory?
+    let marks: WindowRecoveryMarks?
     let inspect: (Date) -> Void
     @ViewState private var showingDetails = false
 
@@ -357,6 +451,7 @@ private struct QuotaChangeSummary: View {
     }
 
     private func eventRow(_ event: QuotaReplenishment.Event) -> some View {
+        let cause = marks?.byObservation[event.observedAt] ?? (event.kind == .cycleReset ? .cycle : .other)
         let title: String
         switch event.kind {
         case .cycleReset: title = "周期重置"
@@ -383,10 +478,10 @@ private struct QuotaChangeSummary: View {
                  + " → " + event.observedAt.formatted(.dateTime.month(.defaultDigits).day().hour().minute().second()))
                 .monospacedDigit().foregroundStyle(.secondary)
             if event.kind != .cycleReset {
-                if cards?.sawRedemption(between: event.previousDate, and: event.observedAt) == true {
-                    Label("同期确认用卡", systemImage: "ticket").foregroundStyle(.secondary)
-                } else {
-                    Text("补回原因未披露").foregroundStyle(.secondary)
+                switch cause {
+                case .official: Label("同期官方已兑换", systemImage: cause.symbol).foregroundStyle(cause.color)
+                case .inferred: Label("疑似用卡 · 库存和额度同步变化", systemImage: cause.symbol).foregroundStyle(cause.color)
+                default: Text("其他额度恢复 · 原因未披露").foregroundStyle(.secondary)
                 }
             }
             Divider()

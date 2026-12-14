@@ -4,67 +4,109 @@ struct CodexResetCardHistoryView: View {
     let history: CodexResetCardHistory
     @ViewState private var presented = false
 
+    private var counts: String {
+        var parts: [String] = []
+        if let count = history.available { parts.append("可用 \(count) 张") }
+        var uses: [String] = []
+        if history.redeemed > 0 { uses.append("官方已兑换 \(history.redeemed) 张") }
+        if history.inferredRedemptions > 0 { uses.append("疑似用卡 \(history.inferredRedemptions) 张") }
+        if !uses.isEmpty { parts.append("本期" + uses.joined(separator: " · ")) }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        Button {
-            presented.toggle()
-        } label: {
-            HStack(spacing: 7) {
-                Label("重置卡", systemImage: "ticket").fontWeight(.semibold)
-                if let available = history.available { Text("可用 \(available) 张") }
-                if history.redeemed > 0 { Text("· 本期确认兑换 \(history.redeemed) 张") }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
+        Button { presented.toggle() } label: {
+            HStack(spacing: 8) {
+                Label("重置卡", systemImage: "ticket").fontWeight(.semibold).fixedSize()
+                if !counts.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        Text(counts).fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let count = history.available { Text("可用 \(count) 张") }
+                            if history.redeemed > 0 { Text("本期官方已兑换 \(history.redeemed) 张") }
+                            if history.inferredRedemptions > 0 { Text("本期疑似用卡 \(history.inferredRedemptions) 张") }
+                        }
+                    }
+                    .monospacedDigit()
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").imageScale(.small)
             }
             .font(.callout).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $presented) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("账户重置卡与使用点数").font(.headline)
-                if let date = history.inventoryDate, let count = history.available {
-                    HStack {
-                        Text("可用 \(count) 张")
-                        Spacer()
-                        Text(date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
-                    }
-                }
-                if history.redeemedWithoutDate > 0 {
-                    Text("另有 " + String(history.redeemedWithoutDate) + " 张已兑换，具体日期未知")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if history.events.isEmpty {
-                    Text("所选时段未观察到变动").foregroundStyle(.secondary)
-                } else {
-                    Divider()
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(history.events) { event in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(title(event.kind)).fontWeight(.medium)
-                                        Spacer()
-                                        Text(event.date, format: .dateTime.month().day().hour().minute())
-                                    }
-                                    if let previous = event.previousObservation {
-                                        Text("前次依据 " + previous.formatted(.dateTime.month().day().hour().minute()) + " · 本次账户直读确认")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: min(220, CGFloat(history.events.count) * 44))
+        .accessibilityLabel("账户重置卡明细")
+        .accessibilityValue(counts)
+        .popover(isPresented: $presented) { details }
+    }
+
+    var details: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("账户重置卡与使用点数").font(.headline)
+            if let date = history.inventoryDate, let count = history.available {
+                HStack {
+                    Text("可用 \(count) 张").monospacedDigit()
+                    Spacer()
+                    Text(date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
                 }
             }
-            .font(.callout)
-            .padding(14).frame(width: 340)
+            if history.redeemedWithoutDate > 0 {
+                Text("另有 \(history.redeemedWithoutDate) 张官方已兑换，日期未知")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if history.events.isEmpty {
+                Text("所选时段未观察到变动").foregroundStyle(.secondary)
+            } else {
+                Divider()
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(history.events) { event in
+                            eventRow(event)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: min(235, CGFloat(history.events.count) * 70))
+            }
         }
+        .font(.callout)
+        .padding(14).frame(width: 360)
+    }
+
+    private func eventRow(_ event: CodexResetCardHistory.Event) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title(event.kind)).fontWeight(.semibold)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Text(event.date, format: .dateTime.month().day().hour().minute()).monospacedDigit().fixedSize()
+            }
+            switch event.kind {
+            case .inferredRedemption:
+                Text("两次账户直读之间，一张未到期的卡消失，Codex 额度提前恢复。")
+            case .redeemed:
+                if let confirmed = event.confirmedAt {
+                    Text("官方回执 " + confirmed.formatted(.dateTime.month().day().hour().minute().second()))
+                } else {
+                    Text("官方卡状态已标为已兑换。")
+                }
+            default:
+                EmptyView()
+            }
+            if let previous = event.previousObservation {
+                Text("观测 " + previous.formatted(.dateTime.month().day().hour().minute().second()) + " → "
+                     + event.date.formatted(.dateTime.month().day().hour().minute().second()))
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func title(_ kind: CodexResetCardHistory.Event.Kind) -> String {
         switch kind {
         case .granted: "官方发放重置卡"
-        case .redeemed: "确认已兑换重置卡"
+        case .redeemed: "官方已兑换"
+        case .inferredRedemption: "疑似用卡"
         case let .inventoryChange(from, to): "可用库存 \(from) → \(to) 张 · 原因未披露"
         case let .balanceIncrease(pool, amount): "\(pool) 点数余额增加 \(amount.formatted())"
         }

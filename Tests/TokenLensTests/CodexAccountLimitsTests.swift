@@ -47,7 +47,7 @@ struct CodexAccountLimitsTests {
         #expect(sample.resetCredits?.availableCount == 3)
         #expect(sample.resetCredits?.credits == [
             .init(id: LedgerIndex.key("private-example-card"), grantedAt: Date(timeIntervalSince1970: Double(grant)),
-                  expiresAt: nil, status: "redeemed", resetType: "codexRateLimits")
+                  expiresAt: nil, status: "redeemed", resetType: "codexRateLimits", neverExpires: true)
         ])
         let spending = try #require(sample.buckets.first?.snapshot.credits)
         #expect(spending == CodexCreditBalance(hasCredits: true, unlimited: false, balance: Decimal(string: "12.3405")))

@@ -14,6 +14,8 @@ struct CodexResetCredits: Sendable, Codable, Equatable {
         let expiresAt: Date?
         let status: String
         let resetType: String
+        // Older journals omitted this distinction. Only the backend's explicit null means no expiry.
+        var neverExpires: Bool? = nil
     }
 
     static func parse(_ fields: [String: Any]?) -> Self? {
@@ -27,7 +29,7 @@ struct CodexResetCredits: Sendable, Codable, Equatable {
                 let expires = date(row["expiresAt"])
                 if row["expiresAt"] != nil && !(row["expiresAt"] is NSNull) && expires == nil { return nil }
                 credits.append(Credit(id: LedgerIndex.key(id), grantedAt: granted, expiresAt: expires,
-                                      status: status, resetType: type))
+                                      status: status, resetType: type, neverExpires: row["expiresAt"] is NSNull ? true : nil))
             }
             return credits
         }
@@ -190,7 +192,7 @@ struct CodexAccountLimits: Sendable, Codable, Equatable {
             }
             throw LimitReadError.timeout
         }
-        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.20.0"]]])
+        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.20.1"]]])
         _ = try response(0)
         try send(["method": "initialized", "params": [:] as [String: Any]])
         try send(["method": "account/rateLimits/read", "id": 1])

@@ -60,6 +60,104 @@ struct CodexResetCardHistoryTests {
         }
     }
 
+    private func window(_ minutes: Int, used: Int, resets: Double?) -> [String: Any] {
+        ["usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets.map { at($0).timeIntervalSince1970 as Any } ?? NSNull()]
+    }
+
+    private func inventoryRead(_ time: Double, used: Int, count: Int, details: [[String: Any]]?,
+                               account: String = "a", reset: Double? = 604_800) throws -> CodexAccountLimits {
+        let windows = ["primary": window(10_080, used: used, resets: reset),
+                       "secondary": window(300, used: used, resets: reset)]
+        var inventory: [String: Any] = ["availableCount": count]
+        inventory["credits"] = details
+        return try CodexAccountLimits.decode(["accountId": account, "rateLimitsByLimitId": ["codex": windows],
+            "rateLimitResetCredits": inventory], root: "/test", at: at(time))
+    }
+
+    private func card(_ id: String, status: String = "available", expires: Any? = NSNull(),
+                      type: String = "codexRateLimits") -> [String: Any] {
+        var row: [String: Any] = ["id": id, "status": status, "resetType": type, "grantedAt": at(-100).timeIntervalSince1970]
+        row["expiresAt"] = expires
+        return row
+    }
+
+    @Test func missingUnexpiredCardAndTwoEarlyWindowResetsInferAtMostOneRedemption() throws {
+        for expiry: Any in [NSNull(), at(60_000).timeIntervalSince1970] as [Any] {
+            let a = card("a", expires: expiry), b = card("b")
+            let before = try inventoryRead(10, used: 100, count: 2, details: [a, b])
+            let after = try inventoryRead(320, used: 0, count: 1, details: [b], reset: 605_100)
+            let unchanged = try inventoryRead(365, used: 0, count: 1, details: [b], reset: 605_100)
+            let first = history([after, unchanged, before, after], start: 1, end: 400)
+            #expect(first.redeemed == 0 && first.inferredRedemptions == 1 && first.events.count == 1)
+            #expect(!first.sawRedemption(between: at(15), and: at(330)))
+            #expect(first.sawInferredRedemption(between: at(15), and: at(330)))
+            #expect(first.events.first?.previousObservation == at(10) && first.events.first?.date == at(320))
+            let confirmed = try inventoryRead(380, used: 1, count: 1, details: [card("a", status: "redeemed"), b])
+            let upgraded = history([before, after, unchanged, confirmed], start: 1, end: 400)
+            #expect(upgraded.redeemed == 1 && upgraded.inferredRedemptions == 0)
+            #expect(upgraded.events.count == 1 && upgraded.events.first?.id == first.events.first?.id)
+            #expect(upgraded.events.first?.date == at(320) && upgraded.events.first?.confirmedAt == at(380))
+            #expect(upgraded.sawRedemption(between: at(10), and: at(320)))
+            let reappeared = try inventoryRead(380, used: 1, count: 2, details: [a, b])
+            #expect(history([before, after, reappeared], start: 1, end: 400).inferredRedemptions == 0)
+        }
+    }
+
+    @Test func newlyResetWindowCanAwaitItsFirstRequestBeforeItHasADeadline() throws {
+        let available = card("a", expires: at(700_000).timeIntervalSince1970)
+        let before = try inventoryRead(100, used: 100, count: 1, details: [available])
+        let empty = try inventoryRead(200, used: 0, count: 0, details: [], reset: nil)
+        let restarted = try inventoryRead(210, used: 1, count: 0, details: [], reset: 605_000)
+        #expect(history([before, empty, restarted], start: 0, end: 250).inferredRedemptions == 1)
+        let partial = try inventoryRead(200, used: 1, count: 0, details: [], reset: nil)
+        let unbounded = try inventoryRead(100, used: 100, count: 1, details: [available], reset: nil)
+        let expired = try inventoryRead(100, used: 100, count: 1, details: [available], reset: 199)
+        let staleNewDeadline = try inventoryRead(200, used: 0, count: 0, details: [], reset: 198)
+        for reads in [[before, partial], [unbounded, empty], [expired, empty], [before, staleNewDeadline]] {
+            #expect(history(reads, start: 0, end: 250).inferredRedemptions == 0)
+        }
+    }
+
+    @Test func laterReceiptConfirmsTheOriginalDayAndReappearanceRetractsTheInference() throws {
+        let before = try inventoryRead(86_000, used: 100, count: 1, details: [card("a")])
+        let after = try inventoryRead(86_300, used: 0, count: 0, details: [], reset: 700_000)
+        let receipt = try inventoryRead(95_000, used: 4, count: 0, details: [card("a", status: "redeemed")])
+        let inputs = [before, after, receipt]
+        let firstDay = history(inputs, start: 0, end: 86400)
+        let later = history(inputs, start: 86400, end: 172800)
+        #expect(firstDay.redeemed == 1 && firstDay.inferredRedemptions == 0 && later.redeemed == 0)
+        #expect(firstDay.sawRedemption(between: at(86000), and: at(86300)))
+        #expect(firstDay.events.first?.date == at(86300) && firstDay.events.first?.confirmedAt == at(95000))
+        #expect(!firstDay.sawRedemption(between: at(94800), and: at(95000)))
+        let reappeared = try inventoryRead(95_000, used: 4, count: 1, details: [card("a")])
+        let corrected = history([before, after, reappeared], start: 0, end: 86400)
+        #expect(corrected.inferredRedemptions == 0 && corrected.redeemed == 0 && corrected.available == 0)
+        #expect(corrected.events.map(\.kind) == [.inventoryChange(from: 1, to: 0)])
+    }
+
+    @Test func ambiguousOrOrdinaryInventoryChangesNeverInferACardWasUsed() throws {
+        let after = try inventoryRead(400, used: 0, count: 0, details: [])
+        let valid = card("a")
+        for oldCard in [card("a", expires: nil), card("a", expires: at(400).timeIntervalSince1970),
+                        card("a", type: "unknown"), card("a", status: "unknown")] {
+            let before = try inventoryRead(80, used: 100, count: 1, details: [oldCard])
+            #expect(history([before, after], start: 1, end: 600).inferredRedemptions == 0)
+        }
+        let before = try inventoryRead(80, used: 100, count: 1, details: [valid])
+        let otherAccount = try inventoryRead(240, used: 100, count: 1, details: [valid], account: "b")
+        let inconclusive = try inventoryRead(260, used: 100, count: 1, details: nil)
+        let conflict = try inventoryRead(400, used: 65, count: 0, details: [])
+        let scheduled = try inventoryRead(80, used: 100, count: 1, details: [valid], reset: 399)
+        let indistinct = try inventoryRead(390, used: 99, count: 0, details: [])
+        let distant = try inventoryRead(981, used: 0, count: 0, details: [])
+        let capped = try inventoryRead(80, used: 100, count: 2, details: [valid])
+        let otherCard = try inventoryRead(400, used: 0, count: 1, details: [card("b")])
+        for group in [[before, otherAccount, after], [before, inconclusive, after], [before, after, conflict],
+                      [scheduled, after], [before, indistinct], [before, distant], [capped, otherCard]] {
+            #expect(history(group, start: 0, end: 1200).inferredRedemptions == 0)
+        }
+    }
+
     @Test func officialInventoryIsRecheckedOnExistingTriggers() throws {
         let before = try sample(1, count: 1, status: "available")
         #expect(!CodexQuotaRefreshPolicy.needsAccountEvidence(before, reports: before.buckets, at: at(300)))

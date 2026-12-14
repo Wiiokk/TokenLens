@@ -83,6 +83,39 @@ struct QuotaInspectionTests {
         #expect(conflict.trace.map(\.run) == [0, 1, 2, 3])
     }
 
+    @Test func timelineUpgradesAnInferredCardMarkWithoutDuplicatingItOrLabelingOtherPools() throws {
+        func at(_ offset: Int) -> Date { start.addingTimeInterval(Double(offset)) }
+        let interval = DateInterval(start: start, end: at(2400))
+        func sample(_ time: Int, used: Int, status: String?) throws -> CodexAccountLimits {
+            let card = status.map {
+                [["id": "card", "status": $0, "resetType": "codexRateLimits",
+                  "grantedAt": at(-100).timeIntervalSince1970, "expiresAt": NSNull()] as [String: Any]]
+            } ?? []
+            let window: [String: Any] = ["usedPercent": used, "windowDurationMins": 10080, "resetsAt": at(604800).timeIntervalSince1970]
+            return try CodexAccountLimits.decode(["accountId": "a", "rateLimitsByLimitId": ["codex": ["primary": window]],
+                "rateLimitResetCredits": ["availableCount": status == "available" ? 1 : 0, "credits": card] as [String: Any]],
+                root: "/test", at: at(time))
+        }
+        let prior = try sample(10, used: 94, status: "available")
+        let after = try sample(110, used: 0, status: nil)
+        let later = try sample(2000, used: 1, status: "redeemed")
+        let readings = [prior, after].flatMap { entry in
+            ["codex", "chatgpt"].flatMap { pool in
+                QuotaReading.points(entry.buckets[0].snapshot, root: entry.root, pool: pool, direct: true)
+            }
+        }
+        let scope = readings[0].scope
+        var data = QuotaHistoryData.build(readings: readings, events: [], interval: interval, vendor: .openai)
+        for (accounts, expected) in [([prior, after], QuotaRecoveryCause.inferred), ([prior, after, later], .official)] {
+            data.resetCards = (scope, CodexResetCardHistory(snapshots: accounts, root: prior.root, account: LedgerIndex.key("a"), interval: interval))
+            let marks = try #require(WindowRecoveryMarks.index(data)[scope])
+            let codex = try #require(marks[readings[0].windowKey])
+            #expect(codex.legend == [expected] && codex.cardPoints.count == 1)
+            #expect(codex.byObservation[after.observedAt] == expected)
+            #expect(marks[readings[1].windowKey]?.legend == [.other])
+        }
+    }
+
     @Test func noticesIgnoreOldEpisodesAndRetractedWaitsCanStartAgain() {
         let id = "F01607CD-9388-4095-9F9B-AEFB7907D037"
         var state = ConsentNoticeState(startedAt: start)
