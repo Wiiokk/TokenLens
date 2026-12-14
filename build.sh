@@ -1,4 +1,5 @@
 #!/bin/bash
+# Increment CFBundleVersion for local builds. Change the public version only at release.
 # Builds Token Lens.app into ./build. Usage: ./build.sh [--open]
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -36,8 +37,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>local.tokenlens.app</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.22.0</string>
-    <key>CFBundleVersion</key><string>47</string>
+    <key>CFBundleShortVersionString</key><string>0.22.1</string>
+    <key>CFBundleVersion</key><string>53</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>

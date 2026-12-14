@@ -369,7 +369,7 @@ struct MeterBar: View {
     var height: CGFloat = 4
 
     var body: some View {
-        GrowBar(fraction: fraction, color: color, cornerRadius: height / 2, minimum: height)
+        GrowBar(fraction: fraction, color: color, cornerRadius: height / 2, minimum: fraction > 0 ? height : 0)
             .frame(height: height)
     }
 }

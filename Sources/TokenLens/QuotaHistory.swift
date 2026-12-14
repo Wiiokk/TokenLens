@@ -113,11 +113,15 @@ struct QuotaSeries: Sendable {
     }
 
     init(_ readings: [QuotaReading], interval: DateInterval) {
-        let sorted = readings.filter { $0.date >= interval.start && $0.date < interval.end }.sorted { $0.date < $1.date }
+        let inRange = readings.filter { $0.date >= interval.start && $0.date < interval.end }.sorted { $0.date < $1.date }
+        let codex = inRange.first?.poolID != nil
+        let changes = codex && inRange.first?.account != nil ? QuotaReplenishment(history: readings, interval: interval) : nil
+        // Retain the raw evidence in the journal. Drawing it as another
+        // withdrawal after an already confirmed reset would be misleading.
+        let echoes = changes?.retiredEchoes ?? []
+        let sorted = echoes.isEmpty ? inRange : inRange.filter { !echoes.contains($0.date) }
         points = sorted
         label = (sorted.last(where: { $0.poolName != nil }) ?? sorted.last)?.label
-        let codex = sorted.first?.poolID != nil
-        let changes = codex && sorted.first?.account != nil ? QuotaReplenishment(history: readings, interval: interval) : nil
         replenishment = changes
         replenishmentObservations = Set(changes?.events.map(\.observedAt) ?? [])
         func sameReset(_ date: Date?, _ anchor: Date?) -> Bool {
@@ -187,16 +191,21 @@ enum WebQuotaHistory {
         .appending(path: "TokenLens/QuotaObservations")
     private static let lock = NSLock()
 
-    // The old organization-only hashes are left on disk. A member-specific scope
-    // cannot safely claim those readings, even in a currently single-user team.
-    static func append(_ usage: OfficialUsage, account: String, directory: URL = Self.directory) {
+    // The meter and its historical evidence must use the same window identifiers.
+    static func readings(_ usage: OfficialUsage, account: String) -> [QuotaReading] {
         let windows = [("five_hour", 300, usage.fiveHour), ("seven_day", 10080, usage.sevenDay),
                        ("seven_day_opus", 10080, usage.sevenDayOpus), ("seven_day_sonnet", 10080, usage.sevenDaySonnet)]
-        let new = windows.compactMap { name, minutes, w -> QuotaReading? in
+        return windows.compactMap { name, minutes, w -> QuotaReading? in
             guard let w, w.percent.isFinite, (0...100).contains(w.percent) else { return nil }
             return QuotaReading(source: "claude.ai", account: account, window: name, minutes: minutes, date: usage.fetchedAt,
                                 used: w.percent, reset: w.resetsAt)
         }
+    }
+
+    // The old organization-only hashes are left on disk. A member-specific scope
+    // cannot safely claim those readings, even in a currently single-user team.
+    static func append(_ usage: OfficialUsage, account: String, directory: URL = Self.directory) {
+        let new = readings(usage, account: account)
         guard !new.isEmpty else { return }
         let key = monthKey(usage.fetchedAt)
         lock.lock(); defer { lock.unlock() }

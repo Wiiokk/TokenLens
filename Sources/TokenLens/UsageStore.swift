@@ -520,8 +520,15 @@ final class UsageStore {
     private func quotaHistoryTask(since: Date) -> Task<[QuotaReading], Never> {
         let base = activeQuotaLog, updates = quotaSubscriptionRoot == quotaRoot ? liveQuota : []
         let direct = currentAccountLimits == nil ? [] : directQuotaSamples
+        // The restored account journal can arrive before the first ledger scan.
+        // Wait for that scan so a partial history cannot mask the first sighting.
+        let diagnostics = quotaLog.root == quotaRoot ? self.diagnostics : nil
         return Task.detached(priority: .utility) {
-            base.history(direct: direct, since: since, extra: updates.flatMap(\.samples))
+            let rows = base.history(direct: direct, since: since, extra: updates.flatMap(\.samples))
+            if !Task.isCancelled, let account = direct.last {
+                diagnostics?.confirmedWeeklyReset(in: rows, account: account)
+            }
+            return rows
         }
     }
 

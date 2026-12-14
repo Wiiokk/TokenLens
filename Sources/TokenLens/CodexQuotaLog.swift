@@ -48,7 +48,13 @@ struct CodexQuotaLog: Sendable {
     /// whole snapshot for that tie so switching from the tail reader to the index cannot
     /// change the display. History still retains both, and a direct read at this time wins.
     private static func prefer(_ candidate: CodexQuota, over current: CodexQuota) -> Bool {
-        if candidate.observedAt != current.observedAt { return candidate.observedAt > current.observedAt }
+        if candidate.observedAt != current.observedAt {
+            // Full scans visit files out of order. A later write from an older
+            // week must lose to the new cycle in either insertion order.
+            let newer = candidate.observedAt > current.observedAt
+            let replay = newer ? candidate.isOlderWeek(than: current) : current.isOlderWeek(than: candidate)
+            return replay ? !newer : newer
+        }
         if candidate.windows.count != current.windows.count { return candidate.windows.count > current.windows.count }
         for (a, b) in zip(candidate.windows, current.windows) where a != b {
             // Windows arrive in primary, secondary order. When both describe the same
@@ -78,6 +84,7 @@ struct CodexQuotaLog: Sendable {
             var reports = direct.buckets
             for (pool, snapshot) in logs.sorted(by: { $0.key < $1.key }) where snapshot.observedAt > direct.observedAt {
                 if let index = reports.firstIndex(where: { $0.id == pool }) {
+                    guard !snapshot.isOlderWeek(than: reports[index].snapshot) else { continue }
                     reports[index] = ReportedQuota(id: pool, label: reports[index].label, snapshot: snapshot)
                 } else {
                     reports.append(Self.report(snapshot))

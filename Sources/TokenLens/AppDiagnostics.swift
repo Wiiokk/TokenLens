@@ -80,6 +80,36 @@ final class AppDiagnostics: @unchecked Sendable {
         }
     }
 
+    // Use the timeline's accounting rules, not a second interpretation of a
+    // balance increase. The account key is used only to scope the in-memory check.
+    func confirmedWeeklyReset(in rows: [QuotaReading], account: CodexAccountLimits) {
+        guard let key = account.accountKey, !key.isEmpty,
+              let report = account.buckets.first(where: { $0.id == "codex" }),
+              let window = report.snapshot.windows.first(where: { $0.minutes == 10_080 }),
+              let deadline = window.resetsAt, deadline > account.observedAt else { return }
+        queue.async {
+            let scope = "reset." + account.root + "|" + key + "|" + window.id
+            let signature = self.stamp(deadline)
+            guard self.signatures[scope] != signature else { return }
+            let start = account.observedAt.addingTimeInterval(-48 * 3600)
+            let history = rows.filter { $0.source == account.root && $0.account == key && $0.poolID == "codex" &&
+                $0.window == window.id && $0.minutes == 10_080 && $0.date >= start && $0.date <= account.observedAt }
+            let interval = DateInterval(start: start, end: account.observedAt.addingTimeInterval(0.001))
+            let changes = QuotaReplenishment(history: history, interval: interval)
+            guard let event = changes.events.last, event.kind == .earlyReset, event.evidence == .direct,
+                  history.contains(where: { $0.date == event.observedAt && $0.direct == true &&
+                      CodexQuota.Window.sameReset($0.reset, deadline) }) else {
+                self.signatures[scope] = signature
+                return
+            }
+            let fields = "kind=early evidence=account before=\(self.percentage(100 - event.beforeUsed))" +
+                " after=\(self.percentage(100 - event.afterUsed)) restored_points=\(self.percentage(event.points))" +
+                " first_seen=\(self.stamp(event.date)) confirmed=\(self.stamp(event.observedAt)) reset=\(signature)"
+            self.record("weekly.reset", fields, key: scope, signature: signature,
+                        confirmation: self.stamp(event.observedAt))
+        }
+    }
+
     func weekly(measured: Double, estimate: Double?, state: String, direct: Bool, observed: Date,
                 reset: Date?, surface: String = "dashboard", boost: Bool = false, estimateDigits: Int? = nil) {
         // Only fixed presentation states can enter the log, even if a caller passes free text.
@@ -109,12 +139,21 @@ final class AppDiagnostics: @unchecked Sendable {
         }
     }
 
-    private func record(_ event: String, _ fields: String, key: String? = nil, signature: String? = nil) {
+    private func record(_ event: String, _ fields: String, key: String? = nil, signature: String? = nil,
+                        confirmation: String? = nil) {
         if let key, let signature, signatures[key] == signature { return }
         let data = Data("\(stamp(.now)) \(event) \(fields)\n".utf8)
         do {
             try withFileLock {
                 try createFileIfNeeded()
+                // Reopening the app replays the same account journal. Only a
+                // confirmed reset needs this cross-launch check, under the lock.
+                if let confirmation {
+                    let marker = Data(" confirmed=\(confirmation) reset=".utf8)
+                    for generation in 0...2 {
+                        if let log = try? Data(contentsOf: file(generation)), log.range(of: marker) != nil { return }
+                    }
+                }
                 let attributes = try FileManager.default.attributesOfItem(atPath: file().path)
                 let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
                 if size > 0 && size + data.count > byteLimit {

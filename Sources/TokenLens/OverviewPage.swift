@@ -1,6 +1,36 @@
 import SwiftUI
 import Charts
 
+/// The pinned strip and the allowance card share one guide. Keep the width
+/// classes discrete so a window resize doesn't invalidate every reading.
+struct DashboardColumns: Equatable {
+    static let liveInset: CGFloat = 9
+    static let allowanceInset: CGFloat = 10
+    static let gap: CGFloat = 8
+    let statusWidth: CGFloat
+    let inlineContext: Bool
+
+    init(cardWidth: CGFloat) {
+        statusWidth = cardWidth - 2 * Self.liveInset >= 880 ? 201 : 166
+        inlineContext = cardWidth >= 740
+    }
+
+    func allowanceLead(pixel: CGFloat) -> CGFloat {
+        Self.liveInset + statusWidth + 2 * Self.gap + pixel - Self.allowanceInset
+    }
+}
+
+private struct DashboardColumnsKey: EnvironmentKey {
+    static let defaultValue: DashboardColumns? = nil
+}
+
+extension EnvironmentValues {
+    var dashboardColumns: DashboardColumns? {
+        get { self[DashboardColumnsKey.self] }
+        set { self[DashboardColumnsKey.self] = newValue }
+    }
+}
+
 /// Console: live strip, headline, readout, trend, model mix, request tail, context profile.
 struct OverviewPage: View {
     @Binding var page: Page
@@ -34,6 +64,7 @@ struct OverviewPage: View {
                     }
                 }
             }
+            .environment(\.dashboardColumns, DashboardColumns(cardWidth: width))
             .onScrollGeometryChange(for: Bool.self) { position in
                 position.contentOffset.y + position.contentInsets.top > 30
             } action: { _, pinned in liveStripPinned = pinned }
@@ -45,7 +76,7 @@ struct OverviewPage: View {
     private func dashboardRows(_ s: Snapshot, wide: Bool, side: CGFloat) -> some View {
         Group {
             if settings.homeProvider == .antigravity {
-                GlassCard(padding: 10, spacing: 7) { AntigravityAllowance() }
+                GlassCard(padding: DashboardColumns.allowanceInset, spacing: 7) { AntigravityAllowance() }
             } else if settings.homeProvider == .deepseek {
                 DeepSeekCard()
             } else {
@@ -334,6 +365,7 @@ struct RateDirectionMark: View {
 
 struct LiveStrip: View {
     @Environment(\.pixelLength) private var pixel
+    @Environment(\.dashboardColumns) private var columns
     let goToBudget: () -> Void
     let openRecentRequest: (FeedItem) -> Void
     @Environment(UsageStore.self) private var store
@@ -342,10 +374,10 @@ struct LiveStrip: View {
 
     var body: some View {
         let on = store.boost.enabled
-        GlassCard(padding: 9, spacing: 0) {
+        GlassCard(padding: DashboardColumns.liveInset, spacing: 0) {
             GeometryReader { bounds in
                 HStack(spacing: 0) {
-                    let statusWidth: CGFloat = bounds.size.width >= 880 ? 201 : 166
+                    let statusWidth = columns?.statusWidth ?? 166
                     if !store.hasScopedWait { status(width: statusWidth) }
                     else { ConsentLiveButton(sessions: store.scopedActiveAgents, width: statusWidth) }
                     segmentDivider
@@ -452,7 +484,8 @@ struct LiveStrip: View {
     }
 
     private var segmentDivider: some View {
-        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: pixel, height: 25).padding(.horizontal, 8)
+        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: pixel, height: 25)
+            .padding(.horizontal, DashboardColumns.gap)
     }
 
     private func segment<Extra: View>(_ label: String, _ value: String, raw: Double? = nil,

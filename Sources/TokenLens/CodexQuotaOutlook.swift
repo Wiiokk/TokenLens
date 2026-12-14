@@ -10,6 +10,7 @@ struct CodexQuotaOutlook: View {
     var explainsForecast = true
     var menu = false
     @Environment(\.locale) private var locale
+    @Environment(\.dashboardColumns) private var columns
     @Environment(UsageStore.self) private var store
     @ViewState private var local = CodexOutlookSlot()
     @ViewState private var wake: Date = .distantPast
@@ -66,56 +67,61 @@ struct CodexQuotaOutlook: View {
         let preparation = slot[boosted]
         let localUsage = store.codexLocalUsageAt(for: report)
         let asOf = max(now, wake, min(Date.now, max(input.observed, localUsage ?? .distantPast)))
+        let clock = max(asOf, Date.now)
         let key = Revision(reading: input, history: store.codexQuotaRevision, holding: next.pending != nil, boosted: boosted)
         return Group {
-            if !visible.window.expired(at: asOf), visible.window.resetsAt != nil {
-                let matching = preparation.forecast(for: visible)
-                // During the first Boost fit the last ordinary estimate retains its actual
-                // precision. An explicit Boost decision always supersedes this handoff.
-                let ordinary = boosted && matching == nil ? slot[false].forecast(for: visible) : nil
-                let forecast = matching ?? ordinary ?? .empty
+            if !visible.window.expired(at: clock), let reset = visible.window.resetsAt {
+                let reading = preparation.readout(for: visible, at: clock, fallback: boosted ? slot[false] : nil)
+                let forecast = reading.forecast
+                let estimate = reading.estimate
                 let syncing = preparation.syncing(reading: visible, revision: key.history)
-                let computing = matching == nil
-                let previous = preparation.previousEstimate(for: visible, at: asOf)
-                let estimate = previous ?? forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf)
-                let retained = estimate != nil && (previous != nil || syncing || ordinary != nil)
-                let highPrecision = boosted && (matching != nil || previous != nil) && estimate?.showsFractionalRemaining == true
+                let computing = reading.computing
+                let highPrecision = boosted && !reading.ordinary && estimate?.showsFractionalRemaining == true
                 let rawLabel = forecast.atMeasurement && !syncing ? "已与实测同步" :
-                    forecast.calibrationLabel(at: asOf, computing: computing, syncing: syncing)
-                let clock = max(asOf, Date.now)
+                    forecast.calibrationLabel(at: clock, computing: computing, syncing: syncing)
                 let recovery = slot.display.map { visible.window.usedPercent < $0.reading.window.usedPercent } ?? false
                 let urgent = !visible.isAccountWeekly || recovery || estimate != nil || forecast.waitingReason == .staleMeasurement ||
-                    forecast.estimate.map { asOf >= $0.validUntil } == true
+                    forecast.estimate.map { clock >= $0.validUntil } == true
                 let message = slot.message.updating(estimate == nil ? rawLabel : "", reading: visible, anchor: next.resetAnchor,
                                                     at: clock, immediate: urgent, computing: computing)
                 let label = message.text
-                let deadline = [estimate?.validUntil, previous.flatMap { _ in preparation.bridgeDeadline },
+                let deadline = [estimate?.validUntil, reading.bridgeDeadline,
                                 message.deadline].compactMap { $0 }.filter { $0 > asOf }.min()
                 let state = next.pending != nil ? "checking_log" : input.observed < visible.observed ? "older_log" :
-                    retained ? "last_estimate" : estimate != nil ? "estimated" : label
+                    reading.bridged ? "last_estimate" : estimate != nil ? "estimated" : label
                 let places = estimate.map {
                     QuotaNumberPlaces(measured: visible.window.remainingPercent, estimate: $0, locale: locale, boosted: highPrecision)
                 }
                 let presented = PresentedReading(measured: visible.window.remainingPercent, estimate: places?.displayedValue,
                     boost: boosted, estimateDigits: places?.fractionCount, state: state, direct: visible.direct,
                     observed: visible.observed, reset: visible.window.resetsAt)
-                VStack(alignment: .leading, spacing: compact ? 7 : 9) {
-                    CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
+                let summary = visible.isAccountWeekly && !expanded
+                let inline = summary && !menu && report.snapshot.windows.count == 1 && columns?.inlineContext == true
+                QuotaWindowLayout(inline: inline, compact: compact) {
+                    CodexQuotaGauge(window: visible.window, now: clock, measuredAt: visible.observed, estimate: estimate,
                                     showsCalibration: report.id == "codex" && visible.window.minutes == 10_080,
                                     boostEnabled: store.boost.enabled, showsHundredths: highPrecision,
                                     calibrationLabel: label,
-                                    syncingRequests: syncing, retainedEstimate: retained,
                                     compact: compact, showDetails: expanded)
                         .id(ReadoutScope(root: visible.root, account: visible.account, pool: visible.pool,
                                          window: visible.window.id, minutes: visible.window.minutes, resetAnchor: next.resetAnchor))
+                } context: {
                     // Reuse the LIVE expiry boundary so an open, idle panel loses its
                     // scenario on time without polling the account or the ledger.
-                    TimelineView(.explicit(StatusDot.refreshDates(last: forecast.lastActivity, presentedAt: asOf))) { _ in
+                    TimelineView(.explicit(StatusDot.refreshDates(last: forecast.lastActivity, presentedAt: clock))) { _ in
                         let clock = max(asOf, Date.now)
-                        let projection = forecast.projection(window: visible.window, observed: visible.observed,
-                                                             now: clock, remainingEstimate: retained ? nil : estimate?.remaining)
-                        if projection.outcome != nil {
-                            content(forecast, projection, at: clock)
+                        let projection = reading.projection(for: visible, at: clock)
+                        if summary {
+                            let evidence = WeeklyReadingSummary(window: visible.window, now: clock,
+                                                                estimate: estimate, calibration: label)
+                            WeeklyReadingContext(summary: evidence, reset: reset, inline: inline, boosted: boosted,
+                                hasOutlook: projection.outcome != nil && (projection.outcome != .exhausted || !inline)) {
+                                content(projection, at: clock)
+                            }
+                        } else if projection.outcome != nil {
+                            content(projection, at: clock)
+                        } else if !expanded && report.snapshot.windows.count > 1 {
+                            QuotaResetCaption(reset: reset)
                         }
                     }
                     if expanded {
@@ -123,8 +129,7 @@ struct CodexQuotaOutlook: View {
                             Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
                                 .font(.mono(10.5)).foregroundStyle(.secondary)
                         } else if let fit = forecast.estimate {
-                            Text("校准 \(fit.intervals) 段 · 验证 \(fit.validationIntervals) 段" +
-                                 (fit.validationError.map { " · 加权偏差 " + $0.formatted(.number.precision(.fractionLength(2))) + " 个百分点" } ?? ""))
+                            Text(calibrationDetail(fit))
                                 .font(.mono(10.5)).foregroundStyle(.secondary)
                         }
                     }
@@ -146,7 +151,7 @@ struct CodexQuotaOutlook: View {
                     }
                 }
             } else {
-                CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed,
+                CodexQuotaGauge(window: visible.window, now: clock, measuredAt: visible.observed,
                                 compact: compact, showDetails: expanded)
             }
         }
@@ -157,7 +162,9 @@ struct CodexQuotaOutlook: View {
             }
         }
         .task(id: next.pending?.until) {
-            guard !visible.isAccountWeekly, let until = next.pending?.until else { return }
+            guard let candidate = next.pending, !visible.isAccountWeekly ||
+                    candidate.reading.point.isRapidWeeklyDip(after: visible.point) else { return }
+            let until = candidate.until
             do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
             guard let current = slot.display, let pending = current.pending, pending.until == until else { return }
             slot.display = current.receiving(pending.reading, at: max(until, .now))
@@ -165,6 +172,12 @@ struct CodexQuotaOutlook: View {
         .task(id: key) {
             await prepare(key, for: next, accountSnapshot: accountSnapshot, at: asOf)
         }
+    }
+
+    private func calibrationDetail(_ fit: CodexQuotaEstimate) -> String {
+        let counts = "校准 \(fit.intervals) 段 · 验证 \(fit.validationIntervals) 段"
+        guard let error = fit.validationError else { return counts }
+        return counts + " · 加权偏差 " + error.formatted(.number.precision(.fractionLength(2))) + " 个百分点"
     }
 
     private func prepare(_ key: Revision, for next: CodexQuotaDisplay, accountSnapshot: CodexQuota?, at asOf: Date) async {
@@ -193,62 +206,65 @@ struct CodexQuotaOutlook: View {
         slot[key.boosted].receive(result, for: input, resetAnchor: next.resetAnchor, revision: key.history)
     }
 
-    private func content(_ forecast: CodexQuotaForecast, _ projection: CodexQuotaForecast.Projection, at now: Date) -> some View {
-        let tint: Color = switch projection.outcome {
-        case .beforeReset, .exhausted: Palette.series(1)
-        case .atReset, .steady: Vendor.openai.color
-        case nil: .secondary
+    @ViewBuilder
+    private func content(_ projection: CodexQuotaForecast.Projection, at now: Date) -> some View {
+        switch projection.outcome {
+        case .beforeReset(let end):
+            pace(.until(end), projection, at: now)
+        case .atReset(let remaining):
+            pace(.throughReset(remaining), projection, at: now)
+        case .steady:
+            Label("近期额度持平", systemImage: "equal").font(.mono(10))
+        case .exhausted:
+            Label("本窗口已用尽", systemImage: "hourglass.bottomhalf.filled").font(.mono(10))
+        case nil:
+            EmptyView()
         }
+    }
+
+    private func pace(_ scenario: QuotaPaceLine.Scenario, _ projection: CodexQuotaForecast.Projection,
+                      at now: Date) -> some View {
         let allowance = projection.budget.map {
             let unit = (window.resetsAt?.timeIntervalSince(now) ?? 0) < 3_600 ? "到重置可用 "
                 : projection.budgetUnit >= 86_400 ? "日均可用 " : "每小时可用 "
             return unit + Fmt.percent($0 / 100, digits: 1)
         }
-        let headline: String = switch projection.outcome {
-        case .beforeReset(let end): end <= now ? "估计接近用尽" : (menu ? "约 " : "按近期用量，约 ") + Self.duration(end.timeIntervalSince(now)) + "后用尽"
-        case .atReset(let remaining): "重置前预计余 " + Fmt.percent(remaining / 100, digits: 0)
-        case .steady: "近期额度持平"
-        case .exhausted: "本窗口已用尽"
-        case nil: allowance ?? "等待额度样本"
+        let basis: String
+        if let rate = projection.rate, let duration = projection.rateDuration {
+            let speed = (rate * 3600).formatted(.number.precision(.fractionLength(0...2)))
+            let method = projection.comparison?.smoothedRate == nil ? "平均" : "加权平均"
+            basis = "按近 " + Fmt.duration(duration) + method + "，每小时消耗 " + speed + " 个百分点"
+        } else {
+            basis = "按当前估余推算"
         }
-        let detail = explanation(forecast, projection, allowance: allowance)
         return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                if forecast.trace.count >= 3 {
-                    QuotaPaceTrace(points: forecast.trace, tint: tint)
-                        .frame(width: 28, height: 11).accessibilityHidden(true)
-                } else {
-                    Image(systemName: "hourglass").font(.system(size: 8, weight: .medium))
-                        .foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-                Text(headline).font(.mono(9.5, weight: .medium))
-                    .foregroundStyle(projection.outcome == nil ? .secondary : .primary)
+            QuotaPaceLine(comparison: projection.comparison, scenario: scenario, now: now, basis: basis)
+            if expanded && explainsForecast {
+                Text(basis + (allowance.map { " · " + $0 } ?? ""))
+                    .font(.mono(10.5)).foregroundStyle(.secondary)
             }
-            if expanded && explainsForecast, let detail { Text(detail).font(.mono(10.5)).foregroundStyle(.secondary) }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .help(detail ?? headline)
-        .accessibilityElement(children: .combine)
+        }.fixedSize(horizontal: false, vertical: true)
     }
+}
 
-    private static func duration(_ interval: TimeInterval) -> String {
-        let minutes = max(1, Int((interval / 60).rounded()))
-        let hours = minutes / 60
-        if hours >= 24 {
-            return "\(hours / 24) 天" + (hours % 24 == 0 ? "" : " \(hours % 24) 小时")
+/// Keep one gauge alive while changing the arrangement. In the wide case
+/// the two context rows occupy the space to the right of the 192 pt meter.
+struct QuotaWindowLayout<Gauge: View, Context: View>: View {
+    let inline: Bool
+    let compact: Bool
+    @ViewBuilder let gauge: () -> Gauge
+    @ViewBuilder let context: () -> Context
+
+    var body: some View {
+        let layout = inline ? AnyLayout(HStackLayout(spacing: 22))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 7 : 9))
+        layout {
+            gauge().frame(width: inline ? 192 : nil, alignment: .leading)
+            context()
         }
-        if hours == 0 { return "\(minutes) 分钟" }
-        return "\(hours) 小时" + (minutes % 60 == 0 ? "" : " \(minutes % 60) 分钟")
-    }
-
-    private func explanation(_ forecast: CodexQuotaForecast, _ projection: CodexQuotaForecast.Projection,
-                             allowance: String?) -> String? {
-        guard projection.outcome != nil, let rate = forecast.pointsPerSecond else { return nil }
-        let unit = projection.budgetUnit
-        let speed = (rate * unit).formatted(.number.precision(.fractionLength(1)))
-        let pace = "近 " + Self.duration(forecast.duration) + " · " + String(forecast.sampleCount) + " 次观测 · 净耗 " +
-            speed + (unit >= 86_400 ? " 点/天" : " 点/小时")
-        return pace + (allowance.map { " · " + $0 } ?? "")
+        // ViewThatFits measures ideal width before the pace label can shorten.
+        // A longer ETA must not push the entire set of controls to a new row.
+        .frame(idealWidth: inline ? 404 : (compact ? 192 : nil), maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -320,21 +336,52 @@ struct CodexOutlookPreparation {
     private var completed: (reading: CodexQuotaDisplay.Reading, anchor: Date?, revision: Int, value: CodexQuotaForecast)?
     private var pending: (reading: CodexQuotaDisplay.Reading, revision: Int)?
     // Keep the original receipt time and validity. Repeated polls cannot renew a held fraction.
-    private var lastFit: (reading: CodexQuotaDisplay.Reading, anchor: Date?, estimate: CodexQuotaEstimate)?
+    private var lastFit: (reading: CodexQuotaDisplay.Reading, anchor: Date?, forecast: CodexQuotaForecast)?
     private(set) var bridgeDeadline: Date?
 
+    /// A pending ledger revision is not a different balance. The number and its
+    /// time projection must use the same validated estimate throughout a refresh.
+    struct Readout: Equatable {
+        let forecast: CodexQuotaForecast
+        let estimate: CodexQuotaEstimate?
+        let computing: Bool
+        let ordinary: Bool
+        let bridged: Bool
+        let bridgeDeadline: Date?
+
+        func projection(for reading: CodexQuotaDisplay.Reading, at now: Date) -> CodexQuotaForecast.Projection {
+            forecast.projection(window: reading.window, observed: reading.observed, now: now,
+                                remainingEstimate: estimate?.remaining)
+        }
+    }
+
+    func readout(for reading: CodexQuotaDisplay.Reading, at now: Date,
+                 fallback: Self? = nil) -> Readout {
+        let current = forecast(for: reading)
+        let previous = previousEstimate(for: reading, at: now)
+        // Preserve the original activity timestamp during a corroborating integer step.
+        // A finished calculation (including a negative result) takes precedence.
+        let carried = previous == nil ? nil : lastFit?.forecast
+        let ordinary = current == nil && carried == nil ? fallback?.forecast(for: reading) : nil
+        let forecast = current ?? carried ?? ordinary ?? .empty
+        let estimate = previous ?? forecast.estimate?.displayable(against: reading.window.remainingPercent, at: now)
+        return Readout(forecast: forecast, estimate: estimate, computing: current == nil,
+                       ordinary: ordinary != nil, bridged: previous != nil || (ordinary != nil && estimate != nil),
+                       bridgeDeadline: previous == nil ? nil : bridgeDeadline)
+    }
+
     func previousEstimate(for reading: CodexQuotaDisplay.Reading, at now: Date) -> CodexQuotaEstimate? {
-        guard forecast(for: reading)?.estimate == nil, let fit = lastFit,
+        guard forecast(for: reading)?.estimate == nil, let fit = lastFit, let estimate = fit.forecast.estimate,
               reading.isAccountWeekly, reading.sameCycle(as: fit.reading, anchor: fit.anchor),
               reading.observed >= fit.reading.observed, reading.window.remainingPercent > 0,
               !reading.window.expired(at: now) else { return nil }
         let step = reading.window.usedPercent - fit.reading.window.usedPercent
         // A new whole-percent measurement may corroborate the previously inferred tenth.
         // Allow that handoff only when the estimate lies just below the new measurement.
-        guard step == 0 || (step == 1 && (0...0.5).contains(reading.window.remainingPercent - fit.estimate.remaining)),
+        guard step == 0 || (step == 1 && (0...0.5).contains(reading.window.remainingPercent - estimate.remaining)),
               now < (bridgeDeadline ?? reading.observed.addingTimeInterval(CodexQuotaForecast.Point.weeklyDipGrace))
         else { return nil }
-        return fit.estimate.displayable(against: reading.window.remainingPercent, at: now)
+        return estimate.displayable(against: reading.window.remainingPercent, at: now)
     }
 
     func forecast(for reading: CodexQuotaDisplay.Reading) -> CodexQuotaForecast? {
@@ -370,11 +417,11 @@ struct CodexOutlookPreparation {
             completed = (reading, resetAnchor, revision, value)
             pending = nil
             if let fit = value.estimate, reading.isAccountWeekly, fit.showsFractionalRemaining {
-                lastFit = (reading, resetAnchor, fit)
+                lastFit = (reading, resetAnchor, value)
                 bridgeDeadline = nil
             } else if let fit = lastFit, value.estimate == nil,
                       value.atMeasurement || value.waitingReason == .awaitingConfirmedWork || value.waitingReason == .smallChange,
-                      let activity = value.lastActivity, activity >= fit.estimate.lastWork,
+                      let activity = value.lastActivity, let lastWork = fit.forecast.estimate?.lastWork, activity >= lastWork,
                       previousEstimate(for: reading, at: reading.observed) != nil {
                 if bridgeDeadline == nil { bridgeDeadline = reading.observed.addingTimeInterval(CodexQuotaForecast.Point.weeklyDipGrace) }
             } else {
@@ -406,30 +453,6 @@ extension CodexQuotaForecast {
         case .unreliableValidation: return "回测偏差较大"
         case .staleMeasurement: return "等待新读数"
         case nil: return "额度样本不足"
-        }
-    }
-}
-
-private struct QuotaPaceTrace: View {
-    let points: [CodexQuotaForecast.Point]
-    let tint: Color
-
-    var body: some View {
-        Canvas { context, size in
-            guard let first = points.first, let last = points.last, last.date > first.date else { return }
-            let span = last.date.timeIntervalSince(first.date)
-            let delta = max(2, last.used - first.used)
-            func position(_ point: CodexQuotaForecast.Point) -> CGPoint {
-                CGPoint(x: 1 + (size.width - 2) * point.date.timeIntervalSince(first.date) / span,
-                        y: size.height - 2 - (size.height - 4) * (point.used - first.used) / delta)
-            }
-            var path = Path()
-            path.move(to: position(first))
-            for point in points.dropFirst() { path.addLine(to: position(point)) }
-            context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
-            let end = position(last)
-            context.fill(Path(ellipseIn: CGRect(x: end.x - 1.4, y: end.y - 1.4, width: 2.8, height: 2.8)),
-                         with: .color(tint))
         }
     }
 }

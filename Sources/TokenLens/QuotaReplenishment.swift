@@ -26,6 +26,7 @@ struct QuotaReplenishment: Sendable {
     private(set) var restored = 0.0
     private(set) var hasCoverage = false
     private(set) var breaks: Set<Date> = []
+    private(set) var retiredEchoes: Set<Date> = []
 
     init(history: [QuotaReading], interval: DateInterval) {
         guard let first = history.first, let account = first.account, !account.isEmpty,
@@ -102,7 +103,10 @@ struct QuotaReplenishment: Sendable {
                         (pool == CodexQuota.Pool.codex.rawValue && minutes == 10_080 && wasDirect &&
                          CodexQuota.Window.matchesWeeklyAccountReset(next.reset, deadline, at: date)))
                 }
-                if stale { continue }
+                if stale {
+                    retiredEchoes.insert(date)
+                    continue
+                }
             }
 
             // A deadline passing by itself is not an event. Require a fresh
@@ -159,6 +163,13 @@ struct QuotaReplenishment: Sendable {
                     Self.sameReset(lower.reset, next.reset) || (matches && matchesAnchor(lower.reset, at: lower.date))
                 }
                 let confirmed = pending.flatMap { lower -> QuotaReading? in
+                    // A matching account response can immediately confirm the
+                    // first new-cycle snapshot, even when its countdown drifted.
+                    if direct, !matches, pool == "codex", minutes == 10_080,
+                       lower.used == next.used,
+                       CodexQuota.Window.matchesWeeklyAccountReset(lower.reset, next.reset, at: lower.date) {
+                        return lower
+                    }
                     guard supportsDrop(lower),
                           date.timeIntervalSince(lower.date) >= CodexQuotaForecast.Point.briefDip else { return nil }
                     return lower

@@ -15,6 +15,14 @@ struct CodexQuotaForecast: Equatable, Sendable {
         static let weeklyDipLookback: TimeInterval = 7_200
         static let weeklyDipGrace: TimeInterval = 90
 
+        /// Concurrent weekly writers can be two steps apart for a single
+        /// callback. Direct reads and observations after a gap are authoritative.
+        func isRapidWeeklyDip(after earlier: Self) -> Bool {
+            let gap = date.timeIntervalSince(earlier.date)
+            return !direct && used.rounded() == used && earlier.used - used == 2 &&
+                gap > 0 && gap <= Self.briefDip
+        }
+
         func isIntegerLogDip(after earlier: Self, weekly: Bool = false) -> Bool {
             let gap = date.timeIntervalSince(earlier.date)
             return !direct && used.rounded() == used && earlier.used - used == 1 && gap > 0
@@ -26,6 +34,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
     let duration: TimeInterval
     let pointsPerSecond: Double?
     let trace: [Point]
+    var comparison: QuotaPaceComparison?
     var estimate: CodexQuotaEstimate?
     var atMeasurement = false
     var waitingReason: CodexQuotaEstimate.WaitingReason?
@@ -66,8 +75,13 @@ struct CodexQuotaForecast: Equatable, Sendable {
             // Discard a countdown writer's jittered timestamps while preserving the
             // surrounding calibration. Direct corrections and unverified cycles still reset it.
             let matchesReset = CodexQuota.Window.sameReset(row.reset, reset)
-            if !matchesReset, weeklyAnchor, row.direct != true,
-               CodexQuota.Window.matchesWeeklyAccountReset(row.reset, reset, at: row.date) { continue }
+            if !matchesReset, row.direct != true, report.id == "codex", minutes == 10_080 {
+                if weeklyAnchor && CodexQuota.Window.matchesWeeklyAccountReset(row.reset, reset, at: row.date) { continue }
+                // Only a still-valid retired window is an identifiable echo.
+                // An already expired date breaks the calibration sequence.
+                if !points.isEmpty, let old = row.reset, old > row.date,
+                   CodexQuota.Window.isOlderWeek(old, than: reset, at: row.date) { continue }
+            }
             guard matchesReset, row.used.isFinite, (0...100).contains(row.used) else {
                 points.removeAll(keepingCapacity: true)
                 ambiguous = false
@@ -92,6 +106,20 @@ struct CodexQuotaForecast: Equatable, Sendable {
             points.removeAll(keepingCapacity: true)
         }
         points.append(Point(date: snapshot.observedAt, used: window.usedPercent, direct: report.direct))
+        // Reconcile before training and fitting the pace. At this point the
+        // rows already share an account, window, and reset. Discard only an
+        // isolated log if the very next observation returns to the same level.
+        if report.id == "codex", minutes == 10_080, points.count >= 3 {
+            var write = 1
+            for i in 1..<(points.count - 1) {
+                if points[i].isRapidWeeklyDip(after: points[write - 1]),
+                   points[i + 1].used == points[write - 1].used,
+                   points[i + 1].date.timeIntervalSince(points[i].date) <= Point.briefDip { continue }
+                if write != i { points[write] = points[i] }
+                write += 1
+            }
+            points.removeSubrange(write..<(points.count - 1))
+        }
         // After a confirmed allowance restoration, usage from before the change still
         // belongs to history, but its slope and training intervals no longer describe this balance.
         var activityStart = start
@@ -135,7 +163,10 @@ struct CodexQuotaForecast: Equatable, Sendable {
                 points[$0].used > points[$0 - 1].used
             }.map { points[$0 - 1].date }
         }
-        return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace,
+        // The compact trace is decimated by observation count. Compare the
+        // original measurements by elapsed time before discarding them.
+        let comparison = (rate ?? 0) > 0 ? QuotaPaceComparison.trend(points, weekly: minutes == 10_080 && report.id == "codex") : nil
+        return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, comparison: comparison,
                     estimate: fit.estimate, atMeasurement: fit == .atMeasurement, waitingReason: fit.waitingReason, lastActivity: activity)
     }
 
@@ -184,6 +215,9 @@ struct CodexQuotaForecast: Equatable, Sendable {
         var budget: Double?
         var budgetUnit: TimeInterval = 3_600
         var outcome: Outcome?
+        var comparison: QuotaPaceComparison?
+        var rate: Double?
+        var rateDuration: TimeInterval?
         enum Outcome: Equatable { case beforeReset(Date), atReset(Double), steady, exhausted }
     }
 
@@ -206,11 +240,23 @@ struct CodexQuotaForecast: Equatable, Sendable {
         projection.budgetUnit = untilReset >= 86_400 ? 86_400 : 3_600
         projection.budget = remaining * min(1, projection.budgetUnit / untilReset)
         let maxAge = min(12 * 3_600, max(1_800, Double(window.minutes ?? 0) * 60 / 8))
-        guard now.timeIntervalSince(observed) <= maxAge, let rate = pointsPerSecond else { return projection }
+        guard now.timeIntervalSince(observed) <= maxAge, var rate = pointsPerSecond else { return projection }
         guard rate > 0 else {
             projection.outcome = .steady
             return projection
         }
+        projection.rateDuration = duration
+        if let comparison, comparison.current(at: now) {
+            projection.comparison = comparison
+            if let smoothed = comparison.smoothedRate {
+                rate = smoothed
+                projection.rateDuration = 2 * comparison.period
+            } else if comparison.recentRateIsReliable {
+                rate = comparison.recent / comparison.period
+                projection.rateDuration = comparison.period
+            }
+        }
+        projection.rate = rate
         let end = now.addingTimeInterval(remaining / rate)
         projection.outcome = end < reset ? .beforeReset(end) : .atReset(max(0, remaining - untilReset * rate))
         return projection

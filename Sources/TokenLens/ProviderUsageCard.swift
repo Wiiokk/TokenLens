@@ -38,8 +38,7 @@ struct CodexQuotaGauge: View {
     var boostEnabled = false
     var showsHundredths = false
     var calibrationLabel = "额度样本不足"
-    var syncingRequests = false
-    var retainedEstimate = false
+    @ViewState private var showingReading = false
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.motionDisabled) private var motionDisabled
     var compact = false
@@ -61,34 +60,50 @@ struct CodexQuotaGauge: View {
         return expired ? "已重置 · 等待新读数" : "重置 " + Fmt.quotaResetText(reset)
     }
 
+    private var title: String {
+        if window.minutes == 10_080 { return "每周剩余" }
+        if window.minutes == nil { return window.label + "剩余" }
+        return window.label.replacingOccurrences(of: "窗口", with: "剩余")
+    }
+
     private var readingHelp: String {
         var lines = ["上次实测 " + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
-        if let estimate { lines.append("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard)) }
+        if let estimate { lines.append("≈ 表示本机预估，已计入 " + String(estimate.requests) + " 次请求") }
         if showsHundredths { lines.append("Boost 显示本地估算到百分位，收到新的官方读数后会重新校准。") }
-        if retainedEstimate { lines.append("显示上次有效估余，等待最新记录校准") }
-        if syncingRequests { lines.append("正在同步请求记录") }
+        lines.append("点击查看读数依据和可用额度")
         lines.append(resetText)
         return lines.joined(separator: "\n")
     }
 
     var body: some View {
+        let places = QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate,
+                                       locale: locale, boosted: showsHundredths)
         VStack(alignment: .leading, spacing: compact ? 3 : 5) {
-            if !compact { Text(window.label).font(.mono(10, weight: .semibold)) }
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                if compact { Text(window.label).font(.mono(10.5, weight: .semibold)) }
-                Group {
-                    if expired { Text("待更新") }
-                    else {
-                        readout(estimate: estimate)
+            Button { showingReading.toggle() } label: {
+                HStack(spacing: 3) {
+                    Text(title)
+                        .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.82)
+                    Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Spacer(minLength: 1)
+                    Group {
+                        if expired { Text("待更新").foregroundStyle(.secondary) }
+                        else { readout(places: places) }
                     }
+                    .font(.mono(compact ? 18 : 23, weight: .semibold)).monospacedDigit()
+                    .layoutPriority(1)
                 }
-                .font(.mono(compact ? 18 : 23, weight: .semibold)).monospacedDigit()
-                .help(readingHelp)
-                if !expired {
-                    Text(estimate == nil ? "实测剩余" : retainedEstimate ? "上次估余" : "估余")
-                        .font(.mono(10, weight: .medium))
-                        .foregroundStyle(estimate == nil ? Color.secondary : estimateColor)
-                }
+                .frame(maxWidth: compact ? 192 : .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(readingHelp)
+            .accessibilityLabel(title)
+            .accessibilityValue(expired ? "待更新" : (estimate == nil ? "实测 " : "预估 ") + places.label)
+            .accessibilityHint("查看读数依据和额度分配建议")
+            .popover(isPresented: $showingReading) {
+                QuotaReadingInfo(window: window, now: now, measuredAt: measuredAt, estimate: estimate,
+                                 hundredths: showsHundredths, calibration: showsCalibration ? calibrationLabel : "")
             }
             MeterBar(fraction: expired ? 0 : remaining / 100, color: color, height: compact ? 3 : 4)
                 .frame(maxWidth: compact ? 192 : .infinity)
@@ -111,23 +126,26 @@ struct CodexQuotaGauge: View {
             if showDetails {
                 Text(resetText)
                     .font(.mono(9)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if showsCalibration && !expired && window.remainingPercent > 0 && estimate == nil {
-                    Text(calibrationLabel)
-                        .font(.mono(10)).foregroundStyle(.secondary)
-                        .contentTransition(.opacity)
-                        .animation(reducedMotion || motionDisabled ? nil : .easeOut(duration: 0.16), value: calibrationLabel)
+                let waiting = showsCalibration && !expired && window.remainingPercent > 0 && estimate == nil
+                let sampling = waiting && WeeklyReadingSummary.isSampling(window: window, now: now, calibration: calibrationLabel)
+                ZStack(alignment: .leading) {
+                    if sampling {
+                        QuotaSamplingHint(kind: .codex, compact: compact)
+                    } else if waiting {
+                        Text(calibrationLabel)
+                            .font(.mono(10)).foregroundStyle(.secondary)
+                            .contentTransition(.opacity)
+                            .animation(reducedMotion || motionDisabled ? nil : .easeOut(duration: 0.16), value: calibrationLabel)
+                    }
                 }
+                .quotaSamplingTransition(active: sampling)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
-    private var estimateColor: Color { boostEnabled ? BoostStyle.tint : color }
-
-    @ViewBuilder private func readout(estimate: CodexQuotaEstimate?) -> some View {
-        let places = QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate,
-                                       locale: locale, boosted: showsHundredths)
+    @ViewBuilder private func readout(places: QuotaNumberPlaces) -> some View {
         if boostEnabled && places.estimated {
             let format = FloatingPointFormatStyle<Double>.number.grouping(.never)
                 .precision(.fractionLength(places.fractionCount)).locale(locale)

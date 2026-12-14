@@ -3,21 +3,28 @@ import SwiftUI
 /// Identity, one or more true windows, and controls. At smaller widths controls move
 /// alongside the identity instead of shrinking the meter and the official readout.
 struct AllowanceLayout<Identity: View, Rows: View, Controls: View>: View {
+    @Environment(\.dashboardColumns) private var columns
+    @Environment(\.pixelLength) private var pixel
     @ViewBuilder let identity: () -> Identity
     @ViewBuilder let rows: () -> Rows
     @ViewBuilder let controls: () -> Controls
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 15) {
-                identity().frame(maxWidth: 165, alignment: .leading)
-                Divider().frame(height: 26)
+            HStack(spacing: 0) {
+                if let columns {
+                    identity().padding(.trailing, 12)
+                        .frame(width: columns.allowanceLead(pixel: pixel), alignment: .leading)
+                } else {
+                    identity().frame(maxWidth: 165, alignment: .leading)
+                    Divider().frame(height: 26).padding(.horizontal, 15)
+                }
                 rows()
-                controls()
+                controls().padding(.leading, 15)
             }
             VStack(alignment: .leading, spacing: 8) {
                 HStack { identity(); Spacer(minLength: 6); controls() }
-                rows()
+                rows().environment(\.dashboardColumns, nil)
             }
         }
     }
@@ -135,9 +142,8 @@ struct AntigravityAllowance: View {
     }
 
     private func meter(_ snapshot: AntigravityQuota, _ item: AntigravityQuota.Bucket, now: Date) -> some View {
-        let fit = store.antigravityPace.values[item.id]
-        let valid = fit?.observed == snapshot.observed && store.antigravityQuotaError == nil
-        return AntigravityMeter(snapshot: snapshot, item: item, fit: valid ? fit : nil, now: now,
+        let assessment = store.antigravityQuotaError == nil ? store.antigravityPace.assessment(for: snapshot, bucket: item) : nil
+        return AntigravityMeter(snapshot: snapshot, item: item, assessment: assessment, now: now,
                                 expanded: expanded, menu: !showsHistory)
             .id([snapshot.accountKey ?? "", item.id, item.reset.map { String($0.timeIntervalSince1970) } ?? ""])
     }
@@ -146,14 +152,14 @@ struct AntigravityAllowance: View {
 private struct AntigravityMeter: View {
     let snapshot: AntigravityQuota
     let item: AntigravityQuota.Bucket
-    let fit: AntigravityPace?
+    let assessment: AntigravityPace.Assessment?
     let now: Date
     let expanded: Bool
     let menu: Bool
 
     var body: some View {
         let dates = [item.reset, snapshot.observed.addingTimeInterval(3600),
-                     fit?.lastConsumption.addingTimeInterval(StatusDot.liveWindow)]
+                     assessment?.lastConsumption.addingTimeInterval(StatusDot.liveWindow)]
             .compactMap { $0 }.filter { $0 > now }.sorted()
         TimelineView(.explicit([now] + dates)) { _ in
             content(at: max(now, Date.now))
@@ -165,6 +171,9 @@ private struct AntigravityMeter: View {
         let stale = snapshot.isStale(at: date)
         let available = !item.disabled && !expired
         let fraction = available ? item.fraction : nil
+        let sampling = assessment?.isSampling(at: date) == true
+        let fit = assessment?.fit
+        let outcome = fit?.projection(at: date)
         let tint: Color = stale ? .secondary : (fraction ?? 1) <= 0.1 ? Palette.critical :
             (fraction ?? 1) <= 0.3 ? Palette.warning : StatusDot.labelColor
         return VStack(alignment: .leading, spacing: 4) {
@@ -182,8 +191,18 @@ private struct AntigravityMeter: View {
                 MeterBar(fraction: fraction, color: tint, height: 3).frame(maxWidth: menu ? 192 : 216)
                     .accessibilityHidden(true)
             }
-            if available && !stale, let fit, let outcome = fit.projection(at: date) {
-                Text(scenario(outcome, at: date)).font(.mono(10, weight: .medium))
+            if available && !stale && (sampling || outcome != nil) {
+                ZStack(alignment: .leading) {
+                    if sampling {
+                        QuotaSamplingHint(kind: .antigravity, compact: menu)
+                    } else if let fit, let outcome {
+                        let rate = fit.pointsPerHour.formatted(.number.precision(.fractionLength(0...2)))
+                        QuotaPaceLine(comparison: fit.comparison, scenario: scenario(outcome), now: date,
+                                      basis: "按近期加权平均，每小时消耗 " + rate + " 个百分点")
+                            .transition(.opacity)
+                    }
+                }
+                .quotaSamplingTransition(active: sampling)
             }
             if expanded, available {
                 if item.reset == nil { Text("重置时间未上报").font(.mono(10)).foregroundStyle(.secondary) }
@@ -222,12 +241,10 @@ private struct AntigravityMeter: View {
         }
     }
 
-    private func scenario(_ outcome: AntigravityPace.Projection, at date: Date) -> String {
+    private func scenario(_ outcome: AntigravityPace.Projection) -> QuotaPaceLine.Scenario {
         switch outcome {
-        case .exhausts(let end):
-            return end > date ? "按近期用量，约 " + Fmt.shortDuration(end.timeIntervalSince(date)) + " 后用尽" : "估计接近用尽"
-        case .remainingAtReset(let remaining):
-            return "重置前预计余 " + Fmt.percent(remaining / 100, digits: 1)
+        case .exhausts(let end): .until(end)
+        case .remainingAtReset(let remaining): .throughReset(remaining)
         }
     }
 }

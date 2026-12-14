@@ -153,6 +153,13 @@ struct CodexQuotaForecastTests {
             return .build(report: report, window: window, root: "/test", readings: rows, at: end)
         }
         let history = [row(2_400, 30), row(1_200, 33), row(95, 35), row(70, 34), row(60, 34), row(45, 35)]
+        let initial = [row(2_400, 30), row(1_200, 33), row(2, 36)]
+        let replayed = weekly(36, initial + [row(1.791, 34), row(1.056, 36)])
+        #expect(replayed.trace.map(\.used) == [30, 33, 36, 36, 36])
+        #expect(replayed.pointsPerSecond != nil)
+        #expect(weekly(36, initial + [row(1.791, 34, direct: true)]).pointsPerSecond == nil)
+        #expect(weekly(36, initial + [row(1.791, 34), row(1, 34)]).pointsPerSecond == nil)
+        #expect(weekly(37, initial + [row(1.791, 34)]).pointsPerSecond == nil)
         let delayed = [row(2_400, 30), row(1_200, 33), row(155, 35), row(42, 34), row(21, 35, direct: true)]
         #expect(weekly(36, delayed).trace.map(\.used) == [30, 33, 35, 35, 36])
         let trend = weekly(36, history)

@@ -111,6 +111,49 @@ struct CodexQuotaDisplayTests {
         #expect(holding.receiving(corroborated, at: corroborated.observed).reading == corroborated)
     }
 
+    @Test func singleRapidWeeklyDipWaitsForOnlyOneCallback() throws {
+        let first = reading(used: 36)
+        let dip = reading(0.209, used: 34)
+        let held = CodexQuotaDisplay(first).receiving(dip, at: dip.observed)
+        let until = try #require(held.pending?.until)
+        #expect(held.reading == first)
+        #expect(held.receiving(dip, at: until).reading == dip)
+        let recovery = reading(0.944, used: 36)
+        #expect(held.receiving(recovery, at: recovery.observed).reading == recovery)
+        for next in [reading(1, used: 34), reading(1, used: 34, direct: true),
+                     reading(1, used: 34, reset: 999), reading(1, used: 0)] {
+            #expect(held.receiving(next, at: next.observed).reading == next)
+        }
+        let direct = reading(0.1, used: 34, direct: true)
+        #expect(CodexQuotaDisplay(first).receiving(direct, at: direct.observed).reading == direct)
+    }
+
+    @Test func ledgerRefreshDoesNotChangeTheReadoutOrExhaustionTime() throws {
+        let input = reading(used: 60, reset: 86_400)
+        var good = CodexQuotaForecast(sampleCount: 30, duration: 1800, pointsPerSecond: 0.005, trace: [])
+        good.estimate = .init(remaining: 39.7, anchor: origin, lastWork: origin, intervals: 4, requests: 3,
+                              validUntil: origin.addingTimeInterval(150), weeklyCalibrationPoints: 2)
+        good.lastActivity = origin
+        var state = CodexOutlookPreparation()
+        state.receive(good, for: input, resetAnchor: input.window.resetsAt, revision: 0)
+        let initial = state.readout(for: input, at: origin)
+        #expect(initial.projection(for: input, at: origin).outcome == .beforeReset(origin.addingTimeInterval(7_940)))
+        for revision in 1...85 {
+            state.receive(nil, for: input, resetAnchor: input.window.resetsAt, revision: revision)
+            #expect(state.syncing(reading: input, revision: revision))
+            let refreshing = state.readout(for: input, at: origin)
+            #expect(refreshing == initial)
+            state.receive(good, for: input, resetAnchor: input.window.resetsAt, revision: revision)
+            #expect(state.readout(for: input, at: origin) == initial)
+        }
+        let warming = CodexOutlookPreparation().readout(for: input, at: origin, fallback: state)
+        #expect(warming.ordinary && warming.estimate == initial.estimate)
+        #expect(warming.projection(for: input, at: origin) == initial.projection(for: input, at: origin))
+        #expect(state.readout(for: input, at: origin.addingTimeInterval(150)).estimate == nil)
+        #expect(state.readout(for: reading(used: 60, reset: 99_000), at: origin).estimate == nil)
+        #expect(state.readout(for: reading(used: 60, reset: 86_400, account: "b"), at: origin).estimate == nil)
+    }
+
     @Test func aPreviouslySupportedTenthCanBridgeAWholePointWhileWorkCatchesUp() throws {
         let base = reading(0, used: 9)
         let official = reading(20, used: 10, direct: true, lastDirect: 20)
@@ -123,6 +166,8 @@ struct CodexQuotaDisplayTests {
         #expect(state.previousEstimate(for: official, at: official.observed)?.remaining == 89.9)
         state.select(official)
         #expect(state.forecast(for: official) == nil)
+        let bridge = state.readout(for: official, at: official.observed)
+        #expect(bridge.bridged && bridge.estimate?.remaining == 89.9 && bridge.forecast == good)
         var idle = CodexQuotaForecast.empty
         idle.waitingReason = .awaitingConfirmedWork
         idle.lastActivity = receipt

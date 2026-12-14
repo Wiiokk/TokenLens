@@ -65,11 +65,27 @@ struct CodexQuotaDisplay: Equatable {
            (next.observed < reading.observed || (next.observed == reading.observed && reading.direct && !next.direct)) {
             return self
         }
+        if !next.direct, next.isAccountWeekly, reading.isAccountWeekly,
+           next.root == reading.root, next.account == reading.account, next.window.id == reading.window.id,
+           CodexQuota.Window.isOlderWeek(next.window.resetsAt, than: resetAnchor, at: next.observed),
+           !(next.lastDirect.map { $0 > reading.observed && next.lastDirectUsed != nil } ?? false) {
+            return self
+        }
         let accepted = Self(accepting: next, anchor: sameCycle ? resetAnchor : next.window.resetsAt)
         // The account response and a newer session envelope can arrive in the same refresh.
         // Honor an agreeing account measurement made after the last displayed reading.
         if sameCycle, next.isAccountWeekly, let confirmation = next.lastDirect, confirmation > reading.observed,
            confirmation <= next.observed, next.lastDirectUsed == next.window.usedPercent { return accepted }
+        if sameCycle, next.isAccountWeekly, next.point.isRapidWeeklyDip(after: reading.point),
+           !reading.window.expired(at: now), !next.window.expired(at: now) {
+            // Wait at most one brief callback interval. A second lower reading,
+            // changed cycle or account response must pass through immediately.
+            let until = next.observed.addingTimeInterval(CodexQuotaForecast.Point.briefDip)
+            guard now < until, pending == nil || pending?.reading == next else { return accepted }
+            var holding = self
+            holding.pending = Pending(reading: next, until: until)
+            return holding
+        }
         guard sameCycle, next.account != nil, next.isAccountWeekly || next.lastDirect == reading.lastDirect,
               !reading.window.expired(at: now), !next.window.expired(at: now),
               next.point.isIntegerLogDip(after: reading.point, weekly: next.isAccountWeekly) else { return accepted }

@@ -16,7 +16,7 @@ struct HomeAllowanceCard: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            GlassCard(padding: 10, spacing: 8) {
+            GlassCard(padding: DashboardColumns.allowanceInset, spacing: 8) {
                 AllowanceLayout {
                     identity(now: context.date)
                 } rows: {
@@ -71,8 +71,10 @@ struct HomeAllowanceCard: View {
                     else { await store.reload() }
                 }
             } label: {
-                if isChatGPT && store.readingAccountLimits { ProgressView().controlSize(.mini) }
-                else { Image(systemName: "arrow.clockwise") }
+                Group {
+                    if isChatGPT && store.readingAccountLimits { ProgressView().controlSize(.mini) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }.frame(width: 15, height: 15)
             }
             .buttonStyle(.plain)
             .disabled(isChatGPT ? store.readingAccountLimits || !settings.codexEnabled || store.isDemo : store.isLoading)
@@ -116,14 +118,16 @@ struct HomeAllowanceCard: View {
                 emptyState(settings.codexEnabled ? (store.currentAccountLimits == nil ? "暂无快照，可刷新账户额度" : "账户未返回额度池") : "Codex 数据源已关闭")
             }
         } else if store.plan.active && (store.plan.session != nil || store.plan.week != nil) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 20) {
-                    claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now).frame(minWidth: 173)
-                    claudeWindow("每周额度", store.plan.week, resetKnown: store.plan.weekResetKnown, now: now).frame(minWidth: 173)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now)
-                    claudeWindow("每周额度", store.plan.week, resetKnown: store.plan.weekResetKnown, now: now)
+            ClaudePaceGroup { session, weekly in
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 20) {
+                        claudeWindow("5 小时窗口", store.plan.session, pace: session, resetKnown: true, now: now).frame(minWidth: 173)
+                        claudeWindow("每周额度", store.plan.week, pace: weekly, resetKnown: store.plan.weekResetKnown, now: now).frame(minWidth: 173)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        claudeWindow("5 小时窗口", store.plan.session, pace: session, resetKnown: true, now: now)
+                        claudeWindow("每周额度", store.plan.week, pace: weekly, resetKnown: store.plan.weekResetKnown, now: now)
+                    }
                 }
             }
         } else {
@@ -171,7 +175,7 @@ struct HomeAllowanceCard: View {
         CodexQuotaOutlook(report: report, window: window, now: now, compact: true, expanded: expanded)
     }
 
-    private func claudeWindow(_ title: String, _ window: PlanWindow?, resetKnown: Bool, now: Date) -> some View {
+    private func claudeWindow(_ title: String, _ window: PlanWindow?, pace: ClaudeQuotaPace?, resetKnown: Bool, now: Date) -> some View {
         let official = window?.source == .official
         let expired = (window?.end.map { $0 <= now } ?? false) ||
             (official && store.plan.officialAt.map { !(0..<3600).contains(now.timeIntervalSince($0)) } == true)
@@ -186,8 +190,11 @@ struct HomeAllowanceCard: View {
         let remaining = window?.share.map { min(1, max(0, 1 - $0)) }
         let note = expanded && !expired ? source + " · " + reset :
             official && store.plan.officialFromDesktop && !missingReset && !expired ? "预计" + reset : reset
-        return windowStrip(title, share: expired ? nil : remaining, basis: basis,
-                           reset: window == nil ? "" : note, extra: detail, expired: expired, meterUsage: window?.share)
+        return VStack(alignment: .leading, spacing: 3) {
+            windowStrip(title, share: expired ? nil : remaining, basis: basis,
+                        reset: window == nil ? "" : note, extra: detail, expired: expired, meterUsage: window?.share)
+            if official && !expired { ClaudePaceReadout(pace: pace, compact: false) }
+        }
     }
 
     private func sourceNote(now: Date) -> String {
@@ -216,6 +223,18 @@ struct HomeAllowanceCard: View {
                 Text(plan + (account.map { " · 账户 " + String($0.prefix(6)) } ?? "") + (date.map { " · 读取于 " + $0.formatted(date: .abbreviated, time: .standard) } ?? ""))
                     .font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary)
             } else if store.plan.active {
+                if let usage = store.account.usage, store.plan.opusWeek != nil || store.plan.sonnetWeek != nil {
+                    ClaudePaceGroup(modelWindows: true) { opus, sonnet in
+                        VStack(alignment: .leading, spacing: 6) {
+                            if store.plan.opusWeek != nil, let value = usage.sevenDayOpus {
+                                modelWeek("Opus", value, pace: opus)
+                            }
+                            if store.plan.sonnetWeek != nil, let value = usage.sevenDaySonnet {
+                                modelWeek("Sonnet", value, pace: sonnet)
+                            }
+                        }
+                    }
+                }
                 claudeValue
             }
             if let coverageNote {
@@ -223,6 +242,31 @@ struct HomeAllowanceCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             actions
+        }
+    }
+
+    private func modelWeek(_ name: String, _ value: OfficialUsage.Window, pace: ClaudeQuotaPace?) -> some View {
+        let used = value.percent / 100, reset = value.resetsAt
+        let now = Date.now
+        let expired = reset.map { $0 <= now } == true ||
+            store.plan.officialAt.map { !(0..<3600).contains(now.timeIntervalSince($0)) } == true
+        let remaining = max(0, min(1, 1 - used))
+        return HStack(spacing: 12) {
+            Text(name + " 每周剩余").font(.mono(10.5, weight: .semibold))
+                .frame(width: 96, alignment: .leading)
+            if expired {
+                Text("待更新").font(.mono(10)).foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .trailing, spacing: 3) {
+                    RollingNumber(Fmt.quotaPercentage(remaining), value: remaining, counting: Fmt.quotaPercentage)
+                        .font(.mono(12, weight: .semibold)).monospacedDigit()
+                    MeterBar(fraction: remaining, color: meterColor(used), height: 3).accessibilityHidden(true)
+                }.frame(width: 72)
+                ClaudePaceReadout(pace: pace, compact: true)
+                Spacer(minLength: 0)
+                Text(reset.map { "重置 " + Fmt.quotaResetText($0) } ?? "重置时间未上报")
+                    .font(.mono(10)).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -286,11 +330,7 @@ struct HomeAllowanceCard: View {
         if store.plan.officialFromDesktop {
             return "Claude 桌面额度快照 · 重置时间为估算"
         }
-        if store.plan.officialAt != nil {
-            let limits = [store.plan.opusWeek.map { "Opus 周限额 " + Fmt.percent($0, digits: 0) },
-                          store.plan.sonnetWeek.map { "Sonnet 周限额 " + Fmt.percent($0, digits: 0) }].compactMap { $0 }
-            return limits.isEmpty ? nil : limits.joined(separator: " · ")
-        }
+        if store.plan.officialAt != nil { return nil }
         return "当前为本机估算 · 未覆盖网页与 App 对话"
     }
 }

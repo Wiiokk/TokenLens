@@ -375,15 +375,17 @@ struct MenuBarPanel: View {
         return VStack(alignment: .leading, spacing: 6) {
             sectionTitle("CLAUDE " + p.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本期 %.1f× 订阅费", p.multiple) : nil, numeric: p.multiple)
             TimelineView(.periodic(from: .now, by: 60)) { context in
-                HStack(alignment: .top, spacing: 12) {
-                    gauge("5 小时", p.session, now: max(.now, context.date))
-                    gauge("本周", p.week, now: max(.now, context.date))
+                ClaudePaceGroup { session, weekly in
+                    HStack(alignment: .top, spacing: 12) {
+                        gauge("5 小时", p.session, pace: session, now: max(.now, context.date))
+                        gauge("本周", p.week, pace: weekly, now: max(.now, context.date))
+                    }
                 }
             }
         }
     }
 
-    private func gauge(_ title: String, _ w: PlanWindow?, now: Date) -> some View {
+    private func gauge(_ title: String, _ w: PlanWindow?, pace: ClaudeQuotaPace?, now: Date) -> some View {
         let expired = w?.end.map { $0 <= now } == true ||
             (w?.source == .official && store.plan.officialAt.map { !(0..<3600).contains(now.timeIntervalSince($0)) } == true)
         let remaining = w?.share.map { max(0, min(1, 1 - $0)) }
@@ -404,6 +406,7 @@ struct MenuBarPanel: View {
                 let resetLabel = w?.source == .official && store.plan.officialFromDesktop ? "预计重置 " : "重置 "
                 Text(w?.end.map { resetLabel + Fmt.quotaResetText($0) } ?? "重置时间未上报")
                     .font(.mono(10)).foregroundStyle(.secondary)
+                if w?.source == .official { ClaudePaceReadout(pace: pace, compact: true) }
             } else {
                 Text(w != nil ? "仅本机记录" : store.plan.officialAt == nil ? "暂无活动" : "未上报")
                     .font(.mono(10)).foregroundStyle(.secondary)

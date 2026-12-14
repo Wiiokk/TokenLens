@@ -93,6 +93,15 @@ struct CodexQuota: Equatable, Sendable, Codable {
                 && observed >= max(local, official).addingTimeInterval(-7 * 86_400)
         }
 
+        /// A late session can still be writing the previous week after an early
+        /// reset. Compare deadlines only within one account, pool and window.
+        /// Small countdown discrepancies and future cycles are not evidence.
+        static func isOlderWeek(_ candidate: Date?, than active: Date?, at observed: Date) -> Bool {
+            guard let candidate, let active else { return false }
+            return active.timeIntervalSince(candidate) > 90 && active > observed &&
+                active.timeIntervalSince(observed) <= 7 * 86_400 + 2
+        }
+
         func expired(at now: Date) -> Bool { resetsAt.map { $0 <= now } ?? false }
     }
 
@@ -105,6 +114,13 @@ struct CodexQuota: Equatable, Sendable, Codable {
     private(set) var limitID: String? = nil
     var poolID: String { limitID ?? Pool.codex.rawValue }
     var pool: Pool? { Pool(rawValue: poolID) }
+
+    func isOlderWeek(than other: Self) -> Bool {
+        guard pool == .codex, other.pool == .codex, let accountKey, accountKey == other.accountKey,
+              let local = windows.first(where: { $0.minutes == 10_080 }),
+              let active = other.windows.first(where: { $0.id == local.id && $0.minutes == 10_080 }) else { return false }
+        return Window.isOlderWeek(local.resetsAt, than: active.resetsAt, at: max(observedAt, other.observedAt))
+    }
 
     /// Caller selected this account and pool. Keep the log's measured usage and
     /// timestamp, with the account's fixed reset as the identity of the weekly fit.
