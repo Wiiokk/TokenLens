@@ -30,16 +30,16 @@ struct NativeRangeTests {
         }
 
         for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
-            for compact in [true, false] {
+            for windowWidth: CGFloat in [960, 1077, 1380] {
                 store.select(.month)
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: compact ? 960 : 1260, height: 620),
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: windowWidth, height: 620),
                                       styleMask: [.titled, .resizable], backing: .buffered, defer: false)
                 window.appearance = NSAppearance(named: appearance)
                 window.toolbarStyle = .unified
-                let host = NSHostingView(rootView: RangePicker(compact: compact).environment(settings).environment(store))
+                let host = NSHostingView(rootView: RangePicker().environment(settings).environment(store))
                 let first = host.fittingSize
-                let expectedWidth: ClosedRange<CGFloat> = compact ? 310...330 : 340...360
-                #expect(expectedWidth.contains(first.width))
+                #expect((364...368).contains(first.width))
+                #expect((35...37).contains(first.height))
                 host.setFrameSize(first)
                 let fixture = RangeToolbarFixture(host: host)
                 let bar = NSToolbar(identifier: "RangeSizing")
@@ -52,14 +52,14 @@ struct NativeRangeTests {
                 let cell = try #require(control.cell as? NSSegmentedCell)
                 let items = try #require(cell.accessibilityChildren() as? [NSAccessibilityProtocol])
                 #expect(host.fittingSize == first)
-                #expect(control.controlSize == (compact ? .regular : .large))
+                #expect(control.controlSize == .extraLarge)
                 for index in [0, 3, 2, 1, 4] {
                     _ = items[index].accessibilityPerformPress()
                     host.layoutSubtreeIfNeeded()
                     window.layoutIfNeeded()
                     #expect(store.range == TimeRange.allCases[index])
                     #expect(host.fittingSize == first)
-                    #expect(control.controlSize == (compact ? .regular : .large))
+                    #expect(control.controlSize == .extraLarge)
                 }
             }
         }
@@ -73,23 +73,24 @@ struct NativeRangeTests {
         window.contentView?.addSubview(control)
         var actions: [TimeRange] = []
         let collect = { (range: TimeRange) in actions.append(range) }
-        control.apply(.week, compact: true, activate: collect)
+        control.apply(.week, activate: collect)
         control.sizeToFit()
         #expect(control.segmentCount == TimeRange.allCases.count)
         #expect(control.borderShape == .capsule)
         #if compiler(>=6.4)
         if #available(macOS 27, *) { #expect(control.role == .tabs) }
         #endif
-        let compactSize = control.intrinsicContentSize
-        control.apply(.week, compact: false, activate: collect)
-        #expect(control.intrinsicContentSize.width > compactSize.width)
+        #expect(control.font?.pointSize == 13)
+        for segment in 0..<control.segmentCount {
+            #expect(control.width(forSegment: segment) == 55)
+        }
         let cell = try #require(control.cell as? NSSegmentedCell)
         let segments = try #require(cell.accessibilityChildren())
         let custom = try #require(segments.last as? NSAccessibilityProtocol)
         _ = custom.accessibilityPerformPress()
         #expect(actions == [.custom])
         #expect(TimeRange.allCases[control.selectedSegment] == .week)
-        control.apply(.custom, compact: false, activate: collect)
+        control.apply(.custom, activate: collect)
         _ = custom.accessibilityPerformPress()
         _ = custom.accessibilityPerformPress()
         #expect(actions == [.custom, .custom, .custom])
@@ -104,7 +105,7 @@ struct NativeRangeTests {
         _ = NSApplication.shared
         let control = NativeRangeSegments.make()
         var actions: [TimeRange] = []
-        control.apply(.all, compact: true) { actions.append($0) }
+        control.apply(.all) { actions.append($0) }
         func key(_ code: UInt16, _ characters: String) throws {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                                        timestamp: 0, windowNumber: 0, context: nil,

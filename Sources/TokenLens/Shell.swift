@@ -46,21 +46,19 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
 }
 
 struct RangePicker: View {
-    let compact: Bool
     @Environment(UsageStore.self) private var store
     @ViewState private var editing = false
 
     var body: some View {
-        RangeSegments(range: store.range, compact: compact) { range in
+        RangeSegments(range: store.range) { range in
             if range == .custom { editing = true }
             else { store.select(range) }
         }
-        // Apply the size to SwiftUI as well so the toolbar never supplies extraLarge on first attachment.
-        .controlSize(compact ? .regular : .large)
+        // Keep SwiftUI and the native tabs at the same size on first attachment and selection.
+        .controlSize(.extraLarge)
         .fixedSize()
-        // AppKit supplies the tab's optical inset. The glass follows its fitting
-        // rect so the leading and trailing caps have the same clearance as the top.
-        .padding(1)
+        // The native tabs supply the vertical inset. Center the glass ends around the end tabs.
+        .padding(.horizontal, 1.5)
         .lensSurface(in: Capsule())
         .popover(isPresented: $editing, arrowEdge: .bottom) { CustomPeriodEditor(period: store.customPeriod) }
     }
@@ -69,17 +67,16 @@ struct RangePicker: View {
 /// A target/action control also reports clicks on the already-selected custom range.
 private struct RangeSegments: NSViewRepresentable {
     let range: TimeRange
-    let compact: Bool
     let activate: (TimeRange) -> Void
 
     func makeNSView(context: Context) -> NativeRangeSegments {
         let control = NativeRangeSegments.make()
-        control.apply(range, compact: compact, activate: activate)
+        control.apply(range, activate: activate)
         return control
     }
 
     func updateNSView(_ control: NativeRangeSegments, context: Context) {
-        control.apply(range, compact: compact, activate: activate)
+        control.apply(range, activate: activate)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NativeRangeSegments, context: Context) -> CGSize? {
@@ -90,7 +87,6 @@ private struct RangeSegments: NSViewRepresentable {
 final class NativeRangeSegments: NSSegmentedControl {
     private var applied: TimeRange = .month
     private var keyboardRange: TimeRange?
-    private var measuredSize: NSControl.ControlSize?
     private let motion = SelectionMotion()
     private var activate: ((TimeRange) -> Void)?
 
@@ -105,29 +101,20 @@ final class NativeRangeSegments: NSSegmentedControl {
         if #available(macOS 27, *) { control.role = .tabs }
         #endif
         control.setAccessibilityLabel("时间范围")
+        control.controlSize = .extraLarge
+        control.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
+        // AppKit adds the native segment insets, placing consecutive labels 60 pt apart.
         for (index, range) in TimeRange.allCases.enumerated() {
+            control.setWidth(55, forSegment: index)
             control.setToolTip(range == .custom ? "选择或修改日期范围" : range.longLabel, forSegment: index)
         }
         return control
     }
 
-    func apply(_ range: TimeRange, compact: Bool, activate: @escaping (TimeRange) -> Void) {
+    func apply(_ range: TimeRange, activate: @escaping (TimeRange) -> Void) {
         self.activate = activate
         if applied != range { keyboardRange = nil }
         applied = range
-        let size: NSControl.ControlSize = compact ? .regular : .large
-        if controlSize != size { controlSize = size }
-        if measuredSize != size {
-            // Automatic tab widths change when AppKit resolves the toolbar style
-            // after attachment. Measure once per layout size, before its first frame.
-            let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: size))
-            let horizontalInset: CGFloat = compact ? 9.5 : 12
-            for (index, option) in TimeRange.allCases.enumerated() {
-                let width = (option.label as NSString).size(withAttributes: [.font: font]).width
-                setWidth(ceil(width) + 2 * horizontalInset, forSegment: index)
-            }
-            measuredSize = size
-        }
         if let index = TimeRange.allCases.firstIndex(of: range), selectedSegment != index { selectedSegment = index }
     }
 
@@ -213,7 +200,7 @@ struct RootView: View {
     @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @ViewState private var refreshPulse = 0
     @ViewState private var showWeeklyReport = false
-    @ViewState private var compactToolbar = true
+    @ViewState private var usesShortSubtitle = true
     @ViewState private var recentRequestID: String?
     @ViewState private var requestQuery = RequestLogQuery()
     @ViewState private var requestResult = RequestLogResult()
@@ -244,10 +231,10 @@ struct RootView: View {
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
             .navigationTitle(page.title)
-            .navigationSubtitle(compactToolbar ? compactSubtitle : subtitle)
+            .navigationSubtitle(usesShortSubtitle ? compactSubtitle : subtitle)
             .onGeometryChange(for: Bool.self) { proxy in
                 proxy.size.width < 900
-            } action: { compactToolbar = $0 }
+            } action: { usesShortSubtitle = $0 }
         }
         // AppKit sizes the inspector alongside the split view. Its host must never
         // become a child of the translated page or inherit the table's intrinsic width.
@@ -422,7 +409,7 @@ struct RootView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(id: "tokenlens.range", placement: .principal) {
-            RangePicker(compact: compactToolbar)
+            RangePicker()
         }
         .sharedBackgroundVisibility(.hidden)
 
