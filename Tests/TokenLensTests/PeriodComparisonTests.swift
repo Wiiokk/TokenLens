@@ -26,11 +26,14 @@ struct PeriodComparisonTests {
     @Test func comparisonRespectsVendorAndExclusiveEndsEvenForOverlappingPeriods() {
         let start = Date(timeIntervalSince1970: 1_750_000_000)
         let helper = UsageTests()
-        let events = [helper.event(at: start), helper.event(vendor: .anthropic, at: start),
+        var events = [helper.event(at: start), helper.event(vendor: .anthropic, at: start),
                       helper.event(at: start.addingTimeInterval(10)), helper.event(at: start.addingTimeInterval(20))]
         let x = DateInterval(start: start, duration: 20)
         let y = DateInterval(start: start.addingTimeInterval(10), duration: 10)
-        let result = PeriodComparison.build(events: events, costs: [1, 99, nil, 99], vendor: .openai, first: x, second: y)
+        let rule = PriceRule(pattern: events[0].model, vendor: .openai, input: 10_000, output: 0, cacheRead: 0)
+        let book = PriceBook(rules: [rule], usdToCny: 1, display: .usd)
+        events[2].model = "unpriced"
+        let result = PeriodComparison.build(events: events, vendor: .openai, first: x, second: y, book: book)
         #expect(result.first.totals.requests == 2 && result.first.totals.cost == 1 && result.first.totals.unpriced == 1)
         #expect(result.second.totals.amount.entirelyUnpriced && result.second.totals.requests == 1)
         #expect(result.first.projects.values.reduce(0, +) == result.first.totals.total)

@@ -1,8 +1,9 @@
 import Foundation
 import CoreServices
+import CryptoKit
 
 /// Codex parse state that has to survive between incremental reads of the same file.
-struct CodexState: Sendable {
+struct CodexState: Sendable, Codable {
     var sessionId: String?
     var cwd: String?
     var model = "gpt-unknown"
@@ -21,6 +22,10 @@ struct FileParse: Sendable {
     var size: Int
     /// Changes on full rereads and edits to an already-counted response.
     var revision = 0
+    var indexIdentity: LedgerFileIdentity?
+    var fromIndex = false
+    var appendWitness: Data?
+    var quotaHistory: [CodexQuota] = []
     var offset = 0
     var events: [(key: String, event: UsageEvent)] = []
     /// Codex running-total events, used only when the file has no per-response records.
@@ -28,6 +33,7 @@ struct FileParse: Sendable {
     var hasRecords = false
     var titles: [String: String] = [:]
     var prompts: [String: String] = [:]
+    var promptRanges: [String: Range<Int>] = [:]
     var codex: CodexState?
     var execution = ExecutionLedger()
     var executionFingerprint = ""
@@ -101,7 +107,7 @@ struct SourceStatus: Sendable, Identifiable {
     var id: String { client.rawValue }
 }
 
-struct LoadConfig: Sendable, Equatable {
+struct LoadConfig: Sendable, Equatable, Codable {
     var claudeEnabled: Bool
     var claudePath: String
     var claudeExtra: [String] = []
@@ -226,6 +232,7 @@ struct LoadResult: Sendable {
     var limitHits: [LimitHit]
     var plan: ClaudePlan
     var codexQuota: CodexQuota?
+    var quotaHistory: [QuotaReading] = []
     var planSamples: [PlanSample]
     var subscriptionStart: Date?
     var reconciliation: Reconciliation
@@ -236,7 +243,8 @@ struct LoadResult: Sendable {
 /// Reads Claude Code (~/.claude/projects/**/*.jsonl and Cowork tasks), Codex (~/.codex/sessions, archived_sessions),
 /// DeepSeek Harness (~/.dsh/sessions/**/session.v4.jsonl.zstd) transcripts and the synced Claude chat ledger.
 enum UsageLoader {
-    static func load(config: LoadConfig, cache old: [String: FileParse], codexRoots: [String]? = nil) -> LoadResult {
+    static func load(config: LoadConfig, cache old: [String: FileParse], codexRoots: [String]? = nil,
+                     index: LedgerIndex? = nil, mode: LedgerIndex.Mode = .refresh) -> LoadResult {
         var cache: [String: FileParse] = [:]
         var owner: [String: Client] = [:]
 
@@ -248,6 +256,7 @@ enum UsageLoader {
         var targets: [(url: URL, modified: Date, size: Int, kind: Client)] = []
         var seenFiles = Set<String>()
         var locationOf: [String: String] = [:]
+        var quotaSource: [String: String] = [:]
 
         let zstd = config.codexArchived || config.harnessEnabled ? Zstd.binary : nil
 
@@ -269,6 +278,7 @@ enum UsageLoader {
                     }
                     targets.append((found.0, found.1, found.2, status.client))
                     locationOf[found.0.path] = location.id
+                    if status.client == .codex { quotaSource[found.0.path] = (path as NSString).deletingLastPathComponent }
                 }
             }
             if roots != nil { location.exists = FileManager.default.fileExists(atPath: path) }
@@ -308,11 +318,12 @@ enum UsageLoader {
         var parsed = [FileParse?](repeating: nil, count: targets.count)
         let lock = NSLock()
         let largeFileSlots = DispatchSemaphore(value: 3)
+        let knownTitles = Set(codexTitles.keys)
         DispatchQueue.concurrentPerform(iterations: targets.count) { i in
             let t = targets[i]
             let p = autoreleasepool {
-                refresh(t.url, modified: t.modified, size: t.size, old: old[t.url.path], kind: t.kind,
-                        zstd: zstd, slots: largeFileSlots)
+                indexedParse(url: t.url, modified: t.modified, size: t.size, old: old[t.url.path],
+                             kind: t.kind, zstd: zstd, slots: largeFileSlots, index: index, mode: mode, knownTitles: knownTitles)
             }
             lock.lock()
             parsed[i] = p
@@ -346,6 +357,7 @@ enum UsageLoader {
             let file = cache[path]!
             revisions.combine(path)
             revisions.combine(file.revision)
+            revisions.combine(file.indexIdentity)
             revisions.combine(file.events.count)
             revisions.combine(file.fallback.count)
             revisions.combine(file.costStates.count)
@@ -434,9 +446,16 @@ enum UsageLoader {
         limitHits = limitHits.filter { seenHits.insert("\($0.type)|\($0.resetsAt.timeIntervalSince1970)").inserted }
             .sorted { $0.date < $1.date }
         let plan = config.claudeEnabled ? ClaudePlan.detect() : .api
+        if let index, mode != .previous, sources.allSatisfy({ $0.failed == 0 }),
+           mode == .rebuild || old.isEmpty || old.count != cache.count ||
+           cache.contains(where: { old[$0.key]?.indexIdentity != $0.value.indexIdentity }) {
+            let names = Set(cache.keys.compactMap { path in owner[path].map { index.entryName(path, kind: $0) } })
+            index.finish(config: config, at: .now, keeping: names)
+        }
         return LoadResult(execution: execution, events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
                           errors: errors, limitHits: limitHits, plan: plan,
                           codexQuota: CodexQuota.latest(cache.values.compactMap { $0.codex?.quota }),
+                          quotaHistory: QuotaReading.codex(cache: cache, source: quotaSource),
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
                           reconciliation: reconciliation,
@@ -447,6 +466,110 @@ enum UsageLoader {
         url.pathExtension == "zst" || url.pathExtension == "zstd"
     }
 
+    private static func indexedParse(url: URL, modified: Date, size: Int, old: FileParse?, kind: Client,
+                                     zstd: String?, slots: DispatchSemaphore, index: LedgerIndex?,
+                                     mode: LedgerIndex.Mode, knownTitles: Set<String>) -> FileParse? {
+        guard let index, let identity = LedgerFileIdentity(url) else {
+            return mode == .previous ? nil : refresh(url, modified: modified, size: size, old: old, kind: kind, zstd: zstd, slots: slots)
+        }
+        if mode == .refresh, let old, old.indexIdentity == identity { return old }
+        if mode != .rebuild && old == nil {
+            slots.wait()
+            var restored = index.read(path: url.path, kind: kind, identity: mode == .previous ? nil : identity)
+            if let p = restored, p.indexIdentity == identity {
+                let ranges = p.promptRanges.filter { p.titles[$0.key] == nil && (kind != .codex || !knownTitles.contains($0.key)) }
+                restored?.prompts = Self.promptTitles(url: url, kind: kind, ranges: ranges, zstd: zstd)
+            }
+            slots.signal()
+            if let restored { return restored }
+        }
+        guard mode != .previous else { return nil }
+        // A changed disk-restored file is parsed as a unit; the compact index omitted its private content.
+        let incremental = mode == .refresh && old?.fromIndex == false && old?.indexIdentity?.inode == identity.inode &&
+            old.map { size > $0.size } == true ? old : nil
+        guard var result = refresh(url, modified: modified, size: size, old: incremental, kind: kind, zstd: zstd, slots: slots) else { return nil }
+        if LedgerFileIdentity(url) == identity {
+            result.indexIdentity = identity
+            if incremental != nil && index.recentWrite(path: url.path, kind: kind) { return result }
+            slots.wait()
+            index.write(result, path: url.path, kind: kind, identity: identity)
+            slots.signal()
+        }
+        return result
+    }
+
+    /// A session named from its first prompt needs just that source row. The index keeps byte ranges only.
+    private static func promptTitles(url: URL, kind: Client, ranges: [String: Range<Int>], zstd: String?) -> [String: String] {
+        guard !ranges.isEmpty else { return [:] }
+        let input: FileHandle
+        var decoder: Process?
+        if isCompressed(url) {
+            guard let zstd else { return [:] }
+            let p = Process(), pipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: zstd); p.arguments = ["-dcq", "--", url.path]
+            p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return [:] }
+            input = pipe.fileHandleForReading; decoder = p
+        } else {
+            guard let handle = try? FileHandle(forReadingFrom: url) else { return [:] }
+            input = handle
+        }
+        defer {
+            try? input.close()
+            decoder?.waitUntilExit()
+        }
+        var result: [String: String] = [:], cursor = 0
+        do {
+            for (sid, range) in ranges.sorted(by: { $0.value.lowerBound < $1.value.lowerBound }) {
+                guard range.lowerBound >= cursor, range.count > 0 else { continue }
+                if decoder == nil {
+                    try input.seek(toOffset: UInt64(range.lowerBound))
+                    cursor = range.lowerBound
+                } else {
+                    while cursor < range.lowerBound {
+                        guard let skip = try input.read(upToCount: min(262144, range.lowerBound - cursor)), !skip.isEmpty else { return result }
+                        cursor += skip.count
+                    }
+                }
+                var row = Data()
+                while cursor < range.upperBound {
+                    guard let chunk = try input.read(upToCount: min(262144, range.upperBound - cursor)), !chunk.isEmpty else { return result }
+                    row.append(chunk); cursor += chunk.count
+                }
+                var parsed = FileParse(modified: .distantPast, size: 0)
+                switch kind {
+                case .codex:
+                    parsed.codex = CodexState(sessionId: sid)
+                    CodexParser.parse(row, into: &parsed)
+                case .harness:
+                    parsed.harness = HarnessState(sessionId: sid)
+                    HarnessParser.parse(row, into: &parsed)
+                case .claudeCode: ClaudeParser.parse(row, into: &parsed)
+                case .chat: break
+                }
+                result[sid] = parsed.prompts[sid]
+            }
+        } catch { return result }
+        return result
+    }
+
+    static func originalDetail(for event: UsageEvent) -> EventDetail? {
+        guard let path = event.indexedDetailFile, let identity = event.indexedDetailIdentity else { return event.detail }
+        let url = URL(fileURLWithPath: path)
+        guard LedgerFileIdentity(url) == identity, let parsed = originalFile(path, kind: event.client),
+              LedgerFileIdentity(url) == identity else { return nil }
+        return parsed.events.first { $0.key == event.recordID }?.event.detail
+    }
+
+    private static let detailSlots = DispatchSemaphore(value: 1)
+
+    static func originalFile(_ path: String, kind: Client) -> FileParse? {
+        let url = URL(fileURLWithPath: path)
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = values.contentModificationDate, let size = values.fileSize else { return nil }
+        return refresh(url, modified: modified, size: size, old: nil, kind: kind, zstd: Zstd.binary, slots: detailSlots)
+    }
+
     /// Reuses, extends or re-reads one file's parse. Returns nil on failure so callers can report it.
     private static func refresh(_ url: URL, modified: Date, size: Int, old: FileParse?, kind: Client,
                                 zstd: String?, slots: DispatchSemaphore) -> FileParse? {
@@ -454,9 +577,11 @@ enum UsageLoader {
         let compressed = isCompressed(url)
 
         // A chat ledger is rewritten whole (an edited message changes earlier lines), so it is never read from an offset.
-        if !compressed, kind != .chat, var p = old, size > p.size, p.offset > 0, p.offset <= size {
+        if !compressed, kind != .chat, var p = old, size > p.size, p.offset > 0, p.offset <= size,
+           let witness = p.appendWitness, witness == appendWitness(url: url, through: p.offset) {
             guard readPlain(url, from: p.offset, bytes: size - p.offset, slots: slots,
                             consume: { consume($0, into: &p, kind: kind) }) else { return nil }
+            p.appendWitness = appendWitness(url: url, through: p.offset)
             p.modified = modified
             p.size = size
             if kind == .codex { p.executionFingerprint = p.execution.fingerprint }
@@ -480,9 +605,29 @@ enum UsageLoader {
         } else {
             guard readPlain(url, from: 0, bytes: size, slots: slots,
                             consume: { consume($0, into: &p, kind: kind) }) else { return nil }
+            if kind != .chat { p.appendWitness = appendWitness(url: url, through: p.offset) }
         }
         if kind == .codex { p.executionFingerprint = p.execution.fingerprint }
         return p
+    }
+
+    /// Append-only JSONL is the supported fast path. Cover small files fully and sample three
+    /// 4 KiB blocks of long prefixes to detect rotations and in-place rewrites at bounded cost.
+    /// An explicit full rescan bypasses the witness and rereads the complete source.
+    private static func appendWitness(url: URL, through count: Int) -> Data? {
+        guard count > 0, let input = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? input.close() }
+        let width = min(count, 4 * 1024)
+        let offsets = Set([0, (count - width) / 2, count - width]).sorted()
+        var hash = SHA256()
+        do {
+            for start in offsets {
+                try input.seek(toOffset: UInt64(start))
+                guard let data = try input.read(upToCount: width), data.count == width else { return nil }
+                hash.update(data: data)
+            }
+            return Data(hash.finalize())
+        } catch { return nil }
     }
 
     /// Parses only complete lines, so a half-written last line is picked up on the next read.
@@ -696,7 +841,11 @@ enum ClaudeParser {
                 if text == nil, let blocks = msg["content"] as? [[String: Any]] {
                     text = blocks.first(where: { $0["type"] as? String == "text" })?["text"] as? String
                 }
-                if let p = UsageLoader.cleanPrompt(text) { out.prompts[sid] = p }
+                if let p = UsageLoader.cleanPrompt(text) {
+                    out.prompts[sid] = p
+                    let offset = out.offset + line.startIndex - data.startIndex
+                    out.promptRanges[sid] = offset..<(offset + line.count)
+                }
 
             case .assistant:
                 guard let msg = obj["message"] as? [String: Any],
@@ -704,7 +853,9 @@ enum ClaudeParser {
                       let model = msg["model"] as? String, !model.hasPrefix("<"),
                       let when
                 else { continue }
-                let key = "cc|\(msg["id"] as? String ?? UUID().uuidString)|\(obj["requestId"] as? String ?? "")"
+                let rowOffset = out.offset + line.startIndex - data.startIndex
+                let messageID = msg["id"] as? String ?? obj["uuid"] as? String ?? "\(sid)#\(rowOffset)"
+                let key = "cc|\(messageID)|\(obj["requestId"] as? String ?? "")"
                 // Later content blocks of the same response: stretch its latency and extend its log.
                 if let last = out.events.indices.last, out.events[last].key == key {
                     out.revision += 1
@@ -736,6 +887,7 @@ enum ClaudeParser {
                     input: input, output: output, write5m: write - write1h, write1h: write1h, cacheRead: read,
                     fast: (usage["speed"] as? String) == "fast"
                 )
+                event.projectDirectory = obj["cwd"] as? String
                 event.branch = branch
                 event.thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0
                 if let tools = usage["server_tool_use"] as? [String: Any] {
@@ -768,11 +920,20 @@ enum HiddenUsage {
         var counted = Set<String>()
         var checked = Set<String>()
 
-        for (path, file) in files where !path.contains("/subagents/") {
+        for path in files.keys.sorted() where !path.contains("/subagents/") {
+            guard let file = files[path] else { continue }
             // Side agents (web fetch etc.) log to <session>/subagents/*.jsonl and count toward the parent's totals.
             let prefix = String(path.dropLast(".jsonl".count)) + "/"
             let side = files.filter { $0.key.hasPrefix(prefix) }.flatMap { $0.value.events.map(\.event) }
-            let project = file.events.last?.event.project ?? side.last?.project ?? "未知项目"
+            var directories = Set<String>(), names = Set<String>()
+            func observeProject(_ event: UsageEvent) {
+                names.insert(event.project)
+                if let cwd = event.projectDirectory { directories.insert(cwd) }
+            }
+            for row in file.events { observeProject(row.event) }
+            for row in side { observeProject(row) }
+            let projectDirectory = directories.count == 1 ? directories.first : nil
+            let project = names.count == 1 && directories.count <= 1 ? names.first! : "未知项目"
             var covered = Set<String>()
 
             var prev: [String: [Int]] = [:]
@@ -824,6 +985,7 @@ enum HiddenUsage {
                                            vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
                                            input: part[0], output: part[1], write5m: part[3], write1h: 0,
                                            cacheRead: part[2], fast: false)
+                        e.projectDirectory = projectDirectory
                         e.kind = c == nil ? .background : .compaction
                         // Identical in a replayed copy of this file, so the copy is dropped by the caller.
                         let key = "hid|\(cs.sessionId)|\(model)|\(now)|\(before)|\(c?.id ?? "-")"
@@ -840,7 +1002,9 @@ enum HiddenUsage {
             // Compactions after the file's last cost-state: estimate until Claude Code writes the next total.
             for c in file.compactions where !covered.contains(c.id) {
                 let model = c.model ?? file.events.last?.event.model ?? "claude-opus-5-5"
-                hidden.append(("est|\(c.id)", estimate(c, project: project, model: model)))
+                var event = estimate(c, project: project, model: model)
+                event.projectDirectory = projectDirectory
+                hidden.append(("est|\(c.id)", event))
             }
         }
         rec.compactions = Set(files.values.flatMap { $0.compactions.map(\.id) }).count
@@ -890,6 +1054,7 @@ enum CodexParser {
                 input: max(0, input - cached - write), output: output, write5m: write, write1h: 0,
                 cacheRead: cached, fast: false
             )
+            e.projectDirectory = st.cwd
             e.thinking = min(output, max(0, u["reasoning_output_tokens"] as? Int ?? 0))
             return e
         }
@@ -934,9 +1099,9 @@ enum CodexParser {
 
             if type == "event_msg", payload["type"] as? String == "token_count",
                let limits = payload["rate_limits"] as? [String: Any],
-               let quota = CodexQuota.parse(limits, at: date),
-               st.quota == nil || quota.observedAt >= st.quota!.observedAt {
-                st.quota = quota
+               let quota = CodexQuota.parse(limits, at: date) {
+                out.quotaHistory.append(quota)
+                if st.quota == nil || quota.observedAt >= st.quota!.observedAt { st.quota = quota }
             }
 
             if type == "token_usage_record" {
@@ -964,7 +1129,11 @@ enum CodexParser {
                       payload["type"] as? String == "message", payload["role"] as? String == "user",
                       let content = payload["content"] as? [[String: Any]] {
                 let text = content.first { ($0["type"] as? String)?.hasSuffix("text") == true }?["text"] as? String
-                if let p = UsageLoader.cleanPrompt(text) { out.prompts[sid] = p }
+                if let p = UsageLoader.cleanPrompt(text) {
+                    out.prompts[sid] = p
+                    let offset = out.offset + line.startIndex - data.startIndex
+                    out.promptRanges[sid] = offset..<(offset + line.count)
+                }
             }
         }
     }
@@ -1006,11 +1175,11 @@ enum HarnessParser {
     private static let searchMark = Data(#""type":"web/deepseek-search-llm-request""#.utf8)
     private static let modelMark = Data(#""type":"model/selection""#.utf8)
 
-    static func parse(_ data: Data, into out: inout FileParse) {
+    static func parse(_ bytes: Data, into out: inout FileParse) {
         var st = out.harness ?? HarnessState()
         defer { out.harness = st }
 
-        for line in data.jsonLines() {
+        for line in bytes.jsonLines() {
             let isAssistant = line.has(assistantMark)
             let isStep = !isAssistant && line.has(stepMark)
             let isSearch = !isAssistant && !isStep && line.has(searchMark)
@@ -1049,7 +1218,11 @@ enum HarnessParser {
                       let message = data["message"] as? [String: Any],
                       let content = message["content"] as? [[String: Any]] else { continue }
                 let text = content.first { $0["type"] as? String == "text" }?["text"] as? String
-                if let p = UsageLoader.cleanPrompt(text) { out.prompts[sid] = p }
+                if let p = UsageLoader.cleanPrompt(text) {
+                    out.prompts[sid] = p
+                    let offset = out.offset + line.startIndex - bytes.startIndex
+                    out.promptRanges[sid] = offset..<(offset + line.count)
+                }
             case "assistant/message":
                 guard let date, let sid = st.sessionId,
                       let u = data["usage"] as? [String: Any],
@@ -1066,6 +1239,7 @@ enum HarnessParser {
                     vendor: Vendor.detect(model: st.model, hint: .deepseek), client: .harness,
                     input: input, output: output, write5m: write, write1h: 0, cacheRead: read, fast: false
                 )
+                e.projectDirectory = st.cwd
                 if let start = st.stepStart, date > start { e.latencyMs = Int(date.timeIntervalSince(start) * 1000) }
                 st.stepStart = nil
                 var detail = EventDetail(requestId: message["id"] as? String)

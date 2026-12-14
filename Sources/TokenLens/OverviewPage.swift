@@ -5,6 +5,8 @@ import Charts
 struct OverviewPage: View {
     @Binding var page: Page
     @Binding var showWeeklyReport: Bool
+    let openRecentRequest: (FeedItem) -> Void
+    @ViewState private var liveStripPinned = false
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
@@ -16,49 +18,60 @@ struct OverviewPage: View {
             let wide = width >= 676
             let side = min(345, max(232, width * 0.33))
             ScrollView {
-                VStack(spacing: 10) {
-                    providerPicker
-                    HomeAllowanceCard { page = .sources }.reveal(0)
-                    if store.hasLoaded && store.eventCount == 0 {
-                        NoDataCard().reveal(0)
-                    } else {
-                        pair(wide: wide, side: side) {
-                            HeroCard(snapshot: s) { insight in
-                                store.flowSelection = FlowFilter(projects: [insight.project], label: insight.project)
-                                page = .flow
-                            }
-                        } right: {
-                            ReadoutCard(snapshot: s)
-                        }
-                        .reveal(1)
-
-                        LiveStrip(goToBudget: { page = .budget }).reveal(2)
-
-                        pair(wide: wide, side: side) {
-                            OverviewTrendCard(snapshot: s)
-                        } right: {
-                            ModelMixCard(snapshot: s) { page = .models }
-                        }
-                        .reveal(2)
-
-                        pair(wide: wide, side: side) {
-                            RequestTailCard(feed: Array(s.feed.prefix(9))) { page = .requests }
-                        } right: {
-                            ContextCard(snapshot: s)
-                        }
-                        .reveal(3)
-
-                        if store.vendorFilter == nil || store.vendorFilter == .anthropic {
-                            pair(wide: wide, side: side) {
-                                CompactionCard(rows: s.compactions)
-                            } right: {
-                                ErrorCard(snapshot: s)
-                            }
-                            .reveal(4)
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    providerPicker.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 6)
+                    Section {
+                        dashboard(s, wide: wide, side: side)
+                            .padding(.horizontal, 14).padding(.bottom, 14)
+                    } header: {
+                        if store.hasLoaded && store.eventCount > 0 {
+                            LiveStrip(goToBudget: { page = .budget }, openRecentRequest: openRecentRequest)
+                                .padding(.vertical, 5).padding(.horizontal, 14)
+                                .background { if liveStripPinned { Rectangle().fill(.regularMaterial) } }
                         }
                     }
                 }
-                .padding(14)
+            }
+            .onScrollGeometryChange(for: Bool.self) { position in
+                position.contentOffset.y + position.contentInsets.top > 30
+            } action: { _, pinned in liveStripPinned = pinned }
+        }
+    }
+
+    private func dashboard(_ s: Snapshot, wide: Bool, side: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            HomeAllowanceCard { page = .sources }
+            if store.hasLoaded && store.eventCount == 0 {
+                NoDataCard()
+            } else {
+                pair(wide: wide, side: side) {
+                    HeroCard(snapshot: s) { insight in
+                        store.flowSelection = FlowFilter(projects: [insight.project], label: insight.project)
+                        page = .flow
+                    }
+                } right: {
+                    ReadoutCard(snapshot: s)
+                }
+
+                pair(wide: wide, side: side) {
+                    OverviewTrendCard(snapshot: s)
+                } right: {
+                    ModelMixCard(snapshot: s) { page = .models }
+                }
+
+                pair(wide: wide, side: side) {
+                    RequestTailCard(feed: Array(s.feed.prefix(9))) { page = .requests }
+                } right: {
+                    ContextCard(snapshot: s)
+                }
+
+                if store.vendorFilter == nil || store.vendorFilter == .anthropic {
+                    pair(wide: wide, side: side) {
+                        CompactionCard(rows: s.compactions)
+                    } right: {
+                        ErrorCard(snapshot: s)
+                    }
+                }
             }
         }
     }
@@ -112,63 +125,71 @@ struct OverviewPage: View {
 // MARK: - Live strip
 
 struct LiveStrip: View {
+    @Environment(\.pixelLength) private var pixel
     let goToBudget: () -> Void
+    let openRecentRequest: (FeedItem) -> Void
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        GlassCard(padding: 10) {
-            // Drop the least important parts first when the window is narrow.
+        GlassCard(padding: 9) {
             ViewThatFits(in: .horizontal) {
-                strip(sparkline: true, hour: true)
-                strip(sparkline: false, hour: true)
-                strip(sparkline: false, hour: false)
+                strip(statusWidth: 201, chartWidth: 76, showToday: true)
+                strip(statusWidth: 151, chartWidth: 44, showToday: true)
+                strip(statusWidth: 132, chartWidth: 32, showToday: false)
             }
-        }
+        }.fixedSize(horizontal: false, vertical: true)
     }
 
-    private func strip(sparkline: Bool, hour: Bool) -> some View {
+    private func strip(statusWidth: CGFloat, chartWidth: CGFloat, showToday: Bool) -> some View {
         let p = store.pulse
         return HStack(spacing: 0) {
-                // Only this text re-renders, every 10 s (per-second redraws recomposite the window's blur).
-                TimelineView(.periodic(from: .now, by: 10)) { ctx in
-                    let age = p.last.map { ctx.date.timeIntervalSince($0.date) } ?? .infinity
-                    HStack(spacing: 8) {
-                        StatusDot(active: age < 120)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(age < 120 ? "LIVE" : "IDLE").font(.mono(9.5, weight: .bold)).kerning(1.5)
-                                .foregroundStyle(age < 120 ? Color(hex: 0x0ca30c) : .secondary)
-                            Text(p.last.map { "最近请求 " + Self.ago(age) + " · " + $0.model } ?? "暂无请求")
-                                .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
+            TimelineView(.periodic(from: p.last?.date ?? .now, by: 10)) { _ in
+                let now = Date.now
+                let age = p.last.map { now.timeIntervalSince($0.date) } ?? .infinity
+                let live = StatusDot.isLive(p.last?.date, at: now)
+                Button {
+                    if let last = p.last { openRecentRequest(last) }
+                } label: {
+                    HStack(spacing: 3) {
+                        StatusDot(active: live)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text("实时用量").font(.system(size: 12, weight: .semibold))
+                                Text(live ? "LIVE" : "IDLE").font(.mono(9, weight: .bold))
+                                    .foregroundStyle(live ? StatusDot.labelColor : .secondary)
+                                Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary)
+                            }
+                            Text(p.last.map { Self.ago(age) + " · " + $0.model } ?? "暂无请求")
+                                .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }
-                    }
-                }
-                .frame(width: sparkline ? 210 : 170, alignment: .leading)
-
+                    }.frame(width: statusWidth, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(p.last == nil)
+                    .accessibilityLabel("实时用量，查看最近请求")
+                    .accessibilityValue((live ? "活跃，" : "空闲，") + (p.last.map { Self.ago(age) + "，" + $0.model } ?? "暂无请求"))
+                    .help(p.last.map { "在请求流中定位 " + $0.model + " 最近一次请求" } ?? "当前来源暂无请求")
+            }
+            segmentDivider
+            segment("速率 · 15 分钟均值", Fmt.tokens(p.ratePerMinute) + "/min", raw: Double(p.ratePerMinute)) {
+                Sparkline(values: p.perMinute).frame(width: chartWidth, height: 22)
+                    .accessibilityHidden(true).help("近 60 分钟每分钟 Token")
+            }
+            segmentDivider
+            segment("近 1 小时", Fmt.exact(p.requestsLastHour) + " 次请求", raw: Double(p.requestsLastHour)) { EmptyView() }
+            if showToday {
                 segmentDivider
-                segment("速率（15 分钟均值）", Fmt.tokens(p.ratePerMinute) + "/min") {
-                    if sparkline {
-                        Sparkline(values: p.perMinute).frame(width: 72, height: 22).drawOn(trigger: 0).help("近 60 分钟每分钟 Token")
-                    }
-                }
-                segmentDivider
-                if hour {
-                    segment("近 1 小时", "\(p.requestsLastHour) 次请求") { EmptyView() }
-                    segmentDivider
-                }
                 segment("今日", Fmt.tokens(store.scopedToday.total) + " · " + Fmt.coveredMoney(store.scopedToday)) { EmptyView() }
-                segmentDivider
-                Button(action: goToBudget) {
-                    segment("本月 API 等价", monthText) {
-                        if settings.monthlyBudget > 0 && store.vendorFilter == nil && !store.month.amount.entirelyUnpriced {
-                            let f = store.month.spent / settings.monthlyBudget
-                            MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
-                                .frame(width: 60)
-                        }
+            }
+            segmentDivider
+            Button(action: goToBudget) {
+                segment("本月 API 等价", monthText, raw: store.scopedMonth.cost) {
+                    if settings.monthlyBudget > 0 && store.vendorFilter == nil && !store.month.amount.entirelyUnpriced {
+                        let fraction = store.month.spent / settings.monthlyBudget
+                        MeterBar(fraction: fraction, color: fraction >= 1 ? Palette.critical : Palette.accent)
+                            .frame(width: 36)
                     }
                 }
-                .buttonStyle(.plain)
-                .help("查看全部来源的预算；金额为 API 等价估算，并非订阅账单")
+            }.buttonStyle(.plain).help("查看全部来源的预算与本月 API 等价金额")
         }
     }
 
@@ -178,14 +199,14 @@ struct LiveStrip: View {
     }
 
     private var segmentDivider: some View {
-        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.75, height: 28).padding(.horizontal, 12)
+        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: pixel, height: 25).padding(.horizontal, 8)
     }
 
-    private func segment<Extra: View>(_ label: String, _ value: String, @ViewBuilder extra: () -> Extra) -> some View {
+    private func segment<Extra: View>(_ label: String, _ value: String, raw: Double? = nil, @ViewBuilder extra: () -> Extra) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                Text(value).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
+                RollingNumber(value, value: raw).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
             }
             extra()
         }
@@ -243,7 +264,7 @@ struct HeroCard: View {
                     Text("Token").font(.mono(10)).foregroundStyle(.secondary)
                     let (number, unit) = Fmt.compactParts(Double(t.total))
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(number).font(.mono(32, weight: .semibold)).monospacedDigit()
+                        RollingNumber(number, value: Double(t.total)).font(.mono(32, weight: .semibold)).monospacedDigit()
                         Text(unit).font(.mono(13, weight: .medium)).foregroundStyle(.secondary)
                     }.lineLimit(1).help(Fmt.exact(t.total) + " Token")
                 }
@@ -254,7 +275,7 @@ struct HeroCard: View {
                         if t.unpriced > 0 { Image(systemName: "info.circle") }
                     }.font(.mono(10)).foregroundStyle(.secondary)
                         .help(t.unpriced > 0 ? "\(t.unpriced) 条记录未定价，金额包含已定价的部分。" : "按当前 API 价格折算")
-                    Text(Fmt.coveredMoney(t, approximate: true)).font(.mono(17, weight: .semibold))
+                    RollingNumber(Fmt.coveredMoney(t, approximate: true), value: t.pricedRecords > 0 ? t.cost : nil).font(.mono(17, weight: .semibold))
                         .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -288,7 +309,7 @@ struct HeroCard: View {
                         Text(insight.project.isEmpty ? "未归属项目" : insight.project)
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 2)
-                        Text(insight.comparison).fontWeight(.semibold).monospacedDigit()
+                        RollingNumber(insight.comparison, value: Double(insight.delta)).fontWeight(.semibold).monospacedDigit()
                         Image(systemName: "chevron.right").font(.system(size: 8))
                     }.font(.mono(10.5)).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("与上一等长区间比较，查看项目关联记录")
@@ -435,8 +456,7 @@ struct PlanCard: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(big).font(.mono(26, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                    .contentTransition(.numericText())
+                RollingNumber(big).font(.mono(26, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                 Text(basis).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             meter().frame(height: 6)
@@ -573,20 +593,20 @@ struct ReadoutCard: View {
                             Swatch(color: k.color, size: 6)
                             Text(k.label).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        Text(Fmt.tokens(t.value(k))).fontWeight(.semibold).gridColumnAlignment(.trailing)
-                        Text(Fmt.percent(t.share(k), digits: t.share(k) > 0 && t.share(k) < 0.001 ? 2 : 1))
+                        RollingNumber(Fmt.tokens(t.value(k)), value: Double(t.value(k))).fontWeight(.semibold).gridColumnAlignment(.trailing)
+                        RollingNumber(Fmt.percent(t.share(k), digits: t.share(k) > 0 && t.share(k) < 0.001 ? 2 : 1), value: t.share(k))
                             .foregroundStyle(.secondary).gridColumnAlignment(.trailing)
                     }
                 }
             }.font(.mono(11)).monospacedDigit()
             Divider().opacity(0.55)
             HStack(spacing: 12) {
-                metric("请求", Fmt.exact(t.requests), hint: Fmt.unitCost(t, per: t.requests, unit: "/次"))
-                metric("缓存命中率", Fmt.percent(t.hitRate), hint: "缓存读取 ÷ 全部输入")
+                metric("请求", Fmt.exact(t.requests), raw: Double(t.requests), hint: Fmt.unitCost(t, per: t.requests, unit: "/次"))
+                metric("缓存命中率", Fmt.percent(t.hitRate), raw: t.hitRate, hint: "缓存读取 ÷ 全部输入")
             }
             HStack(spacing: 12) {
-                metric("缓存节省", Fmt.coveredMoney(t, value: t.saved), hint: "按未缓存价对照")
-                metric("平均上下文", Fmt.tokens(t.avgPrompt), hint: "P95 " + Fmt.tokens(snapshot.p95Prompt))
+                metric("缓存节省", Fmt.coveredMoney(t, value: t.saved), raw: t.saved, hint: "按未缓存价对照")
+                metric("平均上下文", Fmt.tokens(t.avgPrompt), raw: Double(t.avgPrompt), hint: "P95 " + Fmt.tokens(snapshot.p95Prompt))
             }
             if expanded {
                 Divider().opacity(0.55)
@@ -608,10 +628,10 @@ struct ReadoutCard: View {
         }
     }
 
-    private func metric(_ title: String, _ amount: String, hint: String) -> some View {
+    private func metric(_ title: String, _ amount: String, raw: Double, hint: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.mono(10)).foregroundStyle(.secondary)
-            Text(amount).font(.mono(16, weight: .semibold)).monospacedDigit()
+            RollingNumber(amount, value: raw).font(.mono(16, weight: .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.7).allowsTightening(true)
         }.frame(maxWidth: .infinity, alignment: .leading).help(hint)
     }
@@ -676,7 +696,7 @@ struct ModelMixCard: View {
                         HStack(spacing: 4) {
                             Swatch(color: row.vendor.color, size: 6)
                             Text(row.vendor.label)
-                            Text(Fmt.percent(Double(row.totals.total) / Double(total), digits: 0)).foregroundStyle(.secondary)
+                            RollingNumber(Fmt.percent(Double(row.totals.total) / Double(total), digits: 0), value: Double(row.totals.total) / Double(total)).foregroundStyle(.secondary)
                         }.font(.mono(10)).fixedSize()
                     }
                 }
@@ -692,8 +712,8 @@ struct ModelMixCard: View {
                             Text(m.name).font(.mono(11.5, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(m.name)
                             if snapshot.vendors.count > 1 { TagLabel(text: m.vendor.label) }
                             Spacer(minLength: 2)
-                            Text(Fmt.tokens(m.tokens)).font(.mono(11.5, weight: .semibold)).monospacedDigit()
-                            Text(Fmt.coveredMoney(m.totals))
+                            RollingNumber(Fmt.tokens(m.tokens), value: Double(m.tokens)).font(.mono(11.5, weight: .semibold)).monospacedDigit()
+                            RollingNumber(Fmt.coveredMoney(m.totals), value: m.cost)
                                 .font(.mono(10.5)).foregroundStyle(.secondary)
                                 .frame(minWidth: 43, alignment: .trailing)
                         }
@@ -734,10 +754,10 @@ struct RequestTailCard: View {
                                 Text(r.model).lineLimit(1)
                                 if r.kind.isHidden { KindTag(kind: r.kind) }
                             }
-                            Text(Fmt.tokens(r.prompt)).gridColumnAlignment(.trailing)
-                            Text(Fmt.tokens(r.output)).gridColumnAlignment(.trailing)
-                            Text(Fmt.percent(r.hitRate, digits: 0)).gridColumnAlignment(.trailing).foregroundStyle(.secondary)
-                            Text(RequestsPage.money(r.cost)).gridColumnAlignment(.trailing)
+                            RollingNumber(Fmt.tokens(r.prompt), value: Double(r.prompt)).gridColumnAlignment(.trailing)
+                            RollingNumber(Fmt.tokens(r.output), value: Double(r.output)).gridColumnAlignment(.trailing)
+                            RollingNumber(Fmt.percent(r.hitRate, digits: 0), value: r.hitRate).gridColumnAlignment(.trailing).foregroundStyle(.secondary)
+                            RollingNumber(RequestsPage.money(r.cost), value: r.cost).gridColumnAlignment(.trailing)
                             Text(r.project).lineLimit(1).foregroundStyle(.secondary)
                         }
                         .font(.mono(10.5))
@@ -794,7 +814,7 @@ struct ContextCard: View {
     private func stat(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label).font(.mono(9, weight: .medium)).kerning(1).foregroundStyle(.tertiary)
-            Text(value).font(.mono(13, weight: .semibold)).monospacedDigit()
+            RollingNumber(value).font(.mono(13, weight: .semibold)).monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -824,12 +844,12 @@ struct CompactionCard: View {
                             Text(Fmt.stamp(r.date)).foregroundStyle(.secondary)
                             Text(r.title).lineLimit(1).frame(maxWidth: 220, alignment: .leading)
                             Text(r.trigger == "manual" ? "手动" : "自动").foregroundStyle(.secondary)
-                            Text(r.preTokens > 0 ? Fmt.tokens(r.preTokens) + " → " + Fmt.tokens(r.postTokens) : "—")
+                            RollingNumber(r.preTokens > 0 ? Fmt.tokens(r.preTokens) + " → " + Fmt.tokens(r.postTokens) : "—")
                             HStack(spacing: 4) {
-                                Text(Fmt.tokens(r.tokens)).fontWeight(.semibold)
+                                RollingNumber(Fmt.tokens(r.tokens), value: Double(r.tokens)).fontWeight(.semibold)
                                 if r.estimated { TagLabel(text: "估算") }
                             }
-                            Text(Fmt.money(r.cost)).gridColumnAlignment(.trailing)
+                            RollingNumber(Fmt.money(r.cost), value: r.cost).gridColumnAlignment(.trailing)
                         }
                         .font(.mono(10.5))
                         .monospacedDigit()
@@ -892,7 +912,7 @@ struct BudgetRing: View {
                 if incomplete && hasBudget {
                     Text("缺少价格").font(.mono(10)).foregroundStyle(.secondary)
                 } else if hasBudget {
-                    Text(Fmt.percent(fraction, digits: 0)).font(.mono(13, weight: .semibold))
+                    RollingNumber(Fmt.percent(fraction, digits: 0), value: fraction).font(.mono(13, weight: .semibold))
                     if fraction >= 0.8 {
                         Image(systemName: fraction >= 1 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
                             .font(.system(size: 8)).foregroundStyle(color)

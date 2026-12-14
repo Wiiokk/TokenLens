@@ -32,11 +32,16 @@ struct FlowPage: View {
     private let pageSize = 100
 
     private var graph: FlowGraph { metric == .tokens ? store.exploration.tokenFlow : store.exploration.costFlow }
-    private var matches: [AnalysisRecord] {
-        store.exploration.records.filter { store.flowSelection?.matches($0) ?? true }
+    private struct RecordQuery: Equatable {
+        let generation: Int
+        let filter: FlowFilter?
     }
+    @ViewState private var filtered: (query: RecordQuery, index: FlowRecordIndex)?
+    private var query: RecordQuery { RecordQuery(generation: store.analysisGeneration, filter: store.flowSelection) }
 
     var body: some View {
+        let request = query
+        let snapshot = store.exploration
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -55,10 +60,10 @@ struct FlowPage: View {
                 GlassCard(padding: 16, spacing: 12) {
                     HStack(alignment: .lastTextBaseline, spacing: 9) {
                         Text(metric == .tokens ? "Token 总量" : "API 等价金额").font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
-                        Text(metric == .tokens ? Fmt.tokens(Int(graph.total)) : FlowStyle.value(graph.total, metric: metric))
+                        RollingNumber(metric == .tokens ? Fmt.tokens(Int(graph.total)) : FlowStyle.value(graph.total, metric: metric), value: graph.total)
                             .font(.mono(26, weight: .semibold)).monospacedDigit()
                         Spacer()
-                        Text(graph.recordCount.formatted()).font(.mono(14, weight: .semibold)).monospacedDigit()
+                        RollingNumber(graph.recordCount.formatted(), value: Double(graph.recordCount)).font(.mono(14, weight: .semibold)).monospacedDigit()
                         Text("条记录").font(.mono(10)).foregroundStyle(.secondary)
                     }
                     Divider()
@@ -71,11 +76,14 @@ struct FlowPage: View {
                                                systemImage: "arrow.triangle.branch")
                             .frame(maxWidth: .infinity)
                             .frame(height: 260)
-                    } else if table {
-                        flowTable
                     } else {
-                        FlowSankey(graph: graph, metric: metric, selection: store.flowSelection) { select($0) }
-                            .frame(height: 338)
+                        NavigationSurface(selection: table) {
+                            if table { flowTable }
+                            else {
+                                FlowSankey(graph: graph, metric: metric, selection: store.flowSelection) { select($0) }
+                                    .frame(height: 338)
+                            }
+                        }
                     }
                 }
                 if let filter = store.flowSelection {
@@ -96,15 +104,38 @@ struct FlowPage: View {
                         }
                     }.padding(12).background(Palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 }
-                recordsSection
+                if request.filter == nil {
+                    recordsSection(snapshot.allFlowRecords)
+                } else if let filtered, filtered.query == request {
+                    recordsSection(filtered.index)
+                } else {
+                    ProgressView("正在筛选关联记录…").controlSize(.small).padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }.padding(16)
         }
-        .onChange(of: store.analysisGeneration) { _, _ in offset = 0
-            if let old = selectedRecord { selectedRecord = store.exploration.records.first { $0.id == old.id } }
-        }
+        .onChange(of: store.analysisGeneration) { _, _ in offset = 0 }
+        .task(id: request) { await updateRecords(for: request, records: snapshot.records) }
         .sheet(item: $selectedRecord) { row in
             RecordDetailSheet(record: row)
         }
+    }
+
+    private func updateRecords(for request: RecordQuery, records: [AnalysisRecord]) async {
+        let selectedID = selectedRecord?.id
+        filtered = nil
+        guard request.filter != nil || selectedID != nil else { return }
+        let work = Task.detached(priority: .userInitiated) {
+            let index = request.filter.flatMap { FlowRecordIndex(records: records, matching: $0) }
+            let detail = !Task.isCancelled ? selectedID.flatMap { id in records.first { $0.id == id } } : nil
+            return (index, detail)
+        }
+        let (index, detail) = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: { work.cancel() }
+        guard !Task.isCancelled, query == request else { return }
+        if let index { filtered = (request, index) }
+        if selectedRecord?.id == selectedID { selectedRecord = detail }
     }
 
     private func select(_ filter: FlowFilter?) { store.flowSelection = filter; offset = 0 }
@@ -125,8 +156,8 @@ struct FlowPage: View {
                     HStack {
                         Text((source?.label ?? "") + " → " + (target?.label ?? "")).lineLimit(1)
                         Spacer()
-                        Text(FlowStyle.value(link.value, metric: metric)).monospacedDigit()
-                        Text(Fmt.percent(link.value / graph.total)).frame(width: 55, alignment: .trailing).foregroundStyle(.secondary)
+                        RollingNumber(FlowStyle.value(link.value, metric: metric), value: link.value).monospacedDigit()
+                        RollingNumber(Fmt.percent(link.value / graph.total), value: link.value / graph.total).frame(width: 55, alignment: .trailing).foregroundStyle(.secondary)
                     }.font(.mono(11)).padding(.vertical, 8).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .background(store.flowSelection == link.filter ? Palette.accent.opacity(0.1) : .clear)
@@ -135,25 +166,24 @@ struct FlowPage: View {
         }
     }
 
-    private var recordsSection: some View {
-        let rows = matches
-        let page = Array(rows.reversed().dropFirst(offset).prefix(pageSize))
+    private func recordsSection(_ rows: FlowRecordIndex) -> some View {
+        let page = rows.page(offset: offset, limit: pageSize)
         return GlassCard(padding: 14) {
             HStack {
                 Text("关联记录").font(.mono(13, weight: .semibold))
-                Text("\(rows.count) 条 · " + Fmt.tokens(rows.reduce(0) { $0 + $1.event.total }) + " tok")
+                RollingNumber("\(rows.count) 条 · " + Fmt.tokens(rows.totalTokens) + " tok", value: Double(rows.totalTokens))
                     .font(.mono(10)).foregroundStyle(.secondary)
                 Spacer()
                 Button { offset = max(0, offset - pageSize) } label: { Image(systemName: "chevron.left") }
                     .disabled(offset == 0).help("上一页")
-                Text(rows.isEmpty ? "0 / 0" : "\(offset / pageSize + 1) / \((rows.count + pageSize - 1) / pageSize)")
+                RollingNumber(rows.count == 0 ? "0 / 0" : "\(offset / pageSize + 1) / \((rows.count + pageSize - 1) / pageSize)", value: Double(offset))
                     .font(.mono(10)).monospacedDigit()
                 Button { offset += pageSize } label: { Image(systemName: "chevron.right") }
                     .disabled(offset + pageSize >= rows.count).help("下一页")
             }
             Text("下列数值为整条记录的用量；流带数值仅表示所选构成的贡献。")
                 .font(.mono(10)).foregroundStyle(.secondary)
-            if rows.isEmpty { Text("没有符合条件的记录").font(.mono(12)).foregroundStyle(.secondary).padding(.vertical, 16) }
+            if rows.count == 0 { Text("没有符合条件的记录").font(.mono(12)).foregroundStyle(.secondary).padding(.vertical, 16) }
             LazyVStack(spacing: 0) {
                 ForEach(page) { row in
                     Button { selectedRecord = row } label: {
@@ -165,8 +195,8 @@ struct FlowPage: View {
                                     .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
-                            Text(Fmt.tokens(row.event.total)).monospacedDigit()
-                            Text(RequestsPage.money(row.cost)).frame(width: 90, alignment: .trailing).foregroundStyle(.secondary)
+                            RollingNumber(Fmt.tokens(row.event.total), value: Double(row.event.total)).monospacedDigit()
+                            RollingNumber(RequestsPage.money(row.cost), value: row.cost).frame(width: 90, alignment: .trailing).foregroundStyle(.secondary)
                             Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
                         }.font(.mono(11)).padding(.vertical, 9).contentShape(Rectangle())
                     }.buttonStyle(.plain)
@@ -391,7 +421,7 @@ struct FlowSankey: View {
         return HStack(spacing: 5) {
             Image(systemName: ["folder", "cpu", "chart.bar.xaxis"][column]).foregroundStyle(.secondary)
             Text(title).foregroundStyle(.primary)
-            Text(String(count)).monospacedDigit().foregroundStyle(.secondary)
+            RollingNumber(String(count), value: Double(count)).monospacedDigit().foregroundStyle(.secondary)
         }
         .font(.mono(11, weight: .semibold))
         .frame(width: labelWidth, alignment: .leading)
@@ -437,9 +467,9 @@ private struct FlowNodeLabel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(node.label).font(.mono(11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             HStack(spacing: 3) {
-                Text(FlowStyle.value(node.value, metric: metric)).foregroundStyle(.secondary).lineLimit(1)
+                RollingNumber(FlowStyle.value(node.value, metric: metric), value: node.value).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
-                Text(Fmt.percent(node.value / total, digits: 1)).foregroundStyle(FlowStyle.color(node))
+                RollingNumber(Fmt.percent(node.value / total, digits: 1), value: node.value / total).foregroundStyle(FlowStyle.color(node))
                     .lineLimit(1).fixedSize()
             }.font(.mono(9)).monospacedDigit()
         }

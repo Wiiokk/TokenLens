@@ -39,7 +39,7 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class AppSettings {
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
 
     var homeProvider: HomeProvider { didSet { save("homeProvider", homeProvider.rawValue) } }
 
@@ -93,6 +93,7 @@ final class AppSettings {
         }
     }
     var autoUpdatePrices: Bool { didSet { defaults.set(autoUpdatePrices, forKey: "autoUpdatePrices") } }
+    private(set) var officialHistory: [OfficialSchedule] = []
     private(set) var onlinePrices: [PriceRule] = []
     private(set) var onlinePricesUpdatedAt: Date?
     private(set) var onlinePricesLoading = false
@@ -102,6 +103,7 @@ final class AppSettings {
     private struct PriceCache: Codable {
         let checkedAt: Date
         let rules: [PriceRule]
+        var history: [OfficialSchedule]? = nil
     }
 
     var monthlyBudget: Double { didSet { save("monthlyBudget", monthlyBudget) } }
@@ -169,6 +171,8 @@ final class AppSettings {
            Self.validOfficialRules(cache.rules) {
             onlinePrices = cache.rules
             onlinePricesUpdatedAt = cache.checkedAt
+            let history = (cache.history ?? []).filter { Self.validOfficialRules($0.rules) }
+            officialHistory = OfficialSchedule.updating(history, with: cache.rules, at: cache.checkedAt)
         }
         monthlyBudget = d.object(forKey: "monthlyBudget") as? Double ?? 0
         budgetAlert = d.object(forKey: "budgetAlert") as? Double ?? 0.8
@@ -214,8 +218,10 @@ final class AppSettings {
             }
             prices.sort { $0.key < $1.key }
             let now = Date()
-            let data = try JSONEncoder().encode(PriceCache(checkedAt: now, rules: prices))
+            let history = OfficialSchedule.updating(officialHistory, with: prices, at: now)
+            let data = try JSONEncoder().encode(PriceCache(checkedAt: now, rules: prices, history: history))
             defaults.set(data, forKey: "officialOpenAIPricing")
+            officialHistory = history
             onlinePricesUpdatedAt = now
             if onlinePrices != prices {
                 onlinePrices = prices

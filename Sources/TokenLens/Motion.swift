@@ -2,6 +2,9 @@ import SwiftUI
 
 /// The app's motion: real springs and short staggers, played once when content changes and then fully idle.
 enum Motion {
+    static let navigation = Animation.timingCurve(0.20, 0.76, 0.25, 1, duration: 0.20)
+    static let number = Animation.easeOut(duration: 0.28)
+    static let chart = Animation.timingCurve(0.22, 0.75, 0.2, 1, duration: 0.60)
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
     static let hover = Animation.spring(response: 0.25, dampingFraction: 0.9)
 
@@ -36,6 +39,45 @@ extension EnvironmentValues {
     }
 }
 
+/// Keep the transition's owner alive while replacing its page. The old table can be released immediately.
+struct NavigationSurface<Selection: Hashable, Content: View>: View {
+    let selection: Selection
+    @ViewBuilder var content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            content().id(selection)
+                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .identity))
+        }
+        .animation(reduced || disabled ? nil : Motion.navigation, value: selection)
+    }
+}
+
+/// Native digit replacement stays local to this label, including on a background ledger refresh.
+struct RollingNumber: View {
+    let text: String
+    let value: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+
+    init(_ text: String, value: Double? = nil) { self.text = text; self.value = value }
+
+    private var transition: ContentTransition {
+        guard !reduced, !disabled else { return .identity }
+        if let value, value.isFinite { return .numericText(value: value) }
+        return text.contains(where: \.isNumber) ? .numericText() : .identity
+    }
+
+    var body: some View {
+        Text(verbatim: text)
+            .monospacedDigit()
+            .contentTransition(transition)
+            .animation(reduced || disabled ? nil : Motion.number, value: text)
+    }
+}
+
 /// Calls `content` every frame with the seconds since `trigger` changed, then stops the clock: a chart that has
 /// settled costs nothing, and data refreshes that keep the same trigger update it without replaying.
 struct Entrance<Trigger: Hashable, Content: View>: View {
@@ -50,12 +92,13 @@ struct Entrance<Trigger: Hashable, Content: View>: View {
     @Environment(\.motionDisabled) private var disabled
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running || disabled)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running || reduceMotion || disabled)) { context in
             content(elapsed(at: context.date))
         }
         .task(id: trigger) {
-            guard !reduceMotion, !disabled else { armed = trigger; return }
+            let isChange = armed != nil && armed != trigger
             armed = trigger
+            guard isChange, !reduceMotion, !disabled else { running = false; return }
             start = .now
             running = true
             try? await Task.sleep(for: .seconds(length))
@@ -66,7 +109,7 @@ struct Entrance<Trigger: Hashable, Content: View>: View {
     private func elapsed(at date: Date) -> Double {
         if reduceMotion || disabled { return .infinity }
         // The new data is already here but the clock hasn't restarted: hold at the start, don't flash the end.
-        if armed != trigger { return 0 }
+        if let armed, armed != trigger { return 0 }
         return running ? date.timeIntervalSince(start) : .infinity
     }
 }
@@ -74,7 +117,8 @@ struct Entrance<Trigger: Hashable, Content: View>: View {
 /// Lines and areas draw on from left to right, the way Stocks and Health reveal a trend.
 struct DrawOn<Trigger: Hashable>: ViewModifier {
     let trigger: Trigger
-    @ViewState private var progress = 0.0
+    @ViewState private var progress = 1.0
+    @ViewState private var previous: Trigger?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionDisabled) private var disabled
 
@@ -86,8 +130,13 @@ struct DrawOn<Trigger: Hashable>: ViewModifier {
                 }
             }
             .task(id: trigger) {
+                let changed = previous != nil && previous != trigger
+                previous = trigger
+                guard changed, !reduceMotion, !disabled else { progress = 1; return }
                 progress = 0
-                withAnimation(.timingCurve(0.22, 0.75, 0.2, 1, duration: 0.95)) { progress = 1 }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(Motion.chart) { progress = 1 }
             }
     }
 }
@@ -96,14 +145,13 @@ extension View {
     func drawOn<T: Hashable>(trigger: T) -> some View { modifier(DrawOn(trigger: trigger)) }
 }
 
-/// A horizontal bar that springs out from zero when it appears and glides to new values.
+/// Show the measured value on first layout and animate subsequent changes locally.
 struct GrowBar: View {
     let fraction: Double
     let color: Color
     var track: Color?
     var cornerRadius: CGFloat = 2
     var minimum: CGFloat = 2
-    @ViewState private var shown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionDisabled) private var disabled
 
@@ -112,11 +160,9 @@ struct GrowBar: View {
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: cornerRadius).fill(track ?? color.opacity(0.15))
                 RoundedRectangle(cornerRadius: cornerRadius).fill(color)
-                    .frame(width: shown || reduceMotion || disabled
-                           ? max(minimum, geo.size.width * min(1, max(0, fraction))) : minimum)
-                    .animation(Motion.settle, value: fraction)
+                    .frame(width: max(minimum, geo.size.width * min(1, max(0, fraction))))
+                    .animation(reduceMotion || disabled ? nil : Motion.chart, value: fraction)
             }
         }
-        .onAppear { withAnimation(Motion.settle.delay(0.08)) { shown = true } }
     }
 }

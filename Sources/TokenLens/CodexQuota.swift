@@ -11,8 +11,8 @@ enum HomeProvider: String, CaseIterable, Identifiable, Sendable {
 
 /// Server-reported limits preserved as one atomic snapshot. `primary` is NOT always five hours:
 /// Pro can report its weekly limit there, with no secondary limit at all.
-struct CodexQuota: Equatable, Sendable {
-    struct Window: Equatable, Identifiable, Sendable {
+struct CodexQuota: Equatable, Sendable, Codable {
+    struct Window: Equatable, Identifiable, Sendable, Codable {
         let id: String
         let usedPercent: Double
         let minutes: Int?
@@ -33,6 +33,7 @@ struct CodexQuota: Equatable, Sendable {
     let observedAt: Date
     let planType: String?
     let windows: [Window]
+    var accountKey: String? = nil
 
     var planLabel: String {
         guard let planType, !planType.isEmpty else { return "套餐未识别" }
@@ -56,7 +57,8 @@ struct CodexQuota: Equatable, Sendable {
         }
         // A valid empty snapshot replaces older windows; absence does not mean 0% or unlimited.
         guard object.keys.contains("primary") || object.keys.contains("secondary") else { return nil }
-        return CodexQuota(observedAt: date, planType: object["plan_type"] as? String, windows: windows)
+        return CodexQuota(observedAt: date, planType: object["plan_type"] as? String, windows: windows,
+                          accountKey: (object["account_id"] as? String).flatMap { $0.isEmpty ? nil : LedgerIndex.key($0) })
     }
 
     static func latest(_ samples: [CodexQuota]) -> CodexQuota? {

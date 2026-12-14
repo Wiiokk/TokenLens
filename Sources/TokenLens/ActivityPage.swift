@@ -42,6 +42,7 @@ struct ActivityPage: View {
     @ViewState private var hovered: HeatCell?
     @ViewState private var hoveredDay: DayCell?
     @ViewState private var replayDay: DayCell?
+    @ViewState private var atlas = false
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     var body: some View {
@@ -64,7 +65,7 @@ struct ActivityPage: View {
                         if let h = hovered {
                             let from = String(format: "%02d:%02d", h.hour, h.slot % 2 * 30)
                             let to = String(format: "%02d:%02d", (h.slot + 1) / 2, (h.slot + 1) % 2 * 30)
-                            Text("周\(weekdays[h.weekday]) \(from)–\(to) · \(Fmt.tokens(h.tokens)) · \(h.requests) 次 · \(Fmt.money(h.cost))")
+                            activityReadout("周\(weekdays[h.weekday]) \(from)–\(to)", tokens: h.tokens, requests: h.requests, cost: h.cost)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else {
                             Text("把指针放在格子上查看详情").font(.mono(11)).foregroundStyle(.secondary)
@@ -73,14 +74,15 @@ struct ActivityPage: View {
                         HeatLegend()
                     }
                 }
-                .reveal(0)
 
                 GlassCard {
                     let days = store.snapshot.calendar
                     let dayPeak = max(0.0001, days.map(metric.value).max() ?? 1)
                     CardHeader(title: "每日热力图", subtitle: "最近一年，每格一天", symbol: "calendar") {
+                        Button { atlas = true } label: { Label("月度星图", systemImage: "sparkle.magnifyingglass") }
+                            .controlSize(.small)
                         let active = days.filter { $0.requests > 0 }.count
-                        Text("活跃 \(active) 天").font(.mono(11)).foregroundStyle(.secondary)
+                        RollingNumber("活跃 \(active) 天", value: Double(active)).font(.mono(11)).foregroundStyle(.secondary)
                         Button {
                             replayDay = days.last(where: { $0.requests > 0 }) ?? DayCell(date: .now)
                         } label: { Label("回放一天", systemImage: "play.rectangle") }
@@ -92,7 +94,7 @@ struct ActivityPage: View {
                         .frame(height: 14 + 7 * CalendarCanvas.cell)
                     HStack {
                         if let d = hoveredDay {
-                            Text(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)) + " · \(Fmt.tokens(d.tokens)) · \(d.requests) 次 · \(Fmt.money(d.cost))")
+                            activityReadout(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)), tokens: d.tokens, requests: d.requests, cost: d.cost)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else {
                             Text("点击日期回放当天的项目与会话").font(.mono(11)).foregroundStyle(.secondary)
@@ -101,7 +103,6 @@ struct ActivityPage: View {
                         HeatLegend()
                     }
                 }
-                .reveal(1)
 
                 HStack(spacing: 12) {
                     DistributionCard(title: "按小时分布", symbol: "clock", labels: (0..<24).map { "\($0)" },
@@ -113,17 +114,28 @@ struct ActivityPage: View {
                         .frame(width: 320)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .reveal(2)
             }
             .padding(16)
         }
         .sheet(item: $replayDay) { DayReplayView(day: $0.date) }
+        .sheet(isPresented: $atlas) { ProjectAtlasView() }
     }
 }
 
 /// Shared heat colour: square-root scale so a few huge hours don't wash out the rest.
 func heatColor(_ v: Double, peak: Double) -> Color {
     v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * sqrt(v / peak))
+}
+
+private func activityReadout(_ time: String, tokens: Int, requests: Int, cost: Double) -> some View {
+    HStack(spacing: 0) {
+        Text(time + " · ")
+        RollingNumber(Fmt.tokens(tokens), value: Double(tokens))
+        Text(" · ")
+        RollingNumber("\(requests) 次", value: Double(requests))
+        Text(" · ")
+        RollingNumber(Fmt.money(cost), value: cost)
+    }.accessibilityElement(children: .combine)
 }
 
 struct HeatLegend: View {
@@ -268,7 +280,10 @@ struct DistributionCard: View {
         GlassCard {
             CardHeader(title: title, symbol: symbol) {
                 if let sel = selection, let i = labels.firstIndex(of: sel) {
-                    Text("\(sel) · \(format(values[i]))").font(.mono(11, weight: .medium).monospacedDigit())
+                    HStack(spacing: 0) {
+                        Text(sel + " · ")
+                        RollingNumber(format(values[i]), value: values[i])
+                    }.font(.mono(11, weight: .medium).monospacedDigit()).accessibilityElement(children: .combine)
                 } else if let p = peakIndex, values[p] > 0 {
                     Text("高峰 \(labels[p])").font(.mono(11)).foregroundStyle(.secondary)
                 }

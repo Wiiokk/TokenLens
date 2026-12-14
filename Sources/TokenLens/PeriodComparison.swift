@@ -138,24 +138,36 @@ struct ComparisonSide: Sendable {
     var totals = Totals()
     var projects: [String: Int] = [:]
     var models: [String: Int] = [:]
+    var charges: [String: ProjectCharges] = [:]
 
-    mutating func add(_ event: UsageEvent, cost: Double?) {
+    mutating func add(_ event: UsageEvent, cost: Double?, parts: [CostPart]) {
         totals.add(event, cost: cost)
+        charges[event.project, default: ProjectCharges()].add(cost: cost, parts: parts)
         projects[event.project, default: 0] += event.total
         models[event.model, default: 0] += event.total
     }
 }
 
 struct PeriodComparison: Sendable {
+    let id = UUID()
     var first = ComparisonSide()
     var second = ComparisonSide()
+    var records: [ComparisonRecord] = []
 
-    static func build(events: [UsageEvent], costs: [Double?], vendor: Vendor?,
-                      first: DateInterval, second: DateInterval) -> Self {
+    static func build(events: [UsageEvent], vendor: Vendor?,
+                      first: DateInterval, second: DateInterval, book: PriceBook,
+                      metas: [String: SessionMeta] = [:]) -> Self {
         var result = Self()
         for (i, event) in events.enumerated() where vendor == nil || event.vendor == vendor {
-            if event.date >= first.start && event.date < first.end { result.first.add(event, cost: costs[i]) }
-            if event.date >= second.start && event.date < second.end { result.second.add(event, cost: costs[i]) }
+            if Task.isCancelled { break }
+            let inA = event.date >= first.start && event.date < first.end
+            let inB = event.date >= second.start && event.date < second.end
+            guard inA || inB else { continue }
+            let cost = book.cost(event)
+            let record = ExplorationSnapshot.record(event, index: i, cost: cost, metas: metas, book: book)
+            result.records.append(ComparisonRecord(record: record, inA: inA, inB: inB))
+            if inA { result.first.add(event, cost: cost, parts: record.parts) }
+            if inB { result.second.add(event, cost: cost, parts: record.parts) }
         }
         return result
     }
@@ -163,11 +175,13 @@ struct PeriodComparison: Sendable {
 
 struct PeriodComparisonSheet: View {
     @Environment(UsageStore.self) private var store
+    @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @ViewState private var a: DayRange
     @ViewState private var b: DayRange
     @ViewState private var result: PeriodComparison?
     @ViewState private var byModel = false
+    @ViewState private var money = false
 
     init(current: DateInterval) {
         let recent = DayRange(current.duration > 0 ? current : TimeRange.week.interval(now: .now, earliest: nil))
@@ -177,7 +191,7 @@ struct PeriodComparisonSheet: View {
 
     private struct Query: Hashable {
         let a, b: DayRange
-        let generation: Int
+        let generation, pricing: Int
         let vendor: Vendor?
     }
 
@@ -196,8 +210,13 @@ struct PeriodComparisonSheet: View {
                 Text("B").foregroundStyle(.secondary)
                 DayRangeFields(days: $b)
             }
-            Divider()
-            if let result {
+            Picker("比较内容", selection: $money) {
+                Text("用量变化").tag(false)
+                Text("费用瀑布图").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 215)
+            if let result, money {
+                CostWaterfallView(comparison: result)
+            } else if let result {
                 let x = result.first.totals, y = result.second.totals
                 Grid(alignment: .trailing, horizontalSpacing: 22, verticalSpacing: 8) {
                     GridRow {
@@ -237,10 +256,10 @@ struct PeriodComparisonSheet: View {
                                     Text(byModel ? Pricing.displayName(key) : (key.isEmpty ? "未归属项目" : key))
                                         .lineLimit(1).help(key)
                                     Spacer()
-                                    Text(Fmt.tokens(left[key, default: 0]) + " → " + Fmt.tokens(right[key, default: 0]))
+                                    RollingNumber(Fmt.tokens(left[key, default: 0]) + " → " + Fmt.tokens(right[key, default: 0]))
                                         .foregroundStyle(.secondary)
                                     deltaBar(delta, maximum: largest)
-                                    Text(signed(delta)).monospacedDigit().frame(width: 78, alignment: .trailing)
+                                    RollingNumber(signed(delta), value: Double(delta)).monospacedDigit().frame(width: 78, alignment: .trailing)
                                 }.font(.mono(12)).padding(.vertical, 3)
                                 Divider()
                             }
@@ -249,8 +268,8 @@ struct PeriodComparisonSheet: View {
                 }
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
-        .padding(20).frame(width: 690, height: 450)
-        .task(id: Query(a: a, b: b, generation: store.analysisGeneration, vendor: store.vendorFilter)) {
+        .padding(20).frame(width: 716, height: 476)
+        .task(id: Query(a: a, b: b, generation: store.analysisGeneration, pricing: settings.pricingRevision, vendor: store.vendorFilter)) {
             result = nil
             let fresh = await store.comparePeriods(a.interval(), b.interval())
             if !Task.isCancelled { result = fresh }
@@ -272,7 +291,12 @@ struct PeriodComparisonSheet: View {
     }
 
     private func entry(_ title: String, _ first: String, _ second: String, _ delta: String) -> some View {
-        GridRow { Text(title); Text(first); Text(second); Text(delta) }
+        GridRow {
+            Text(title)
+            RollingNumber(first)
+            RollingNumber(second)
+            RollingNumber(delta)
+        }
     }
 
     private func hasInput(_ totals: Totals) -> Bool { totals.input + totals.cacheRead + totals.cacheWrite > 0 }

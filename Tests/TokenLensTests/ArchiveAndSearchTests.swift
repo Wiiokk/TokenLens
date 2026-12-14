@@ -75,6 +75,13 @@ struct ArchiveAndSearchTests {
         let book = PriceBook(rules: [], usdToCny: 1, display: .usd)
         let query = RequestLogQuery(search: "gpt-test", client: .codex)
         let result = RequestLogResult.build(records: records, book: book, query: query, generation: 2)
+        #expect(result.matches(query, generation: 2))
+        #expect(!result.matches(query, generation: 3))
+        #expect(!result.matches(.init(search: "sample", client: .codex), generation: 2))
+        #expect(!result.matches(.init(search: "gpt-test", client: .harness), generation: 2))
+        var reordered = query
+        reordered.sort = [KeyPathComparator(\FeedItem.date, order: .forward)]
+        #expect(!result.matches(reordered, generation: 2))
         #expect(result.rows.count == 3101 && result.amount.unpriced == 1 && result.amount.pricedRecords == 3100)
         #expect(result.page(0).count == 100 && result.page(31).map(\.id) == ["r-0"])
         let csv = UsageStore.requestCSV(rows: result.rows, currency: .usd)

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import QuartzCore
 @testable import TokenLens
 
 struct UsageTests {
@@ -135,6 +136,55 @@ struct UsageTests {
         #expect(snapshot.totals.total == rows.reduce(0) { $0 + $1.total })
     }
 
+    @Test @MainActor func liveHaloAnimatesOnlyWhileVisibleInForeground() throws {
+        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 14, height: 6))
+        view.configure(dark: true)
+        let halo = try #require(view.layer?.sublayers?.first)
+        view.setBreathing(visible: true, foreground: true)
+        let animation = try #require(halo.animation(forKey: "breathe") as? CABasicAnimation)
+        #expect(animation.keyPath == "opacity")
+        #expect(animation.autoreverses && animation.duration == 1.65)
+        #expect((animation.fromValue as? NSNumber)?.doubleValue ?? 0 < (animation.toValue as? NSNumber)?.doubleValue ?? 0)
+        view.setBreathing(visible: true, foreground: false)
+        #expect(halo.animationKeys()?.isEmpty != false)
+        view.setBreathing(visible: true, foreground: true)
+        view.setBreathing(visible: false, foreground: true)
+        #expect(halo.animationKeys()?.isEmpty != false)
+    }
+
+    @Test @MainActor func horizontalIndicatorHasFixedPixelEdgesAtBothBackingScales() throws {
+        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 14, height: 6))
+        view.configure(dark: true)
+        view.layout()
+        let layer = try #require(view.layer)
+        let emitter = try #require(layer.sublayers?.first)
+        #expect(emitter.frame == CGRect(x: 2, y: 2, width: 10, height: 2))
+        #expect(emitter.cornerRadius == 1 && layer.masksToBounds)
+        emitter.opacity = 1
+        for scale in [1, 2] {
+            let width = 14 * scale, height = 6 * scale
+            let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            layer.render(in: bitmap)
+            let pixels = try #require(bitmap.data?.assumingMemoryBound(to: UInt8.self))
+            let center = (0..<height).map { y in Int(pixels[(y * width + width / 2) * 4 + 3]) }
+            #expect(center.filter { $0 >= 190 }.count == 2 * scale)
+            #expect(center.first! < 16 && center.last! < 16)
+            #expect(pixels[3] < 16 && pixels[(width * height - 1) * 4 + 3] < 16)
+        }
+    }
+
+    @Test @MainActor func liveIndicatorExpiresAtTwoMinutes() {
+        let last = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(StatusDot.isLive(last, at: last))
+        #expect(StatusDot.isLive(last, at: last.addingTimeInterval(119.9)))
+        #expect(!StatusDot.isLive(last, at: last.addingTimeInterval(120)))
+        #expect(!StatusDot.isLive(last, at: last.addingTimeInterval(-1)))
+        #expect(!StatusDot.isLive(nil, at: last))
+    }
+
     @Test func testVendorFilteringIsConsistentForTotalsAndLivePulse() {
         let rows = [event(), event(vendor: .anthropic)]
         let book = PriceBook(rules: [], usdToCny: 7, display: .usd)
@@ -145,6 +195,22 @@ struct UsageTests {
         #expect(snap.totals.cost == 1)
         #expect(pulse.requestsLastHour == 1)
         #expect(pulse.tokensLast15 == 200)
+    }
+
+    @Test func liveStripCountsOnlyActualRequestsAndIgnoresFutureEvents() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        var recent = event(at: now.addingTimeInterval(-80))
+        recent.recordID = "last-real"
+        var background = event(at: now.addingTimeInterval(-5))
+        background.kind = .background
+        let rows = [recent, background, event(at: now.addingTimeInterval(3600))]
+        let pulse = UsageStore.pulse(events: rows, costs: [1, 1, 1], savings: [0, 0, 0], vendor: .openai, now: now)
+        #expect(pulse.last?.id == "last-real")
+        #expect(pulse.requestsLastHour == 1)
+        #expect(pulse.tokensLast15 == recent.total + background.total)
+        let later = UsageStore.pulse(events: [recent, background], costs: [1, 1], savings: [0, 0], vendor: nil,
+                                    now: now.addingTimeInterval(7200))
+        #expect(later.last?.id == "last-real" && later.requestsLastHour == 0)
     }
 
     @Test func testSearchCurrencyDoesNotFollowCustomTokenCurrency() throws {

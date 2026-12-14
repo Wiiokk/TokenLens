@@ -101,6 +101,7 @@ final class ClaudeAccount {
               let parsed = OfficialUsage.parse(data, at: .now) else {
             return page.status == 401 || page.status == 403 ? needsLogin(manual: manual) : fail("claude.ai 返回了无法识别的内容")
         }
+        await Task.detached(priority: .utility) { WebQuotaHistory.append(parsed, organization: organization) }.value
         usage = parsed
         status = .connected
         UserDefaults.standard.set(true, forKey: Self.flag)

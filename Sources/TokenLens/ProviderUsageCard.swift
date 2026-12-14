@@ -16,19 +16,19 @@ struct CodexQuotaGauge: View {
         VStack(alignment: .leading, spacing: compact ? 5 : 8) {
             Text(window.label).font(.mono(compact ? 10 : 12, weight: .semibold))
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(expired ? "—" : Fmt.percent(window.fraction, digits: 0))
+                RollingNumber(expired ? "—" : Fmt.percent(window.fraction, digits: 0), value: expired ? nil : window.fraction)
                     .font(.mono(compact ? 24 : 34, weight: .semibold)).monospacedDigit()
-                    .contentTransition(.numericText()).foregroundStyle(expired ? Color.secondary : Color.primary)
+                    .foregroundStyle(expired ? Color.secondary : Color.primary)
                 Text(expired ? "等待新读数" : "已用")
                     .font(.mono(11)).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 if !expired && !compact {
-                    Text("剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0))
+                    RollingNumber("剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0), value: window.remainingPercent)
                         .font(.mono(11, weight: .medium)).foregroundStyle(color)
                 }
             }
             if compact && !expired {
-                Text("剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0))
+                RollingNumber("剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0), value: window.remainingPercent)
                     .font(.mono(10, weight: .medium)).foregroundStyle(color)
             }
             MeterBar(fraction: expired ? 0 : window.fraction, color: color, height: compact ? 4 : 6)

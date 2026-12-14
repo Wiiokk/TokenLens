@@ -20,19 +20,21 @@ struct BudgetPage: View {
                         HStack(spacing: 22) {
                             BudgetRing(fraction: fraction, hasBudget: budget > 0, incomplete: m.amount.unpriced > 0).frame(width: 118, height: 118)
                             VStack(alignment: .leading, spacing: 10) {
-                                budgetStat("已用", Fmt.coveredMoney(m.amount), emphasis: true)
-                                budgetStat("月底预计", m.forecast.map { Fmt.money($0) } ?? "—")
-                                budgetStat(budget > 0 ? "剩余" : "预算", m.remaining(budget: budget).map { Fmt.money($0) } ?? (budget > 0 ? "—" : "未设置"))
-                                budgetStat("日均", m.amount.unpriced == 0 ? Fmt.money(m.spent / Double(max(1, m.daysElapsed))) : "—")
+                                budgetStat("已用", Fmt.coveredMoney(m.amount), numeric: m.amount.entirelyUnpriced ? nil : m.spent, emphasis: true)
+                                budgetStat("月底预计", m.forecast.map { Fmt.money($0) } ?? "—", numeric: m.forecast)
+                                budgetStat(budget > 0 ? "剩余" : "预算", m.remaining(budget: budget).map { Fmt.money($0) } ?? (budget > 0 ? "—" : "未设置"), numeric: m.remaining(budget: budget))
+                                budgetStat("日均", m.amount.unpriced == 0 ? Fmt.money(m.spent / Double(max(1, m.daysElapsed))) : "—", numeric: m.amount.unpriced == 0 ? m.spent / Double(max(1, m.daysElapsed)) : nil)
                             }
                             Spacer()
                         }
                         if m.amount.unpriced > 0 {
-                            Text("本月有 \(m.amount.unpriced) 条记录缺少价格，补齐后可查看剩余额度与月底预计。")
+                            RollingNumber("本月有 \(m.amount.unpriced) 条记录缺少价格，补齐后可查看剩余额度与月底预计。")
                                 .font(.mono(10.5)).foregroundStyle(.secondary)
                         }
                         if budget > 0, let forecast = m.forecast, forecast > budget {
-                            Label("按当前节奏，月底将超出预算 \(Fmt.money(forecast - budget))", systemImage: "exclamationmark.triangle.fill")
+                            Label {
+                                RollingNumber("按当前节奏，月底将超出预算 " + Fmt.money(forecast - budget), value: forecast - budget)
+                            } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                                 .font(.mono(11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .symbolRenderingMode(.multicolor)
@@ -48,7 +50,7 @@ struct BudgetPage: View {
                                 HStack {
                                     Text("提醒阈值")
                                     Spacer()
-                                    Text(Fmt.percent(settings.budgetAlert, digits: 0)).monospacedDigit().foregroundStyle(.secondary)
+                                    RollingNumber(Fmt.percent(settings.budgetAlert, digits: 0), value: settings.budgetAlert).monospacedDigit().foregroundStyle(.secondary)
                                 }
                                 Slider(value: $settings.budgetAlert, in: 0.5...1, step: 0.05)
                             }
@@ -63,7 +65,6 @@ struct BudgetPage: View {
                     .frame(width: 300)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .reveal(0)
 
                 GlassCard {
                     CardHeader(title: "累计花费", subtitle: budget > 0 ? "蓝线为已计金额，灰线为预算均匀消耗节奏" : "蓝线为已计金额",
@@ -71,17 +72,15 @@ struct BudgetPage: View {
                     BudgetChart(month: m, budget: budget).drawOn(trigger: m.monthKey)
                         .frame(height: 230)
                 }
-                .reveal(1)
             }
             .padding(16)
         }
     }
 
-    private func budgetStat(_ label: String, _ value: String, emphasis: Bool = false) -> some View {
+    private func budgetStat(_ label: String, _ value: String, numeric: Double?, emphasis: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label).font(.mono(10.5)).foregroundStyle(.secondary)
-            Text(value).font(.mono(emphasis ? 22 : 14, weight: .semibold).monospacedDigit())
-                .contentTransition(.numericText())
+            RollingNumber(value, value: numeric).font(.mono(emphasis ? 22 : 14, weight: .semibold).monospacedDigit())
         }
     }
 }
@@ -159,7 +158,6 @@ struct SourcesPage: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(store.sources) { s in SourceCard(source: s) }
                 }
-                .reveal(0)
 
                 HStack(alignment: .top, spacing: 12) {
                     ReconcileCard()
@@ -167,7 +165,6 @@ struct SourcesPage: View {
                     RateCard()
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .reveal(1)
 
                 GlassCard {
                     CardHeader(title: "计价覆盖", subtitle: "当前筛选内的价格缺口与估算项", symbol: "tag") {
@@ -186,13 +183,12 @@ struct SourcesPage: View {
                                 Text(m.name).font(.mono(12, weight: .medium))
                                 Text(m.model).font(.mono(10.5).monospaced()).foregroundStyle(.secondary)
                                 Spacer()
-                                Text(m.totals.unpriced > 0 ? "缺价 \(m.totals.unpriced) 条" : (estimateNote(m) ?? ""))
+                                RollingNumber(m.totals.unpriced > 0 ? "缺价 \(m.totals.unpriced) 条" : (estimateNote(m) ?? ""), value: m.totals.unpriced > 0 ? Double(m.totals.unpriced) : nil)
                                     .font(.mono(11)).foregroundStyle(.secondary)
                             }
                         }
                     }
                 }
-                .reveal(2)
 
                 GlassCard {
                     CardHeader(title: "说明", symbol: "info.circle")
@@ -206,7 +202,6 @@ struct SourcesPage: View {
                         note("费用按各家 API 官方单价估算（OpenAI 按型号和上下文长度计价，DeepSeek 区分高峰与闲时），订阅套餐不按此计费。")
                     }
                 }
-                .reveal(3)
             }
             .padding(16)
         }
@@ -254,10 +249,10 @@ struct SourceCard: View {
                 Text(statusText).font(.mono(11.5, weight: .medium)).lineLimit(2)
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                GridRow { label("记录文件"); value("\(source.files)") }
-                GridRow { label(source.client == .chat ? "回复数" : "API 响应"); value(Fmt.exact(source.events)) }
-                GridRow { label("今天"); value(source.today > 0 ? "\(source.today) 次" : "暂无") }
-                GridRow { label("最近活动"); value(source.latest?.formatted(.relative(presentation: .named)) ?? "—") }
+                GridRow { label("记录文件"); value("\(source.files)", Double(source.files)) }
+                GridRow { label(source.client == .chat ? "回复数" : "API 响应"); value(Fmt.exact(source.events), Double(source.events)) }
+                GridRow { label("今天"); value(source.today > 0 ? "\(source.today) 次" : "暂无", Double(source.today)) }
+                GridRow { label("最近活动"); Text(source.latest?.formatted(.relative(presentation: .named)) ?? "—").font(.mono(11.5)) }
             }
             if source.client == .codex, source.enabled {
                 Text(store.codexQuota.map { "额度快照：" + $0.planLabel + " · " + LiveStrip.ago(Date().timeIntervalSince($0.observedAt)) } ?? "额度快照：暂无，使用 Codex 后自动读取")
@@ -270,7 +265,7 @@ struct SourceCard: View {
                         Circle().fill(place.files > 0 ? Color(hex: 0x0ca30c) : Palette.other)
                             .frame(width: 5, height: 5)
                         Text(place.label).font(.mono(10.5, weight: .medium)).lineLimit(1).fixedSize()
-                        Text(place.exists ? "\(place.files) 文件" : "未发现").font(.mono(10.5).monospacedDigit())
+                        RollingNumber(place.exists ? "\(place.files) 文件" : "未发现", value: place.exists ? Double(place.files) : nil).font(.mono(10.5).monospacedDigit())
                             .foregroundStyle(.secondary).lineLimit(1).fixedSize()
                         Spacer(minLength: 4)
                         Text(Self.short(place.path)).font(.mono(10).monospaced()).foregroundStyle(.tertiary)
@@ -284,7 +279,7 @@ struct SourceCard: View {
                 let packed = source.locations.reduce(0) { $0 + $1.compressed }
                 let skipped = source.locations.reduce(0) { $0 + $1.skipped }
                 let duplicates = source.locations.reduce(0) { $0 + $1.duplicates }
-                Text("发现 \(found) 个文件，含 \(packed) 个压缩文件 · 跳过 \(skipped) · 读取失败 \(source.failed) · 重复记录 \(duplicates)")
+                RollingNumber("发现 \(found) 个文件，含 \(packed) 个压缩文件 · 跳过 \(skipped) · 读取失败 \(source.failed) · 重复记录 \(duplicates)")
                     .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let note = source.note {
@@ -338,7 +333,7 @@ struct SourceCard: View {
     }
 
     private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary) }
-    private func value(_ s: String) -> some View { Text(s).font(.mono(11.5).monospacedDigit()) }
+    private func value(_ s: String, _ numeric: Double?) -> some View { RollingNumber(s, value: numeric).font(.mono(11.5)) }
 }
 
 /// What was scanned and when, and any quota the official meter counted that no record here explains.
@@ -362,7 +357,7 @@ struct ScanStatusCard: View {
                     HStack(spacing: 5) {
                         Image(systemName: s.client.symbol).font(.system(size: 10)).foregroundStyle(.secondary)
                         Text(s.client.short).font(.mono(11))
-                        Text(s.today > 0 ? "今天 \(s.today) 次" : "今天无记录").font(.mono(11).monospacedDigit())
+                        RollingNumber(s.today > 0 ? "今天 \(s.today) 次" : "今天无记录", value: Double(s.today)).font(.mono(11).monospacedDigit())
                             .foregroundStyle(s.today > 0 ? .primary : .secondary)
                     }
                     .fixedSize()
@@ -379,8 +374,8 @@ struct ScanStatusCard: View {
                         HStack(spacing: 10) {
                             Text(Fmt.stamp(u.from) + " → " + Fmt.stamp(u.to)).font(.mono(11).monospacedDigit()).foregroundStyle(.secondary)
                             Spacer(minLength: 6)
-                            Text("周额度 +\(Int(u.rise.rounded()))%").font(.mono(11).monospacedDigit())
-                            Text("未归因约 \(Int(u.unexplained.rounded()))%").font(.mono(11, weight: .medium).monospacedDigit())
+                            RollingNumber("周额度 +\(Int(u.rise.rounded()))%", value: u.rise).font(.mono(11).monospacedDigit())
+                            RollingNumber("未归因约 \(Int(u.unexplained.rounded()))%", value: u.unexplained).font(.mono(11, weight: .medium).monospacedDigit())
                         }
                         .lineLimit(1)
                     }
@@ -414,19 +409,19 @@ struct ReconcileCard: View {
                 Text("记录里还没有 Claude Code 的累计用量（cost-state）。").font(.mono(11.5)).foregroundStyle(.secondary)
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
-                    row("核对会话", "\(r.sessions) 个")
-                    row("自报 token", Fmt.tokens(r.reportedTokens))
+                    row("核对会话", "\(r.sessions) 个", Double(r.sessions))
+                    row("自报 token", Fmt.tokens(r.reportedTokens), Double(r.reportedTokens))
                     GridRow {
                         label("响应记录覆盖")
-                        verdict(Fmt.percent(min(r.coverage, 1), digits: 2), ok: r.coverage > 0.97)
+                        verdict(Fmt.percent(min(r.coverage, 1), digits: 2), value: r.coverage, ok: r.coverage > 0.97)
                     }
-                    row("补回压缩与后台", Fmt.tokens(r.hiddenTokens) + " · \(r.compactions) 次压缩" + (r.estimated > 0 ? "（\(r.estimated) 次估算）" : ""))
+                    row("补回压缩与后台", Fmt.tokens(r.hiddenTokens) + " · \(r.compactions) 次压缩" + (r.estimated > 0 ? "（\(r.estimated) 次估算）" : ""), Double(r.hiddenTokens))
                     Divider().gridCellColumns(2)
-                    row("Claude Code 自报费用", Fmt.money(reported))
-                    row("按 Token Lens 价格表", Fmt.money(ours))
+                    row("Claude Code 自报费用", Fmt.money(reported), reported)
+                    row("按 Token Lens 价格表", Fmt.money(ours), ours)
                     GridRow {
                         label("价格差异")
-                        verdict((diff >= 0 ? "+" : "") + Fmt.percent(diff, digits: 2), ok: abs(diff) < 0.01)
+                        verdict((diff >= 0 ? "+" : "") + Fmt.percent(diff, digits: 2), value: diff, ok: abs(diff) < 0.01)
                     }
                 }
                 Text("token：响应记录加上补回的压缩与后台用量，与 Claude Code 自己的累计一致。费用：用同一批 token 按价格表重新计价，与 Claude Code 内置价格比较。续接或分叉的会话会复制历史，只算一次。")
@@ -435,13 +430,13 @@ struct ReconcileCard: View {
         }
     }
 
-    private func verdict(_ text: String, ok: Bool) -> some View {
-        Text(text).font(.mono(11.5, weight: .semibold).monospacedDigit())
+    private func verdict(_ text: String, value: Double, ok: Bool) -> some View {
+        RollingNumber(text, value: value).font(.mono(11.5, weight: .semibold))
             .foregroundStyle(ok ? Color(hex: 0x0ca30c) : Palette.warning)
     }
 
-    private func row(_ l: String, _ v: String) -> some View {
-        GridRow { label(l); Text(v).font(.mono(11.5).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8) }
+    private func row(_ l: String, _ v: String, _ numeric: Double?) -> some View {
+        GridRow { label(l); RollingNumber(v, value: numeric).font(.mono(11.5).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8) }
     }
 
     private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1) }
@@ -468,13 +463,13 @@ struct DeepSeekCard: View {
             if let b = settings.deepSeekBalance {
                 ForEach(b.balance_infos, id: \.currency) { info in
                     HStack(alignment: .firstTextBaseline) {
-                        Text((info.currency == "CNY" ? "¥" : "$") + info.total_balance)
+                        RollingNumber((info.currency == "CNY" ? "¥" : "$") + info.total_balance, value: Double(info.total_balance))
                             .font(.mono(24, weight: .semibold).monospacedDigit())
                         Text(info.currency).font(.mono(11)).foregroundStyle(.secondary)
                         Spacer()
                         VStack(alignment: .trailing, spacing: 1) {
-                            Text("充值 \(info.topped_up_balance)").font(.mono(11).monospacedDigit())
-                            Text("赠送 \(info.granted_balance)").font(.mono(11).monospacedDigit()).foregroundStyle(.secondary)
+                            RollingNumber("充值 \(info.topped_up_balance)", value: Double(info.topped_up_balance)).font(.mono(11).monospacedDigit())
+                            RollingNumber("赠送 \(info.granted_balance)", value: Double(info.granted_balance)).font(.mono(11).monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -521,9 +516,8 @@ struct RateCard: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("1 USD =").font(.mono(12)).foregroundStyle(.secondary)
-                Text(settings.usdToCny.formatted(.number.precision(.fractionLength(4))))
+                RollingNumber(settings.usdToCny.formatted(.number.precision(.fractionLength(4))), value: settings.usdToCny)
                     .font(.mono(24, weight: .semibold).monospacedDigit())
-                    .contentTransition(.numericText(value: settings.usdToCny))
                 Text("CNY").font(.mono(12)).foregroundStyle(.secondary)
             }
             Text(settings.rateUpdatedAt.map { "更新于 " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "使用内置默认汇率（2026-10-26）")

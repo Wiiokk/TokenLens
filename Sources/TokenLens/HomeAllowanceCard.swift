@@ -8,6 +8,7 @@ struct HomeAllowanceCard: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.openSettings) private var openSettings
     @ViewState private var expanded = false
+    @ViewState private var showHistory = false
     @ViewState private var connecting = false
     @ViewState private var calibrating = false
 
@@ -34,6 +35,7 @@ struct HomeAllowanceCard: View {
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
+        .sheet(isPresented: $showHistory) { QuotaHistoryView(provider: settings.homeProvider) }
         .sheet(isPresented: $connecting) { ConnectClaudeSheet() }
         .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: store.plan) }
     }
@@ -51,6 +53,8 @@ struct HomeAllowanceCard: View {
 
     private var controls: some View {
         HStack(spacing: 11) {
+            Button { showHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                .buttonStyle(.plain).help("查看额度时间线").accessibilityLabel("额度时间线")
             Button { expanded.toggle() } label: {
                 Label(expanded ? "收起" : "详情", systemImage: expanded ? "chevron.up" : "chevron.down")
             }.font(.mono(10)).buttonStyle(.plain)
@@ -104,7 +108,7 @@ struct HomeAllowanceCard: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(title).font(.mono(10.5, weight: .semibold)).lineLimit(1)
-                Text(expired ? "待更新" : share.map { Fmt.percent($0, digits: 0) } ?? "—")
+                RollingNumber(expired ? "待更新" : share.map { Fmt.percent($0, digits: 0) } ?? "—", value: expired ? nil : share)
                     .font(.mono(17, weight: .semibold)).monospacedDigit().lineLimit(1)
                 Text(basis).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
                 GeometryReader { geo in
@@ -118,7 +122,7 @@ struct HomeAllowanceCard: View {
             }
             Text(reset).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(reset)
             if expanded, let extra {
-                Text(extra).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(extra)
+                RollingNumber(extra).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(extra)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -178,13 +182,13 @@ struct HomeAllowanceCard: View {
     private var claudeValue: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 16) {
-                Text(planLabel)
+                RollingNumber(planLabel, value: store.plan.monthlyPrice)
                 Spacer(minLength: 0)
-                Text(valueLabel)
+                RollingNumber(valueLabel, value: store.plan.periodValue)
             }.fixedSize(horizontal: true, vertical: false)
             VStack(alignment: .leading, spacing: 4) {
-                Text(planLabel)
-                Text(valueLabel)
+                RollingNumber(planLabel, value: store.plan.monthlyPrice)
+                RollingNumber(valueLabel, value: store.plan.periodValue)
             }
         }.font(.mono(10.5)).foregroundStyle(.secondary)
     }

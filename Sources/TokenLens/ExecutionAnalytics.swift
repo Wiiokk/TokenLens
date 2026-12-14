@@ -1,7 +1,7 @@
 import Foundation
 
 /// Only structured execution metadata lives here. Commands, prompts, patches and tool results are discarded.
-enum ExecutionActivityKind: String, CaseIterable, Sendable, Identifiable {
+enum ExecutionActivityKind: String, CaseIterable, Sendable, Identifiable, Codable {
     case model, command, edit, search, connector, agent, compaction, image, plan, other
     var id: String { rawValue }
     var label: String {
@@ -35,7 +35,7 @@ enum ExecutionActivityKind: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
-struct ExecutionActivity: Identifiable, Sendable {
+struct ExecutionActivity: Identifiable, Sendable, Codable {
     var id: String
     var threadID: String
     var turnID: String
@@ -49,7 +49,7 @@ struct ExecutionActivity: Identifiable, Sendable {
     var isPartial = false
 }
 
-struct ExecutionCompaction: Identifiable, Sendable {
+struct ExecutionCompaction: Identifiable, Sendable, Codable {
     var id: String
     var threadID: String
     var turnID: String?
@@ -57,7 +57,7 @@ struct ExecutionCompaction: Identifiable, Sendable {
     var sessionID: String { threadID }
 }
 
-struct ExecutionThread: Identifiable, Sendable {
+struct ExecutionThread: Identifiable, Sendable, Codable {
     var id: String
     var parentID: String?
     var forkParentID: String?
@@ -65,7 +65,7 @@ struct ExecutionThread: Identifiable, Sendable {
     var model = ""
 }
 
-struct ExecutionTurnRecord: Identifiable, Sendable {
+struct ExecutionTurnRecord: Identifiable, Sendable, Codable {
     var id: String
     var threadID: String
     var ownerIsExplicit = false
@@ -81,7 +81,7 @@ struct ExecutionTurnRecord: Identifiable, Sendable {
     var status = "inProgress"
 }
 
-struct ExecutionLedger: Sendable {
+struct ExecutionLedger: Sendable, Codable {
     var turns: [String: ExecutionTurnRecord] = [:]
     var activities: [String: ExecutionActivity] = [:]
     var threads: [String: ExecutionThread] = [:]
@@ -229,6 +229,7 @@ struct ExecutionSnapshot: Sendable {
     var agents: [ExecutionAgent] = []
     var matrix: [ExecutionMatrixCell] = []
     var tools: [ExecutionToolSummary] = []
+    var partners = ToolPartners()
     var compactions: [ExecutionCompaction] = []
     var health: [ExecutionHealthPoint] = []
     var coverage = ExecutionCoverage()
@@ -248,6 +249,7 @@ struct ExecutionSnapshot: Sendable {
         copy.coverage = Self.coverage(turns: copy.turns, activities: copy.activities, health: copy.health)
         copy.matrix = Self.matrix(copy.turns)
         copy.tools = Self.tools(copy.activities)
+        copy.partners = ToolPartners(turns: copy.turns)
         return copy
     }
 
@@ -346,6 +348,7 @@ struct ExecutionSnapshot: Sendable {
         result.coverage = coverage(turns: result.turns, activities: result.activities, health: result.health)
         result.matrix = matrix(result.turns)
         result.tools = tools(result.activities)
+        result.partners = ToolPartners(turns: result.turns)
         result.agents = agents(ledger.threads, direct: direct, active: allowedThreads)
         return result
     }

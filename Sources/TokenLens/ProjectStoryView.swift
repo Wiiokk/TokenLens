@@ -1,0 +1,196 @@
+import SwiftUI
+import Charts
+
+struct ProjectManagerSheet: View {
+    @Environment(UsageStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var source = ""
+    @ViewState private var target = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("归并项目").font(.title3.bold())
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text("同一 Git 仓库的工作树已自动汇总。可将旧目录或单独记录的项目归入现有项目。")
+                .foregroundStyle(.secondary)
+            let groups = store.projectCatalog.groups
+            if groups.count >= 2 {
+                HStack {
+                    picker("来源项目", $source, groups)
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    picker("归入项目", $target, groups)
+                }
+                ForEach([source, target].filter { !$0.isEmpty }, id: \.self) { id in
+                    if let path = store.projectCatalog.projects[id]?.directory {
+                        Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(path)
+                    }
+                }
+                Button("确认归并") {
+                    if let a = groups.first(where: { $0.id == source }), let b = groups.first(where: { $0.id == target }) {
+                        store.mergeProject(a, into: b)
+                        source = ""; target = ""
+                    }
+                }.disabled(source.isEmpty || target.isEmpty || source == target)
+            }
+            Divider()
+            Text("手动归并").font(.headline)
+            if store.projectJournal.merges.isEmpty { Text("暂无手动归并").foregroundStyle(.secondary) }
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(store.projectJournal.merges) { merge in
+                        HStack {
+                            Text(merge.source.name).help(merge.source.directory ?? merge.source.name)
+                            Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                            Text(store.projectCatalog.label(merge.target.id)).lineLimit(1)
+                            Spacer()
+                            Button("撤销") { store.undoProjectMerge(merge.source.id) }.controlSize(.small)
+                        }
+                    }
+                }
+            }
+        }.padding(20).frame(width: 640, height: 360)
+    }
+
+    private func picker(_ label: String, _ binding: Binding<String>, _ options: [LocalProject]) -> some View {
+        Picker(label, selection: binding) {
+            Text("选择项目").tag("")
+            ForEach(options) { ref in Text(store.projectCatalog.label(ref.id)).tag(ref.id) }
+        }.frame(maxWidth: .infinity)
+    }
+}
+
+struct ProjectStoryView: View {
+    let projectID: String
+    @Environment(UsageStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var days: ProjectDays?
+    @ViewState private var tags: [ProjectMilestone] = []
+    @ViewState private var factsGeneration = -1
+    @ViewState private var picked: Date?
+    @ViewState private var selectedDay: Date?
+    @ViewState private var sessions: [String] = []
+    @ViewState private var newTitle = ""
+    @ViewState private var newDate = Date.now
+    @ViewState private var replay: DayCell?
+    @ViewState private var detail: SessionChoice?
+    private let cal = Calendar.current
+    private struct SessionChoice: Identifiable { let id: String }
+    private var label: String { store.projectCatalog.label(projectID) }
+    private var manual: [ProjectMilestone] { store.projectJournal.milestones.filter { store.projectCatalog.rootID($0.projectID) == projectID } }
+    private var markers: [ProjectMilestone] { (tags + manual).sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date } }
+    private var interval: DateInterval { store.snapshot.interval }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(label, systemImage: "flag.checkered").font(.title3.bold()).lineLimit(1).help(label)
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text(Fmt.span(interval) + " · " + (store.vendorFilter?.label ?? "全部来源")).font(.caption).foregroundStyle(.secondary)
+            if let days, factsGeneration == store.analysisGeneration {
+                let facts = days.rows[projectID] ?? [:]
+                let dates = facts.keys.sorted()
+                Chart {
+                    ForEach(dates, id: \.self) { date in
+                        BarMark(x: .value("日期", date, unit: .day), y: .value("Token", facts[date]?.tokens ?? 0))
+                            .foregroundStyle(Palette.accent.gradient)
+                    }
+                    ForEach(markers.filter { $0.date >= interval.start && $0.date < interval.end }) { mark in
+                        RuleMark(x: .value("里程碑", mark.date, unit: .day))
+                            .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [3, 3])).foregroundStyle(Palette.series(6))
+                    }
+                }.chartXScale(domain: interval.start...interval.end)
+                    .chartXSelection(value: $picked).frame(height: 112)
+                    .onChange(of: picked) { _, new in if let new { selectedDay = cal.startOfDay(for: new) } }
+            } else { ProgressView().frame(height: 112) }
+            HStack {
+                Text("项目里程碑").font(.headline)
+                Spacer()
+                DatePicker("日期", selection: $newDate, displayedComponents: .date).labelsHidden()
+                TextField("例如：交付初稿", text: $newTitle).frame(width: 145)
+                Button("添加") {
+                    store.addMilestone(projectID: projectID, date: cal.startOfDay(for: newDate), title: newTitle)
+                    selectedDay = cal.startOfDay(for: newDate); newTitle = ""
+                }.disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            HStack(alignment: .top, spacing: 12) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        if markers.isEmpty { Text("暂无版本标签或手动标记").font(.caption).foregroundStyle(.secondary) }
+                        ForEach(markers) { mark in
+                            HStack {
+                                Button {
+                                    selectedDay = cal.startOfDay(for: mark.date)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(mark.title).fontWeight(.medium).lineLimit(1)
+                                        Text(mark.date.formatted(date: .abbreviated, time: .omitted) + " · " + mark.origin.rawValue)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                if mark.origin == .manual {
+                                    Button { store.deleteMilestone(mark.id) } label: { Image(systemName: "minus.circle") }
+                                        .buttonStyle(.borderless).accessibilityLabel("移除 " + mark.title)
+                                }
+                            }.padding(5).background(selectedDay == cal.startOfDay(for: mark.date) ? Palette.accent.opacity(0.12) : .clear,
+                                                    in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }.frame(maxWidth: .infinity)
+                Divider()
+                VStack(alignment: .leading) {
+                    if let day = selectedDay {
+                        HStack {
+                            Text(day.formatted(date: .abbreviated, time: .omitted)).font(.headline)
+                            Spacer()
+                            Button("回放当天") { replay = DayCell(date: day) }.disabled(day > Date.now)
+                        }
+                        if sessions.isEmpty { Text("这天没有匹配的会话").font(.caption).foregroundStyle(.secondary) }
+                        ScrollView {
+                            LazyVStack(alignment: .leading) {
+                                ForEach(sessions, id: \.self) { id in
+                                    Button { detail = SessionChoice(id: id) } label: {
+                                        Label(store.sessionTitle(id), systemImage: "text.bubble").lineLimit(1)
+                                    }.buttonStyle(.link)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else { Text("选择日期或里程碑查看会话").font(.caption).foregroundStyle(.secondary) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.padding(20).frame(width: 720, height: 440)
+        .task(id: "\(store.analysisGeneration)|\(projectID)") {
+            let repositories = store.projectCatalog.projects.values.filter {
+                store.projectCatalog.rootID($0.id) == projectID && $0.gitDirectory != nil
+            }
+            let git = Task.detached(priority: .utility) {
+                repositories.flatMap { Task.isCancelled ? [] : ProjectTags.load(for: $0) }
+            }
+            let result = await store.projectDays(interval, projectID: projectID)
+            guard !Task.isCancelled else { git.cancel(); return }
+            days = result; factsGeneration = store.analysisGeneration
+            let observed = await withTaskCancellationHandler { await git.value } onCancel: { git.cancel() }
+            guard !Task.isCancelled else { return }
+            tags = observed
+            if selectedDay == nil { selectedDay = markers.first.map { cal.startOfDay(for: $0.date) } ?? result.rows[projectID]?.keys.max() }
+        }
+        .task(id: "\(selectedDay?.timeIntervalSince1970 ?? 0)|\(store.analysisGeneration)") {
+            sessions = []
+            guard let day = selectedDay, let interval = cal.dateInterval(of: .day, for: day) else { return }
+            let result: ProjectDays
+            if let days, factsGeneration == store.analysisGeneration, days.interval.start <= interval.start, days.interval.end >= interval.end {
+                result = days
+            } else {
+                result = await store.projectDays(interval, projectID: projectID)
+            }
+            guard !Task.isCancelled else { return }
+            sessions = (result.rows[projectID]?[day]?.sessions ?? []).sorted { store.sessionTitle($0) < store.sessionTitle($1) }
+        }
+        .sheet(item: $replay) { DayReplayView(day: $0.date) }
+        .sheet(item: $detail) { SessionTimelineView(sessionID: $0.id, title: store.sessionTitle($0.id), fullSession: true) }
+    }
+}

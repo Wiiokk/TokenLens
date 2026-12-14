@@ -12,10 +12,20 @@ enum ExplorationDiagnostics {
         let openAI = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.1"]
         let claude = ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-5-5"]
         var events: [UsageEvent] = [], metas: [String: SessionMeta] = [:], compactions: [Compaction] = []
+        // Keep a short recent burst so the synthetic dashboard exercises the live strip as well as history.
+        let recentCount = min(36, max(1, count / 10))
+        let olderCount = count - recentCount
         for i in 0..<count {
             let vendor: Vendor = i % 3 == 0 ? .anthropic : .openai
             let session = "demo-session-\(i % 6)"
-            let date = now.addingTimeInterval(-Double(count - i) / Double(max(1, count)) * 13 * 86400 - 120)
+            let age: Double
+            if i < olderCount {
+                age = 3600 + Double(olderCount - i) / Double(olderCount) * 13 * 86400
+            } else {
+                let fraction = Double(count - 1 - i) / Double(max(1, recentCount - 1))
+                age = 8 + pow(fraction, 1.5) * 3450
+            }
+            let date = now.addingTimeInterval(-age)
             let phase = i % 80
             let prompt = 18_000 + phase * 1200
             let cached = Int(Double(prompt) * (0.3 + Double(i % 6) * 0.1))

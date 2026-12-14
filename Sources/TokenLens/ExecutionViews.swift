@@ -113,7 +113,7 @@ private struct ExecutionWorkspace: View {
                             .font(.mono(10)).foregroundStyle(.secondary)
                     }.fixedSize(horizontal: false, vertical: true)
                 } else {
-                    content
+                    NavigationSurface(selection: section) { content }
                 }
                 ExecutionCoverageCard(snapshot: snapshot)
             }.padding(14)
@@ -136,12 +136,16 @@ private struct ExecutionTurnsCard: View {
     @ViewState private var selectedID: String?
     @ViewState private var page = 0
     private let pageSize = 12
-    private var turns: [ExecutionTurn] { snapshot.turns.sorted { $0.date > $1.date } }
-    private var selected: ExecutionTurn? { turns.first { $0.id == selectedID } ?? turns.first }
+    private var turns: [ExecutionTurn] { snapshot.turns }
+    private var selected: ExecutionTurn? {
+        guard let selectedID else { return turns.first }
+        return turns.first { $0.id == selectedID } ?? turns.first
+    }
 
     var body: some View {
+        let current = selected
         VStack(spacing: 10) {
-            if let selected {
+            if let selected = current {
                 ExecutionScoreCard(turn: selected)
                 ExecutionHealthCard(snapshot: snapshot, sessionID: selected.threadID)
             }
@@ -149,36 +153,38 @@ private struct ExecutionTurnsCard: View {
                 CardHeader(title: "任务轮次", subtitle: "一轮可包含多个模型请求与并行工具", symbol: "list.bullet.rectangle", tag: "turns") {
                     pagination
                 }
-                if turns.contains(where: { $0.totals.unpriced > 0 }) {
+                if snapshot.coverage.unpriced > 0 {
                     Text("“已计”金额只包含有价格的响应。").font(.mono(9)).foregroundStyle(Palette.warning)
                 }
                 ForEach(Array(turns.dropFirst(page * pageSize).prefix(pageSize))) { turn in
-                    turnRow(turn)
+                    turnRow(turn, selected: current?.id == turn.id)
                     Divider()
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
-        .onChange(of: snapshot.turns.map(\.id)) { _, ids in
-            if let selectedID, !ids.contains(selectedID) { self.selectedID = nil }
-            page = min(page, max(0, (ids.count - 1) / pageSize))
+        .onChange(of: turns.count) {
+            page = min(page, max(0, (turns.count - 1) / pageSize))
+        }
+        .onChange(of: current?.id) { _, id in
+            if selectedID != nil, selectedID != id { selectedID = nil }
         }
     }
 
     private var pagination: some View {
         HStack(spacing: 8) {
-            Text("\(turns.count) 轮").font(.mono(10)).foregroundStyle(.secondary)
+            RollingNumber("\(turns.count) 轮", value: Double(turns.count)).font(.mono(10)).foregroundStyle(.secondary)
             Button { page = max(0, page - 1) } label: { Image(systemName: "chevron.left") }
                 .disabled(page == 0).help("上一页轮次")
-            Text(turns.isEmpty ? "0/0" : "\(page + 1)/\((turns.count + pageSize - 1) / pageSize)").font(.mono(10))
+            RollingNumber(turns.isEmpty ? "0/0" : "\(page + 1)/\((turns.count + pageSize - 1) / pageSize)", value: Double(page + 1)).font(.mono(10))
             Button { page += 1 } label: { Image(systemName: "chevron.right") }
                 .disabled((page + 1) * pageSize >= turns.count).help("下一页轮次")
         }.controlSize(.small)
     }
 
-    private func turnRow(_ turn: ExecutionTurn) -> some View {
+    private func turnRow(_ turn: ExecutionTurn, selected: Bool) -> some View {
         Button { selectedID = turn.id } label: {
             HStack(spacing: 10) {
-                Circle().fill(selected?.id == turn.id ? Palette.accent : Color.secondary.opacity(0.3)).frame(width: 5, height: 5)
+                Circle().fill(selected ? Palette.accent : Color.secondary.opacity(0.3)).frame(width: 5, height: 5)
                 Text(ExecutionFormat.time(turn.date)).frame(width: 104, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(turn.project.isEmpty ? "未归属项目" : turn.project).lineLimit(1).truncationMode(.middle)
@@ -186,19 +192,21 @@ private struct ExecutionTurnsCard: View {
                         .font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Text(ExecutionFormat.status(turn.status)).font(.mono(9.5)).foregroundStyle(.secondary).frame(width: 65)
-                Text(ExecutionFormat.duration(turn.durationMs)).frame(width: 75, alignment: .trailing)
-                Text(ExecutionFormat.tokens(turn.totals)).frame(width: 70, alignment: .trailing)
-                Text(ExecutionFormat.money(turn.totals)).frame(width: 80, alignment: .trailing).foregroundStyle(.secondary)
+                RollingNumber(ExecutionFormat.duration(turn.durationMs), value: turn.durationMs).frame(width: 75, alignment: .trailing)
+                RollingNumber(ExecutionFormat.tokens(turn.totals), value: Double(turn.totals.total)).frame(width: 70, alignment: .trailing)
+                RollingNumber(ExecutionFormat.money(turn.totals), value: turn.totals.amount.entirelyUnpriced ? nil : turn.totals.cost).frame(width: 80, alignment: .trailing).foregroundStyle(.secondary)
             }.font(.mono(10.5)).padding(.vertical, 5).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }
 
-private struct ExecutionScoreCard: View {
+struct ExecutionScoreCard: View {
     let turn: ExecutionTurn
     var staticPreview = false
     @ViewState private var selectedActivityID: String?
-    private var selectedActivity: ExecutionActivity? { turn.activities.first { $0.id == selectedActivityID } }
+    private var selectedActivity: ExecutionActivity? {
+        selectedActivityID.flatMap { id in turn.activities.first { $0.id == id } }
+    }
 
     var body: some View {
         GlassCard(padding: 12, spacing: 10) {
@@ -207,12 +215,12 @@ private struct ExecutionScoreCard: View {
                 TagLabel(text: turn.isPartial ? "部分轮次" : ExecutionFormat.status(turn.status))
             }
             readouts
-            ExecutionScore(turn: turn, selectedID: $selectedActivityID, staticPreview: staticPreview)
+            ExecutionScore(layout: ExecutionScoreLayout(turn), selectedID: $selectedActivityID, staticPreview: staticPreview)
             activityDetail
             Text(turn.isPartial ? "此轮跨出筛选范围，用量只含范围内响应；完整耗时不进入汇总。时间片段保留记录的起止时间。" : "时间轨道允许并行重叠；空白仅代表未归因，不等同于模型思考。首 Token 等待是轮次级读数。")
                 .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if turn.totals.unpriced > 0 {
-                Text("\(turn.totals.unpriced) 条响应未定价，金额只含已定价部分。")
+                RollingNumber("\(turn.totals.unpriced) 条响应未定价，金额只含已定价部分。")
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
         }
@@ -222,18 +230,18 @@ private struct ExecutionScoreCard: View {
 
     private var readouts: some View {
         HStack(spacing: 18) {
-            readout("总耗时", ExecutionFormat.duration(turn.durationMs))
-            readout("首 Token 等待", ExecutionFormat.duration(turn.firstTokenMs))
-            readout("工具时间覆盖", ExecutionFormat.duration(turn.toolBusyMs))
-            readout("未归因", ExecutionFormat.duration(turn.unassignedMs))
+            readout("总耗时", ExecutionFormat.duration(turn.durationMs), turn.durationMs)
+            readout("首 Token 等待", ExecutionFormat.duration(turn.firstTokenMs), turn.firstTokenMs)
+            readout("工具时间覆盖", ExecutionFormat.duration(turn.toolBusyMs), turn.toolBusyMs)
+            readout("未归因", ExecutionFormat.duration(turn.unassignedMs), turn.unassignedMs)
             Spacer(minLength: 0)
-            readout("Token / API 等价", ExecutionFormat.tokens(turn.totals) + " · " + ExecutionFormat.money(turn.totals))
+            readout("Token / API 等价", ExecutionFormat.tokens(turn.totals) + " · " + ExecutionFormat.money(turn.totals), nil)
         }
     }
-    private func readout(_ label: String, _ value: String) -> some View {
+    private func readout(_ label: String, _ value: String, _ numeric: Double?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.mono(9)).foregroundStyle(.secondary)
-            Text(value).font(.mono(11.5, weight: .medium)).monospacedDigit().lineLimit(1)
+            RollingNumber(value, value: numeric).font(.mono(11.5, weight: .medium)).monospacedDigit().lineLimit(1)
         }
     }
     @ViewBuilder private var activityDetail: some View {
@@ -242,9 +250,9 @@ private struct ExecutionScoreCard: View {
                 TagLabel(text: activity.kind.label)
                 if activity.isPartial { TagLabel(text: "区间内片段") }
                 Text(ExecutionFormat.status(activity.status))
-                Text(ExecutionFormat.duration(activity.durationMs))
-                if let code = activity.exitCode { Text("退出码 \(code)") }
-                if activity.fileChanges > 0 { Text("\(activity.fileChanges) 个文件操作") }
+                RollingNumber(ExecutionFormat.duration(activity.durationMs), value: activity.durationMs)
+                if let code = activity.exitCode { RollingNumber("退出码 \(code)", value: Double(code)) }
+                if activity.fileChanges > 0 { RollingNumber("\(activity.fileChanges) 个文件操作", value: Double(activity.fileChanges)) }
                 Spacer()
                 Button("清除") { selectedActivityID = nil }.controlSize(.small)
             }.font(.mono(10)).foregroundStyle(.secondary)
@@ -256,38 +264,49 @@ private struct ExecutionScoreCard: View {
 }
 
 /// Layout metadata only. The visible spans retain their logged start and end times.
-private struct ScoreLane: Identifiable {
+struct ScoreLane: Identifiable {
     var id: String
     var label: String
     var activities: [ExecutionActivity]
 }
 
-private struct ExecutionScore: View {
-    let turn: ExecutionTurn
-    @Binding var selectedID: String?
-    var staticPreview = false
-    private var timed: [ExecutionActivity] {
-        turn.activities.filter { a in a.startedAt.map { $0 <= a.endedAt } ?? false }
-            .sorted { ($0.startedAt ?? $0.endedAt) < ($1.startedAt ?? $1.endedAt) }
-    }
-    private var lanes: [ScoreLane] {
-        var result: [ScoreLane] = []
-        for activity in timed.prefix(240) {
+struct ExecutionScoreLayout {
+    let start: Date
+    let end: Date
+    let timedCount: Int
+    let missing: Int
+    let lanes: [ScoreLane]
+
+    init(_ turn: ExecutionTurn) {
+        // Snapshot construction orders activities by start time. Only 240 spans are drawn,
+        // but the window and missing count still cover every activity.
+        var lanes: [ScoreLane] = []
+        var first = turn.startedAt ?? turn.date, last = turn.endedAt ?? turn.date, count = 0
+        for activity in turn.activities {
+            guard let start = activity.startedAt, start <= activity.endedAt else { continue }
+            first = min(first, start); last = max(last, activity.endedAt)
+            count += 1
+            guard count <= 240 else { continue }
             let kind = activity.kind.label
-            if let i = result.firstIndex(where: { $0.label == kind && ($0.activities.last?.endedAt ?? .distantPast) <= activity.startedAt! }) {
-                result[i].activities.append(activity)
+            if let lane = lanes.firstIndex(where: { $0.label == kind && ($0.activities.last?.endedAt ?? .distantPast) <= start }) {
+                lanes[lane].activities.append(activity)
             } else {
-                result.append(ScoreLane(id: "\(kind)|\(result.count)", label: kind, activities: [activity]))
+                lanes.append(ScoreLane(id: "\(kind)|\(lanes.count)", label: kind, activities: [activity]))
             }
         }
-        return result
+        self.start = first; self.end = max(first.addingTimeInterval(0.001), last)
+        self.timedCount = count; self.missing = turn.activities.count - count; self.lanes = lanes
     }
-    private var start: Date { min(turn.startedAt ?? turn.date, timed.first?.startedAt ?? turn.date) }
-    private var end: Date { max(start.addingTimeInterval(0.001), max(turn.endedAt ?? turn.date, timed.map(\.endedAt).max() ?? turn.date)) }
+}
+
+private struct ExecutionScore: View {
+    let layout: ExecutionScoreLayout
+    @Binding var selectedID: String?
+    var staticPreview = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if timed.isEmpty {
+            if layout.timedCount == 0 {
                 Text("此轮没有同时记录起止时间的工具活动").font(.mono(10)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 48)
             } else {
@@ -295,17 +314,17 @@ private struct ExecutionScore: View {
                     laneRows
                 } else {
                     ScrollView(.vertical) { laneRows }
-                        .frame(height: min(170, CGFloat(lanes.count * 20)))
+                        .frame(height: min(170, CGFloat(layout.lanes.count * 20)))
                 }
                 HStack {
-                    Text(start.formatted(.dateTime.hour().minute().second()))
+                    Text(layout.start.formatted(.dateTime.hour().minute().second()))
                     Spacer()
-                    Text(end.formatted(.dateTime.hour().minute().second()))
+                    Text(layout.end.formatted(.dateTime.hour().minute().second()))
                 }.font(.mono(9)).foregroundStyle(.tertiary).padding(.leading, 74)
             }
-            let missing = turn.activities.count - timed.count
-            if missing > 0 || timed.count > 240 {
-                Text("\(missing) 项缺少起止时间" + (timed.count > 240 ? " · 绘制前 240 项；汇总保留完整活动" : ""))
+            let missing = layout.missing
+            if missing > 0 || layout.timedCount > 240 {
+                RollingNumber("\(missing) 项缺少起止时间" + (layout.timedCount > 240 ? " · 绘制前 240 项；汇总保留完整活动" : ""))
                     .font(.mono(9)).foregroundStyle(.secondary)
             }
         }
@@ -313,7 +332,7 @@ private struct ExecutionScore: View {
 
     private var laneRows: some View {
         VStack(spacing: 5) {
-            ForEach(lanes) { lane in
+            ForEach(layout.lanes) { lane in
                 HStack(spacing: 10) {
                     Text(lane.label).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1).frame(width: 64, alignment: .leading)
                     laneTrack(lane).frame(height: 15)
@@ -334,8 +353,8 @@ private struct ExecutionScore: View {
     }
 
     private func activityBar(_ activity: ExecutionActivity, width: CGFloat) -> some View {
-        let duration = end.timeIntervalSince(start)
-        let x = (activity.startedAt ?? activity.endedAt).timeIntervalSince(start) / duration * width
+        let duration = layout.end.timeIntervalSince(layout.start)
+        let x = (activity.startedAt ?? activity.endedAt).timeIntervalSince(layout.start) / duration * width
         let span = max(0, activity.endedAt.timeIntervalSince(activity.startedAt ?? activity.endedAt)) / duration * width
         let targetWidth = max(8, span)
         let selected = selectedID == activity.id
@@ -353,44 +372,62 @@ private struct ExecutionScore: View {
 }
 
 struct ExecutionHealthCard: View {
-    let snapshot: ExecutionSnapshot
-    var sessionID: String? = nil
+    private let threadID: String?
+    private let points: [ExecutionHealthPoint]
+    private let marks: [ExecutionCompaction]
+    private let measuredCount: Int
+    private let maximum: Double
+    private let drawn: [ExecutionHealthPoint]
     @Environment(UsageStore.self) private var store
     @ViewState private var selectedDate: Date?
     @ViewState private var detail: AnalysisRecord?
-    private var threadID: String? { sessionID ?? snapshot.health.last?.threadID }
-    private var points: [ExecutionHealthPoint] { snapshot.health.filter { $0.threadID == threadID } }
-    private var marks: [ExecutionCompaction] { snapshot.compactions.filter { $0.threadID == threadID } }
-    private var selected: ExecutionHealthPoint? {
-        guard let selectedDate else { return points.last }
-        return points.min { abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate)) }
-    }
-    private var measured: [ExecutionHealthPoint] { points.filter { $0.occupancy != nil } }
-    private var drawn: [ExecutionHealthPoint] {
-        guard measured.count > 240 else { return measured }
-        let strideSize = Int(ceil(Double(measured.count) / 80))
-        var selected: [ExecutionHealthPoint] = []
+
+    init(snapshot: ExecutionSnapshot, sessionID: String? = nil) {
+        let thread = sessionID ?? snapshot.health.last?.threadID
+        let points = snapshot.health.filter { $0.threadID == thread }
+        let measured = points.filter { $0.occupancy != nil }
+        self.threadID = thread
+        self.points = points
+        self.marks = snapshot.compactions.filter { $0.threadID == thread }
+        self.measuredCount = measured.count
+        self.maximum = max(100, (measured.compactMap(\.occupancy).max() ?? 1) * 100)
+        guard measured.count > 240 else { self.drawn = measured; return }
+        let strideSize = (measured.count + 79) / 80
+        var sampled: [ExecutionHealthPoint] = []
         for start in stride(from: 0, to: measured.count, by: strideSize) {
-            let bucket = Array(measured[start..<min(measured.count, start + strideSize)])
+            let bucket = measured[start..<min(measured.count, start + strideSize)]
             let candidates = [bucket.first!, bucket.max { $0.promptTokens < $1.promptTokens }!, bucket.last!]
             var seen = Set<String>()
-            selected += candidates.filter { seen.insert($0.id).inserted }.sorted { $0.date < $1.date }
+            sampled += candidates.filter { seen.insert($0.id).inserted }.sorted { $0.date < $1.date }
         }
-        return selected
+        self.drawn = sampled
+    }
+
+    private var selected: ExecutionHealthPoint? {
+        guard let selectedDate else { return points.last }
+        var lo = 0, hi = points.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if points[mid].date < selectedDate { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == 0 { return points.first }
+        if lo == points.count { return points.last }
+        let before = points[lo - 1], after = points[lo]
+        return selectedDate.timeIntervalSince(before.date) <= after.date.timeIntervalSince(selectedDate) ? before : after
     }
 
     var body: some View {
         GlassCard(padding: 12, spacing: 8) {
             CardHeader(title: "上下文健康", subtitle: "当前会话 · 已记录窗口占用与真实压缩", symbol: "waveform.path", tag: "context") {
-                Text("\(marks.count) 次压缩").font(.mono(10)).foregroundStyle(.secondary)
+                RollingNumber("\(marks.count) 次压缩", value: Double(marks.count)).font(.mono(10)).foregroundStyle(.secondary)
             }
             if points.isEmpty {
                 Text("当前范围没有可关联的 Codex 请求上下文").font(.mono(10)).foregroundStyle(.secondary)
             } else {
                 healthSummary
-                if !measured.isEmpty { healthChart.frame(height: 76) }
+                if measuredCount > 0 { healthChart.frame(height: 76) }
                 else { Text("日志未返回上下文上限，不计算占用百分比。") .font(.mono(10)).foregroundStyle(.secondary) }
-                Text("窗口上限覆盖 \(measured.count)/\(points.count) 请求 · 金色刻度仅来自真实压缩事件；不推断压缩率。")
+                RollingNumber("窗口上限覆盖 \(measuredCount)/\(points.count) 请求 · 金色刻度仅来自真实压缩事件；不推断压缩率。")
                     .font(.mono(9)).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
@@ -401,10 +438,10 @@ struct ExecutionHealthCard: View {
     private var healthSummary: some View {
         HStack(spacing: 12) {
             if let point = selected {
-                Text("上下文 " + Fmt.tokens(point.promptTokens)).font(.mono(11, weight: .medium))
-                Text("上限 " + (point.contextLimit.map(Fmt.tokens) ?? "—"))
-                Text("缓存 " + Fmt.percent(point.cacheShare))
-                Text(point.occupancy.map { Fmt.percent($0) + " 占用" } ?? "占用未知")
+                RollingNumber("上下文 " + Fmt.tokens(point.promptTokens), value: Double(point.promptTokens)).font(.mono(11, weight: .medium))
+                RollingNumber("上限 " + (point.contextLimit.map(Fmt.tokens) ?? "—"), value: point.contextLimit.map(Double.init))
+                RollingNumber("缓存 " + Fmt.percent(point.cacheShare), value: point.cacheShare)
+                RollingNumber(point.occupancy.map { Fmt.percent($0) + " 占用" } ?? "占用未知", value: point.occupancy)
                 Spacer(minLength: 0)
                 Button("请求详情") { detail = store.exploration.records.first { $0.id == point.id } }
                     .controlSize(.small).disabled(!store.exploration.records.contains { $0.id == point.id })
@@ -427,7 +464,7 @@ struct ExecutionHealthCard: View {
             }
         }
         .chartXSelection(value: $selectedDate)
-        .chartYScale(domain: 0...max(100, (measured.compactMap(\.occupancy).max() ?? 1) * 100))
+        .chartYScale(domain: 0...maximum)
         .chartYAxis { AxisMarks(position: .leading, values: [0, 50, 100]) { value in
             AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
             AxisValueLabel { if let n = value.as(Int.self) { Text("\(n)%").font(.mono(8)) } }
@@ -504,8 +541,8 @@ private struct ExecutionAgentsCard: View {
     }
     private func amount(tokens: Int, cost: Double, unpriced: Int) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
-            Text(Fmt.tokens(tokens) + " tok").font(.mono(10.5)).monospacedDigit()
-            Text(cost == 0 && unpriced > 0 ? "价格缺失" : Fmt.money(cost) + (unpriced > 0 ? " · 部分定价" : ""))
+            RollingNumber(Fmt.tokens(tokens) + " tok", value: Double(tokens)).font(.mono(10.5)).monospacedDigit()
+            RollingNumber(cost == 0 && unpriced > 0 ? "价格缺失" : Fmt.money(cost) + (unpriced > 0 ? " · 部分定价" : ""), value: cost == 0 && unpriced > 0 ? nil : cost)
                 .font(.mono(9)).foregroundStyle(.secondary)
         }.frame(width: 140, alignment: .trailing)
     }
@@ -524,10 +561,11 @@ private struct ExecutionToolsCard: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            ToolPartnersCard(snapshot: snapshot)
             GlassCard(padding: 12, spacing: 8) {
                 CardHeader(title: "工具活动谱", subtitle: "累计操作耗时允许重叠，不代表任务墙钟总时间", symbol: "wrench.and.screwdriver", tag: "tools")
                 ForEach(snapshot.tools) { tool in toolRow(tool) }
-                Text("命令非零退出 \(nonzeroExits) 次 · 文件操作 \(fileChanges) 次")
+                RollingNumber("命令非零退出 \(nonzeroExits) 次 · 文件操作 \(fileChanges) 次")
                     .font(.mono(10, weight: .medium)).foregroundStyle(.secondary)
                 Text("命令非零退出单独计数，不等于任务失败；文件数是编辑活动，不代表最终产出。")
                     .font(.mono(9.5)).foregroundStyle(.secondary)
@@ -547,9 +585,9 @@ private struct ExecutionToolsCard: View {
         HStack(spacing: 12) {
             Text(tool.kind.label).font(.mono(10.5)).frame(width: 104, alignment: .leading)
             MeterBar(fraction: tool.summedDurationMs / maxDuration, color: Palette.accent, height: 3)
-            Text("\(tool.count) 次").frame(width: 60, alignment: .trailing)
-            Text(tool.timedCount == 0 ? "—" : ExecutionFormat.duration(tool.summedDurationMs)).frame(width: 90, alignment: .trailing)
-            Text("\(tool.timedCount)/\(tool.count) 有耗时").foregroundStyle(.secondary).frame(width: 115, alignment: .trailing)
+            RollingNumber("\(tool.count) 次", value: Double(tool.count)).frame(width: 60, alignment: .trailing)
+            RollingNumber(tool.timedCount == 0 ? "—" : ExecutionFormat.duration(tool.summedDurationMs), value: tool.timedCount == 0 ? nil : tool.summedDurationMs).frame(width: 90, alignment: .trailing)
+            RollingNumber("\(tool.timedCount)/\(tool.count) 有耗时").foregroundStyle(.secondary).frame(width: 115, alignment: .trailing)
         }.font(.mono(10)).padding(.vertical, 4)
         .help("非零退出 \(tool.nonzeroExits) 次；文件操作 \(tool.fileChanges) 次")
     }
@@ -561,7 +599,7 @@ private struct ExecutionToolsCard: View {
                     Text(ExecutionFormat.time(activity.endedAt)).frame(width: 110, alignment: .leading)
                     Text(activity.kind.label).frame(maxWidth: .infinity, alignment: .leading)
                     Text(ExecutionFormat.status(activity.status)).foregroundStyle(.secondary)
-                    Text(ExecutionFormat.duration(activity.durationMs)).frame(width: 95, alignment: .trailing)
+                    RollingNumber(ExecutionFormat.duration(activity.durationMs), value: activity.durationMs).frame(width: 95, alignment: .trailing)
                     Image(systemName: selectedActivityID == activity.id ? "chevron.up" : "chevron.down").font(.system(size: 9))
                 }.font(.mono(10.5)).contentShape(Rectangle())
             }.buttonStyle(.plain)
@@ -569,8 +607,8 @@ private struct ExecutionToolsCard: View {
                 HStack(spacing: 14) {
                     Text("开始 " + (activity.startedAt.map(ExecutionFormat.time) ?? "未记录"))
                     Text("结束 " + ExecutionFormat.time(activity.endedAt))
-                    if let code = activity.exitCode { Text("退出码 \(code)") }
-                    if activity.fileChanges > 0 { Text("\(activity.fileChanges) 个文件操作") }
+                    if let code = activity.exitCode { RollingNumber("退出码 \(code)", value: Double(code)) }
+                    if activity.fileChanges > 0 { RollingNumber("\(activity.fileChanges) 个文件操作", value: Double(activity.fileChanges)) }
                 }.font(.mono(9.5)).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 5)
@@ -628,7 +666,7 @@ private struct ExecutionMatrixCard: View {
                 }.pickerStyle(.menu).labelsHidden().frame(width: 155)
             }
             if metric == .cost && snapshot.coverage.unpriced > 0 {
-                Text("\(snapshot.coverage.unpriced) 条响应未定价；带 * 的金额仅含已定价记录。")
+                RollingNumber("\(snapshot.coverage.unpriced) 条响应未定价；带 * 的金额仅含已定价记录。")
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
             if staticPreview {
@@ -703,8 +741,8 @@ private struct ExecutionMatrixCard: View {
             let hint = [ExecutionFormat.model(model), effort, title, samples].joined(separator: " · ")
             Button { selectedID = cell.id } label: {
                 VStack(spacing: 4) {
-                    Text(title).font(.mono(12, weight: .medium)).lineLimit(1)
-                    Text(samples)
+                    RollingNumber(title, value: value).font(.mono(12, weight: .medium)).lineLimit(1)
+                    RollingNumber(samples)
                         .font(.mono(9)).foregroundStyle(.secondary)
                 }.frame(width: 106, height: 50)
                     .background(Palette.accent.opacity(opacity),
@@ -720,10 +758,10 @@ private struct ExecutionMatrixCard: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(ExecutionFormat.model(cell.model) + " · " + ExecutionFormat.effort(cell.effort) + " · \(cell.turns) 轮")
                 .font(.mono(10.5, weight: .medium))
-            Text("总耗时中位数 " + ExecutionFormat.duration(cell.medianDurationMs) + "（n=\(cell.durationSamples)） · 首 Token "
+            RollingNumber("总耗时中位数 " + ExecutionFormat.duration(cell.medianDurationMs) + "（n=\(cell.durationSamples)） · 首 Token "
                  + ExecutionFormat.duration(cell.medianFirstTokenMs) + "（n=\(cell.firstTokenSamples)）")
                 .font(.mono(10)).foregroundStyle(.secondary)
-            if cell.unpriced > 0 { Text("\(cell.unpriced) 条响应未定价").font(.mono(9.5)).foregroundStyle(Palette.warning) }
+            if cell.unpriced > 0 { RollingNumber("\(cell.unpriced) 条响应未定价").font(.mono(9.5)).foregroundStyle(Palette.warning) }
         }
     }
 }
@@ -747,7 +785,7 @@ struct ExecutionCoverageCard: View {
                 coverageItem("已定价", coverage.pricedResponses, coverage.responses)
             }
             if expanded {
-                Text("缺少总耗时 \(max(0, coverage.turns - coverage.timedTurns)) 轮；首 Token \(max(0, coverage.turns - coverage.firstTokenTurns)) 轮；未关联响应 \(max(0, coverage.responses - coverage.linkedResponses)) 条；未定价 \(max(0, coverage.unpriced)) 条。")
+                RollingNumber("缺少总耗时 \(max(0, coverage.turns - coverage.timedTurns)) 轮；首 Token \(max(0, coverage.turns - coverage.firstTokenTurns)) 轮；未关联响应 \(max(0, coverage.responses - coverage.linkedResponses)) 条；未定价 \(max(0, coverage.unpriced)) 条。")
                     .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("计数来自结构化记录；没有数据与 0 不同。轮次跨出筛选区间时，不把完整耗时混入当前范围。")
                     .font(.mono(9.5)).foregroundStyle(.secondary)
@@ -757,7 +795,7 @@ struct ExecutionCoverageCard: View {
     private func coverageItem(_ label: String, _ numerator: Int, _ denominator: Int) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1)
-            Text(ExecutionFormat.share(numerator, denominator)).font(.mono(11, weight: .medium)).monospacedDigit()
+            RollingNumber(ExecutionFormat.share(numerator, denominator), value: denominator > 0 ? Double(numerator) / Double(denominator) : nil).font(.mono(11, weight: .medium)).monospacedDigit()
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

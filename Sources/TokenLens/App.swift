@@ -4,7 +4,13 @@ import Charts
 @main
 struct Entry {
     static func main() {
+        StartupTrace.mark("boot")
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--benchmark-index"), i + 3 < args.count {
+            do { try IndexDiagnostics.run(root: args[i + 1], directory: args[i + 2], mode: args[i + 3]) }
+            catch { print("Index benchmark failed: " + error.localizedDescription); exit(1) }
+            return
+        }
         if let i = args.firstIndex(of: "--render-icon"), i + 1 < args.count {
             MainActor.assumeIsolated { IconRenderer.render(to: URL(fileURLWithPath: args[i + 1])) }
             return
@@ -247,13 +253,19 @@ struct MenuBarPanel: View {
     // MARK: Header
 
     private var header: some View {
-        let age = store.pulse.last.map { Date().timeIntervalSince($0.date) } ?? .infinity
+        let last = store.pulse.last?.date
         return HStack(spacing: 7) {
             AppIconView().frame(width: 18, height: 18)
             Text("Token Lens").font(.mono(12.5, weight: .semibold))
-            StatusDot(active: age < 120)
-            Text(age < 120 ? "LIVE" : "IDLE").font(.mono(9, weight: .bold)).kerning(1.2)
-                .foregroundStyle(age < 120 ? Color(hex: 0x0ca30c) : .secondary)
+            // One scheduled transition expires the badge even if no new log arrives.
+            TimelineView(.explicit(last.map { [$0, $0.addingTimeInterval(StatusDot.liveWindow)] } ?? [.distantPast])) { clock in
+                let live = StatusDot.isLive(last, at: clock.date)
+                HStack(spacing: 2) {
+                    StatusDot(active: live)
+                    Text(live ? "LIVE" : "IDLE").font(.mono(9, weight: .bold)).kerning(1.2)
+                        .foregroundStyle(live ? StatusDot.labelColor : .secondary)
+                }
+            }
             Spacer()
             if let u = store.lastUpdated {
                 Text(u.formatted(date: .omitted, time: .shortened)).font(.mono(10)).foregroundStyle(.secondary)
@@ -289,29 +301,29 @@ struct MenuBarPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("TODAY · 全部来源").font(.mono(9, weight: .bold)).kerning(1.4).foregroundStyle(Palette.accent)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(number).font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    RollingNumber(number, value: Double(t.total)).font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                     Text(unit.isEmpty ? "tok" : unit).font(.mono(15, weight: .medium)).foregroundStyle(.secondary)
                 }
                 // A whole day vs part of today reads as a drop every morning; show yesterday's total instead.
                 if let y = yesterday, y.total > 0 {
-                    Text("昨天 " + Fmt.tokens(y.total) + " · " + Fmt.coveredMoney(y))
+                    RollingNumber("昨天 " + Fmt.tokens(y.total) + " · " + Fmt.coveredMoney(y))
                         .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
             Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 3) {
-                stat("费用", Fmt.coveredMoney(t))
-                stat("请求", "\(t.requests) 次")
-                stat("命中", Fmt.percent(t.hitRate, digits: 0))
-                stat("节省", Fmt.coveredMoney(t, value: t.saved))
+                stat("费用", Fmt.coveredMoney(t), t.amount.entirelyUnpriced ? nil : t.cost)
+                stat("请求", "\(t.requests) 次", Double(t.requests))
+                stat("命中", Fmt.percent(t.hitRate, digits: 0), t.hitRate)
+                stat("节省", Fmt.coveredMoney(t, value: t.saved), t.amount.entirelyUnpriced ? nil : t.saved)
             }
         }
     }
 
-    private func stat(_ label: String, _ value: String) -> some View {
+    private func stat(_ label: String, _ value: String, _ numeric: Double?) -> some View {
         GridRow {
             Text(label).font(.mono(10)).foregroundStyle(.secondary)
-            Text(value).font(.mono(11.5, weight: .semibold)).monospacedDigit().lineLimit(1)
+            RollingNumber(value, value: numeric).font(.mono(11.5, weight: .semibold)).monospacedDigit().lineLimit(1)
         }
     }
 
@@ -340,9 +352,9 @@ struct MenuBarPanel: View {
                         Swatch(color: v.color, size: 6)
                         Text(v.label).foregroundStyle(.secondary)
                         Spacer(minLength: 8)
-                        Text(Fmt.tokens(n)).fontWeight(.medium)
+                        RollingNumber(Fmt.tokens(n), value: Double(n)).fontWeight(.medium)
                         if let amount = today?.costByVendor[v] {
-                            Text(Fmt.coveredMoney(amount)).foregroundStyle(.secondary)
+                            RollingNumber(Fmt.coveredMoney(amount), value: amount.entirelyUnpriced ? nil : amount.value).foregroundStyle(.secondary)
                         }
                     }
                     .lineLimit(1)
@@ -377,7 +389,7 @@ struct MenuBarPanel: View {
     private var planBlock: some View {
         let p = store.plan
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("CLAUDE " + p.plan.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本期 %.1f× 订阅费", p.multiple) : nil)
+            sectionTitle("CLAUDE " + p.plan.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本期 %.1f× 订阅费", p.multiple) : nil, numeric: p.multiple)
             HStack(spacing: 12) {
                 gauge("5 小时", p.session, idle: "未开始")
                 gauge("本周", p.week, idle: "无用量")
@@ -390,13 +402,13 @@ struct MenuBarPanel: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.mono(10)).foregroundStyle(.secondary)
                 Spacer()
-                Text(w?.share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? (w == nil ? idle : "—%"))
+                RollingNumber(w?.share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? (w == nil ? idle : "—%"), value: w?.share)
                     .font(.mono(15, weight: .semibold)).monospacedDigit()
             }
             let share = w?.share ?? 0
             MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
             Text(w?.source.label ?? "暂无窗口").font(.mono(9.5)).foregroundStyle(.secondary)
-            Text(w.map { Fmt.money($0.cost) + ($0.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? "") } ?? " ")
+            RollingNumber(w.map { Fmt.money($0.cost) + ($0.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? "") } ?? " ")
                 .font(.mono(9.5).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
@@ -410,14 +422,14 @@ struct MenuBarPanel: View {
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("速率 · " + (store.vendorFilter?.label ?? "全部来源")).font(.mono(10)).foregroundStyle(.secondary)
-                Text(Fmt.tokens(p.ratePerMinute) + "/min").font(.mono(12, weight: .semibold)).monospacedDigit()
+                RollingNumber(Fmt.tokens(p.ratePerMinute) + "/min", value: Double(p.ratePerMinute)).font(.mono(12, weight: .semibold)).monospacedDigit()
             }
             .fixedSize(horizontal: true, vertical: false)
             Sparkline(values: p.perMinute).frame(height: 24)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(p.last?.model ?? "暂无请求").font(.mono(10.5, weight: .medium)).lineLimit(1)
                     .truncationMode(.middle).help(p.last?.model ?? "暂无请求")
-                Text((p.last == nil ? "" : LiveStrip.ago(age) + " · ") + "\(p.requestsLastHour) 次/时")
+                RollingNumber((p.last == nil ? "" : LiveStrip.ago(age) + " · ") + "\(p.requestsLastHour) 次/时")
                     .font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -433,10 +445,10 @@ struct MenuBarPanel: View {
         let start = store.lastWeek.first?.date ?? Calendar.current.startOfDay(for: .now)
         let last = store.lastWeek.last?.date ?? start
         let end = Calendar.current.date(byAdding: .day, value: 1, to: last) ?? last.addingTimeInterval(86400)
+        let weekTokens = store.lastWeek.reduce(0) { $0 + $1.tokens }
         let weekAmount = store.lastWeek.reduce(into: PricedAmount()) { $0.merge($1.totals.amount) }
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("近 7 天", trailing: Fmt.tokens(store.lastWeek.reduce(0) { $0 + $1.tokens }) + " · "
-                         + Fmt.coveredMoney(weekAmount))
+            sectionTitle("近 7 天", trailing: Fmt.tokens(weekTokens) + " · " + Fmt.coveredMoney(weekAmount), numeric: Double(weekTokens))
             Chart(store.lastWeek) { b in
                 ForEach(Vendor.allCases) { v in
                     if let tokens = b.tokensByVendor[v], tokens > 0 {
@@ -465,15 +477,15 @@ struct MenuBarPanel: View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("本月").font(.mono(10)).foregroundStyle(.secondary)
-                Text(Fmt.coveredMoney(m.amount)).font(.mono(12, weight: .semibold)).monospacedDigit()
+                RollingNumber(Fmt.coveredMoney(m.amount), value: m.amount.entirelyUnpriced ? nil : m.spent).font(.mono(12, weight: .semibold)).monospacedDigit()
                 if budget > 0 {
-                    Text("/ " + Fmt.money(budget, digits: 0)).font(.mono(10.5)).foregroundStyle(.secondary)
+                    RollingNumber("/ " + Fmt.money(budget, digits: 0), value: budget).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let forecast = m.forecast {
-                    Text("月底预计 " + Fmt.money(forecast)).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
+                    RollingNumber("月底预计 " + Fmt.money(forecast), value: forecast).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 } else if m.amount.unpriced > 0 {
-                    Text("\(m.amount.unpriced) 条缺价").font(.mono(10)).foregroundStyle(.secondary)
+                    RollingNumber("\(m.amount.unpriced) 条缺价", value: Double(m.amount.unpriced)).font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
             if budget > 0 && !m.amount.entirelyUnpriced {
@@ -485,11 +497,16 @@ struct MenuBarPanel: View {
         }
     }
 
-    private func sectionTitle(_ title: String, trailing: String?) -> some View {
+    private func sectionTitle(_ title: String, trailing: String?, numeric: Double? = nil) -> some View {
         HStack {
             Text(title).font(.mono(9.5, weight: .bold)).kerning(1.1).foregroundStyle(.secondary)
             Spacer()
-            if let trailing { Text(trailing).font(.mono(10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) }
+            if let trailing {
+                Group {
+                    if let numeric { RollingNumber(trailing, value: numeric) }
+                    else { Text(trailing) }
+                }.font(.mono(10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
     }
 

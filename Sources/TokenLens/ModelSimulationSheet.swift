@@ -119,7 +119,7 @@ struct ModelSimulationSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(delta == 0 ? "两种模型报价相同" : "对比模型" + (delta < 0 ? "少 " : "多 ") + amount(abs(delta), currency))
                     .font(.mono(18, weight: .semibold))
-                Text("共同可计价 " + String(r.comparable) + " / " + String(r.measured) + " 次真实请求")
+                RollingNumber("共同可计价 " + String(r.comparable) + " / " + String(r.measured) + " 次真实请求", value: Double(r.comparable))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }.padding(.vertical, 3)
             Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 5) {
@@ -136,17 +136,17 @@ struct ModelSimulationSheet: View {
                             Circle().fill(c.color).frame(width: 6, height: 6)
                             Text(c.label)
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        Text(Fmt.exact(r.tokens[c] ?? 0))
-                        Text(amount(r.first.amounts[c] ?? 0, currency))
-                        Text(amount(r.second.amounts[c] ?? 0, currency))
+                        RollingNumber(Fmt.exact(r.tokens[c] ?? 0), value: Double(r.tokens[c] ?? 0))
+                        RollingNumber(amount(r.first.amounts[c] ?? 0, currency), value: r.first.amounts[c])
+                        RollingNumber(amount(r.second.amounts[c] ?? 0, currency), value: r.second.amounts[c])
                     }
                 }
                 Divider()
                 GridRow {
                     Text("合计")
-                    Text(Fmt.exact(r.tokens.values.reduce(0, +)))
-                    Text(amount(r.first.total, currency))
-                    Text(amount(r.second.total, currency))
+                    RollingNumber(Fmt.exact(r.tokens.values.reduce(0, +)))
+                    RollingNumber(amount(r.first.total, currency), value: r.first.total)
+                    RollingNumber(amount(r.second.total, currency), value: r.second.total)
                 }.fontWeight(.bold)
             }.font(.mono(11)).monospacedDigit()
             if r.first.longRequests + r.second.longRequests > 0 {

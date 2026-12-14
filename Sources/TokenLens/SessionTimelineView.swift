@@ -1,6 +1,29 @@
 import SwiftUI
 import Charts
 
+/// All three charts share the same sample. Full-resolution rows stay available for inspection.
+struct TimelinePlotRows: Sendable {
+    let rows: [AnalysisRecord]
+    let overview: [AnalysisRecord]
+    let switches: [AnalysisRecord]
+    let indices: [String: Int]
+
+    init(_ timeline: SessionTimeline = .init()) {
+        rows = timeline.requests
+        overview = SessionTimeline.sampled(rows)
+        switches = zip(rows, rows.dropFirst()).compactMap { $0.event.model == $1.event.model ? nil : $1 }
+        var indices: [String: Int] = [:]
+        for (index, row) in rows.enumerated() where indices[row.id] == nil { indices[row.id] = index }
+        self.indices = indices
+    }
+
+    func sample(in domain: ClosedRange<Date>) -> [AnalysisRecord] {
+        let lower = rows.partitioningIndex { $0.event.date >= domain.lowerBound }
+        let upper = rows.partitioningIndex { $0.event.date > domain.upperBound }
+        return SessionTimeline.sampled(Array(rows[lower..<upper]))
+    }
+}
+
 struct SessionTimelineView: View {
     let sessionID: String
     let title: String
@@ -14,7 +37,12 @@ struct SessionTimelineView: View {
     @ViewState private var dragStart: Date?
     @ViewState private var dragEnd: Date?
     @ViewState private var detail: AnalysisRecord?
-    @ViewState private var loading = true
+    @ViewState private var prepared = TimelinePlotRows()
+    @ViewState private var loadedScope: String?
+    private struct PlotScope: Equatable { let loaded: String?; let range: ClosedRange<Date>? }
+    @ViewState private var sampledScope: PlotScope?
+    @ViewState private var zoomSample: [AnalysisRecord] = []
+    private var plotScope: PlotScope { .init(loaded: loadedScope, range: zoom) }
 
     init(sessionID: String, title: String, fullSession: Bool = false, recordID: String? = nil) {
         self.sessionID = sessionID
@@ -23,8 +51,8 @@ struct SessionTimelineView: View {
         _selectedID = ViewState(initialValue: recordID)
     }
 
-    private var requests: [AnalysisRecord] { timeline.requests }
-    private var selected: AnalysisRecord? { requests.first { $0.id == selectedID } }
+    private var requests: [AnalysisRecord] { prepared.rows }
+    private var selected: AnalysisRecord? { selectedID.flatMap { prepared.indices[$0] }.map { requests[$0] } }
     private var domain: ClosedRange<Date> {
         if let zoom { return zoom }
         let first = fullSession ? min(timeline.interval.start, execution.compactions.first?.date ?? timeline.interval.start) : timeline.interval.start
@@ -34,14 +62,14 @@ struct SessionTimelineView: View {
         return first.addingTimeInterval(-pad)...last.addingTimeInterval(pad)
     }
     private var visible: [AnalysisRecord] {
-        SessionTimeline.sampled(requests.filter { domain.contains($0.event.date) })
+        zoom == nil ? prepared.overview : sampledScope == plotScope ? zoomSample : []
     }
     private var taskID: String { "\(sessionID)|\(fullSession)|\(store.analysisGeneration)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            if loading {
+            if loadedScope != taskID {
                 ProgressView("正在整理完整会话记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if requests.isEmpty {
                 ContentUnavailableView("此范围没有真实请求", systemImage: "waveform.path",
@@ -69,29 +97,40 @@ struct SessionTimelineView: View {
                     selectionPanel.frame(width: 245)
                 }
             }
-            HStack {
-                Text("\(timeline.totals.requests) 次请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
-                Spacer()
-                Text("合计 " + Fmt.tokens(timeline.totals.total) + " tok · API 等价 " + Fmt.coveredMoney(timeline.totals))
-            }.font(.mono(10)).foregroundStyle(.secondary)
-            if timeline.totals.estimatedTokens > 0 {
-                Text("后台/压缩中有 " + Fmt.tokens(timeline.totals.estimatedTokens) + " tok 为估算")
-                    .font(.mono(10)).foregroundStyle(Palette.warning)
-            }
-            if timeline.totals.unpriced > 0 {
-                Text("\(timeline.totals.unpriced) 条记录未定价，金额为已定价部分。").font(.mono(10)).foregroundStyle(Palette.warning)
+            if loadedScope == taskID {
+                HStack {
+                    RollingNumber("\(timeline.totals.requests) 次请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
+                    Spacer()
+                    RollingNumber("合计 " + Fmt.tokens(timeline.totals.total) + " tok · API 等价 " + Fmt.coveredMoney(timeline.totals))
+                }.font(.mono(10)).foregroundStyle(.secondary)
+                if timeline.totals.estimatedTokens > 0 {
+                    RollingNumber("后台/压缩中有 " + Fmt.tokens(timeline.totals.estimatedTokens) + " tok 为估算")
+                        .font(.mono(10)).foregroundStyle(Palette.warning)
+                }
+                if timeline.totals.unpriced > 0 {
+                    RollingNumber("\(timeline.totals.unpriced) 条记录未定价，金额为已定价部分。").font(.mono(10)).foregroundStyle(Palette.warning)
+                }
             }
         }
         .padding(20).frame(width: 900, height: 640)
         .task(id: taskID) {
+            let scope = taskID
+            async let executionResult = store.executionSnapshot(for: sessionID, fullSession: fullSession)
             let result = await store.timeline(for: sessionID, fullSession: fullSession)
             guard !Task.isCancelled else { return }
-            timeline = result
-            let executionResult = await store.executionSnapshot(for: sessionID, fullSession: fullSession)
-            guard !Task.isCancelled else { return }
-            execution = executionResult
-            if !result.requests.contains(where: { $0.id == selectedID }) { selectedID = result.requests.first?.id }
-            loading = false
+            let rows = await Task.detached(priority: .userInitiated) { TimelinePlotRows(result) }.value
+            let annotations = await executionResult
+            guard !Task.isCancelled, taskID == scope else { return }
+            timeline = result; execution = annotations; prepared = rows; loadedScope = scope
+            if selectedID.flatMap({ rows.indices[$0] }) == nil { selectedID = rows.rows.first?.id }
+        }
+        .task(id: plotScope) {
+            let key = plotScope
+            guard let range = key.range, key.loaded == taskID else { return }
+            let rows = prepared
+            let sample = await Task.detached(priority: .userInitiated) { rows.sample(in: range) }.value
+            guard !Task.isCancelled, plotScope == key else { return }
+            zoomSample = sample; sampledScope = key
         }
         .onChange(of: fullSession) { _, _ in zoom = nil }
         .sheet(item: $detail) { RecordDetailSheet(record: $0) }
@@ -111,10 +150,12 @@ struct SessionTimelineView: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text((fullSession ? "完整会话" : store.snapshot.rangeTitle) + " · " + (store.vendorFilter?.label ?? "全部来源")
-                 + " · " + timeline.interval.start.formatted(.dateTime.month().day().hour().minute())
-                 + " — " + timeline.interval.end.formatted(.dateTime.month().day().hour().minute()))
-                .font(.mono(10)).foregroundStyle(.secondary)
+            if loadedScope == taskID {
+                Text((fullSession ? "完整会话" : store.snapshot.rangeTitle) + " · " + (store.vendorFilter?.label ?? "全部来源")
+                     + " · " + timeline.interval.start.formatted(.dateTime.month().day().hour().minute())
+                     + " — " + timeline.interval.end.formatted(.dateTime.month().day().hour().minute()))
+                    .font(.mono(10)).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -127,13 +168,14 @@ struct SessionTimelineView: View {
     }
 
     private var contextChart: some View {
-        Chart {
-            ForEach(visible) { r in
+        let points = visible
+        return Chart {
+            ForEach(points) { r in
                 AreaMark(x: .value("时间", r.event.date), y: .value("缓存读取", r.event.cacheRead))
                     .foregroundStyle(TokenKind.cacheRead.color.opacity(0.17))
                 LineMark(x: .value("时间", r.event.date), y: .value("上下文", r.event.promptSize))
                     .foregroundStyle(Palette.accent).lineStyle(StrokeStyle(lineWidth: 1.7))
-                if visible.count == 1 {
+                if points.count == 1 {
                     PointMark(x: .value("时间", r.event.date), y: .value("上下文", r.event.promptSize))
                         .foregroundStyle(Palette.accent)
                 }
@@ -241,16 +283,16 @@ struct SessionTimelineView: View {
                 Text(Pricing.displayName(r.event.model)).font(.mono(13, weight: .semibold)).lineLimit(2)
                 Text(r.event.project).font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
                 Divider()
-                stat("上下文", Fmt.tokens(r.event.promptSize))
+                stat("上下文", Fmt.tokens(r.event.promptSize), Double(r.event.promptSize))
                 if let limit = r.event.contextWindow, limit > 0 {
-                    stat("窗口占用", Fmt.percent(Double(r.event.promptSize) / Double(limit)))
+                    stat("窗口占用", Fmt.percent(Double(r.event.promptSize) / Double(limit)), Double(r.event.promptSize) / Double(limit))
                     MeterBar(fraction: Double(r.event.promptSize) / Double(limit), color: Palette.accent, height: 3)
-                    stat("记录的窗口上限", Fmt.tokens(limit))
+                    stat("记录的窗口上限", Fmt.tokens(limit), Double(limit))
                 }
-                stat("缓存占比", r.event.promptSize > 0 ? Fmt.percent(Double(r.event.cacheRead) / Double(r.event.promptSize)) : "—")
-                stat("输出（含思考）", Fmt.tokens(r.event.output))
-                stat("其中思考", Fmt.tokens(r.event.thinking))
-                stat("API 等价", RequestsPage.money(r.cost))
+                stat("缓存占比", r.event.promptSize > 0 ? Fmt.percent(Double(r.event.cacheRead) / Double(r.event.promptSize)) : "—", r.event.promptSize > 0 ? Double(r.event.cacheRead) / Double(r.event.promptSize) : nil)
+                stat("输出（含思考）", Fmt.tokens(r.event.output), Double(r.event.output))
+                stat("其中思考", Fmt.tokens(r.event.thinking), Double(r.event.thinking))
+                stat("API 等价", RequestsPage.money(r.cost), r.cost)
                 Button("查看请求详情") { detail = r }.buttonStyle(.glass).controlSize(.small)
                 Text("上下文来自每次请求的输入记录，不等同于模型上下文上限。")
                     .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -260,7 +302,7 @@ struct SessionTimelineView: View {
     }
 
     private var eventLegend: some View {
-        let switches = zip(requests, requests.dropFirst()).filter { $0.event.model != $1.event.model }.map { $1 }
+        let switches = prepared.switches
         return ScrollView(.horizontal) {
             HStack(spacing: 12) {
                 ForEach(timeline.compactions) { c in
@@ -285,8 +327,8 @@ struct SessionTimelineView: View {
         }.scrollIndicators(.hidden)
     }
 
-    private func stat(_ name: String, _ value: String) -> some View {
-        HStack { Text(name).foregroundStyle(.secondary); Spacer(); Text(value).monospacedDigit() }.font(.mono(10))
+    private func stat(_ name: String, _ value: String, _ numeric: Double?) -> some View {
+        HStack { Text(name).foregroundStyle(.secondary); Spacer(); RollingNumber(value, value: numeric).monospacedDigit() }.font(.mono(10))
     }
     private func zoomAroundSelection() {
         let center = selected?.event.date ?? domain.lowerBound.addingTimeInterval(domain.upperBound.timeIntervalSince(domain.lowerBound) / 2)
@@ -295,7 +337,7 @@ struct SessionTimelineView: View {
 
     private func move(_ step: Int) {
         guard !requests.isEmpty else { return }
-        let index = requests.firstIndex { $0.id == selectedID } ?? 0
+        let index = selectedID.flatMap { prepared.indices[$0] } ?? 0
         let row = requests[min(requests.count - 1, max(0, index + step))]
         selectedID = row.id
         if !domain.contains(row.event.date) { zoom = nil }

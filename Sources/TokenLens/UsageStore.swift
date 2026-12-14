@@ -12,6 +12,16 @@ struct Bucket: Identifiable, Sendable {
     var cost: Double { totals.cost }
     var requests: Int { totals.requests }
     var output: Int { totals.output }
+
+    mutating func add(_ event: UsageEvent, cost: Double?, saved: Double, light: Bool) {
+        totals.add(event, cost: cost, saved: saved)
+        costByVendor[event.vendor, default: PricedAmount()].add(cost)
+        tokensByVendor[event.vendor, default: 0] += event.total
+        if !light {
+            costByModel[event.model, default: 0] += cost ?? 0
+            tokensByModel[event.model, default: 0] += event.total
+        }
+    }
 }
 
 /// One half-hour of the week.
@@ -305,6 +315,9 @@ final class UsageStore {
     private(set) var today = Totals()
     private(set) var scopedToday = Totals()
     private(set) var scopedMonth = Totals()
+    private(set) var isCheckingCachedLedger = false
+    @ObservationIgnored private var forceIndexRebuild = false
+    @ObservationIgnored private var codexQuotaHistory: [QuotaReading] = []
     private(set) var codexQuota: CodexQuota?
     @ObservationIgnored private var selectedHomeProvider: HomeProvider
     private(set) var month = MonthBudget()
@@ -323,6 +336,8 @@ final class UsageStore {
     private(set) var eventCount = 0
     private(set) var reconciliation = Reconciliation()
     private(set) var plan = PlanStatus()
+    private(set) var projectCatalog = ProjectCatalog()
+    private(set) var projectJournal: ProjectJournal
     let account = ClaudeAccount()
     /// `revision` once the snapshot it asked for is on screen; charts replay their entrance on this.
     private(set) var appliedRevision = 0
@@ -347,7 +362,7 @@ final class UsageStore {
             : subscriptionStart.map { Calendar.current.component(.day, from: $0) } ?? 1
     }
     @ObservationIgnored private var ticker: Timer?
-    @ObservationIgnored private var lastBuild = Date.distantPast
+    @ObservationIgnored private var clockAt = Date.distantPast
     @ObservationIgnored private var cache: [String: FileParse] = [:]
     @ObservationIgnored private var modelOrder: [String: Int] = [:]
     @ObservationIgnored private var modelRank: [String: Int] = [:]
@@ -366,14 +381,18 @@ final class UsageStore {
     init(settings: AppSettings, demo: Bool = false) {
         self.demo = demo
         self.settings = settings
+        projectJournal = ProjectJournal(defaults: settings.defaults)
         selectedHomeProvider = settings.homeProvider
         vendorFilter = settings.homeProvider.vendor
         settings.onChange = { [weak self] in self?.settingsChanged() }
+        startTicker()
         if demo {
             let fixture = ExplorationDiagnostics.fixture(now: .now)
             events = CommandLine.arguments.contains("--demo-empty") ? [] : fixture.events
             metas = fixture.metas
             executionLedger = ExecutionDiagnostics.fixture(events: &events)
+            projectCatalog = ProjectCatalog.identify(&events)
+            projectCatalog.apply(projectJournal, to: &events)
             compactions = fixture.compactions
             detectedPlan = .pro
             codexQuota = CodexQuota(observedAt: .now, planType: "pro", windows: [
@@ -382,9 +401,10 @@ final class UsageStore {
             eventCount = events.count
             updateModelOrder()
             hasLoaded = true
+            codexQuotaHistory = QuotaReading.example(now: .now)
             lastUpdated = .now
             recost()
-            Task { await rebuildNow(animated: false) }
+            Task { await rebuildNow() }
             return
         }
         Task {
@@ -396,8 +416,7 @@ final class UsageStore {
         }
         scheduleTimer()
         startWatching()
-        startTicker()
-        account.onChange = { [weak self] in self?.rebuild(animated: false) }
+        account.onChange = { [weak self] in self?.rebuild() }
         account.onChatsUpdated = { [weak self] in self?.requestReload() }
         Task { await account.refresh() }
         // Background reloads are throttled; catch up the moment the window comes forward.
@@ -410,19 +429,69 @@ final class UsageStore {
         }
     }
 
-    /// Time moves even when no file does: refresh the live rate, the hourly "today" chart and the day rollover.
+    /// The existing minute clock is independent of the user's optional file-scan interval.
     private func startTicker() {
-        ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
             Task { @MainActor in
-                guard let self, self.hasLoaded, !self.isLoading else { return }
+                guard self.hasLoaded else { return }
+                await self.advanceClock(to: .now)
+                guard !self.demo, !self.isLoading else { return }
                 await self.settings.refreshOnlinePricesIfStale()
                 await self.account.refresh()
-                let cal = Calendar.current
-                let hourChanged = !cal.isDate(self.lastBuild, equalTo: .now, toGranularity: .hour)
-                if hourChanged || self.pulse.requestsLastHour > 0 { self.rebuild(animated: false) }
             }
         }
         ticker?.tolerance = 10
+    }
+
+    func advanceClock(to now: Date) async {
+        let previous = clockAt
+        let cal = Calendar.current
+        guard hasLoaded, previous != .distantPast, appliedRevision == revision,
+              !cal.isDate(previous, equalTo: now, toGranularity: .minute) else { return }
+        guard cal.isDate(previous, inSameDayAs: now), now > previous else {
+            await rebuildNow(at: now)
+            return
+        }
+
+        let generation = buildGeneration
+        let last = pulse.last, vendor = vendorFilter
+        let input = (events, costs, savings)
+        let next = await Task.detached(priority: .utility) {
+            Self.pulse(events: input.0, costs: input.1, savings: input.2, vendor: vendor,
+                       now: now, since: previous, lastKnown: last)
+        }.value
+        guard generation == buildGeneration, clockAt == previous else { return }
+        clockAt = now
+        // The popover also uses this update to age the latest request's relative timestamp.
+        pulse = next
+
+        // Keep an hourly chart current, including an app that slept through several empty hours.
+        if snapshot.unit == .hour, now >= snapshot.interval.start, now < snapshot.interval.end {
+            var cursor = snapshot.buckets.last.map { cal.date(byAdding: .hour, value: 1, to: $0.date)! } ?? snapshot.interval.start
+            while cursor < now {
+                var bucket = Bucket(date: cursor)
+                let end = cal.date(byAdding: .hour, value: 1, to: cursor)!
+                let lower = events.partitioningIndex { $0.date >= cursor }
+                let upper = events.partitioningIndex { $0.date >= end }
+                for i in lower..<upper where vendor == nil || events[i].vendor == vendor {
+                    bucket.add(events[i], cost: costs[i], saved: savings[i], light: false)
+                }
+                snapshot.buckets.append(bucket)
+                cursor = end
+            }
+        }
+        // A connected or estimated subscription can expire between records. Only recalculate its own figures.
+        let deadlines = [plan.session?.end, plan.week?.end, plan.officialAt?.addingTimeInterval(3600)]
+        let crossedDeadline = deadlines.compactMap { $0 }.contains { $0 > previous && $0 <= now }
+        let rollingWeek = plan.active && plan.week?.end == nil && !cal.isDate(previous, equalTo: now, toGranularity: .hour)
+        if crossedDeadline || rollingWeek {
+            let calculate = planCalculation(at: now)
+            let update = await Task.detached(priority: .utility, operation: calculate).value
+            guard generation == buildGeneration, clockAt == now else { return }
+            plan = update.0
+            untracked = update.1
+        }
     }
 
     var menuBarTitle: String {
@@ -439,7 +508,7 @@ final class UsageStore {
         guard range != self.range else { return }
         self.range = range
         revision += 1
-        rebuild(animated: true)
+        rebuild()
     }
 
     func setCustomPeriod(_ period: CustomPeriod) {
@@ -447,13 +516,21 @@ final class UsageStore {
         period.save(to: AppPreferences.defaults)
         range = .custom
         revision += 1
-        rebuild(animated: true)
+        rebuild()
     }
 
     func comparePeriods(_ first: DateInterval, _ second: DateInterval) async -> PeriodComparison {
-        let input = (events, costs, vendorFilter)
+        let input = (events, vendorFilter, settings.priceBook, metas)
         return await Task.detached(priority: .userInitiated) {
-            PeriodComparison.build(events: input.0, costs: input.1, vendor: input.2, first: first, second: second)
+            PeriodComparison.build(events: input.0, vendor: input.1, first: first, second: second,
+                                   book: input.2, metas: input.3)
+        }.value
+    }
+
+    func officialImpact(from old: OfficialSchedule, to new: OfficialSchedule, now: Date) async -> OfficialImpact {
+        let input = (events, settings.priceBook)
+        return await Task.detached(priority: .userInitiated) {
+            OfficialImpact.build(events: input.0, old: old, new: new, local: input.1, now: now)
         }.value
     }
 
@@ -461,17 +538,18 @@ final class UsageStore {
         guard vendor != vendorFilter else { return }
         vendorFilter = vendor
         revision += 1
-        rebuild(animated: true)
+        rebuild()
     }
 
     private var loadConfig: LoadConfig { settings.loadConfig }
 
     /// Reads every source again from scratch and asks claude.ai for changed conversations.
     func rescan() async {
-        if demo { await rebuildNow(animated: false); return }
+        if demo { await rebuildNow(); return }
         guard !isRescanning else { return }
         isRescanning = true
         defer { isRescanning = false }
+        forceIndexRebuild = true
         cache = [:]
         signature = ""
         await reload()
@@ -488,7 +566,7 @@ final class UsageStore {
         }
         if demo {
             if costedPricingRevision != settings.pricingRevision { recost() }
-            rebuild(animated: false)
+            rebuild()
             return
         }
         scheduleTimer()
@@ -497,7 +575,7 @@ final class UsageStore {
             requestReload()
         } else {
             if costedPricingRevision != settings.pricingRevision { recost() }
-            rebuild(animated: false)
+            rebuild()
         }
     }
 
@@ -508,7 +586,7 @@ final class UsageStore {
         }
     }
 
-    /// Fallback polling, for folders FSEvents can't see (network volumes) and for the "today" rollover.
+    /// Fallback polling for folders FSEvents can't see, such as network volumes.
     private func scheduleTimer() {
         let interval = settings.refreshSeconds
         guard interval != timerInterval else { return }
@@ -539,7 +617,7 @@ final class UsageStore {
     }
 
     func reload() async {
-        if demo { await rebuildNow(animated: false); return }
+        if demo { await rebuildNow(); return }
         guard !isLoading else { reloadPending = true; return }
         isLoading = true
         lastReload = .now
@@ -553,26 +631,59 @@ final class UsageStore {
         let config = loadConfig
         let configChanged = config != lastConfig
         lastConfig = config
-        let previousCache = cache
         let started = Date()
+        let index = LedgerIndex.standard
+        let force = forceIndexRebuild
+        forceIndexRebuild = false
+        if !hasLoaded, !force, let previousDate = index.previousScan(config: config) {
+            let old = await Task.detached(priority: .userInitiated) {
+                UsageLoader.load(config: config, cache: [:], index: index, mode: .previous)
+            }.value
+            if !old.cache.isEmpty, config == loadConfig {
+                isCheckingCachedLedger = true
+                await applyLoad(old, at: previousDate, configChanged: configChanged)
+                StartupTrace.mark("cached")
+            }
+        }
+        let previousCache = cache
         let result = await Task.detached(priority: .utility) {
-            UsageLoader.load(config: config, cache: previousCache)
+            UsageLoader.load(config: config, cache: previousCache, index: index, mode: force ? .rebuild : .refresh)
         }.value
+        guard config == loadConfig else { reloadPending = true; isCheckingCachedLedger = false; return }
+        await applyLoad(result, at: .now, configChanged: configChanged && !isCheckingCachedLedger)
+        isCheckingCachedLedger = false
+        scanMillis = Int(Date().timeIntervalSince(started) * 1000)
+        StartupTrace.mark("ready")
+        if !demo { settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey) }
+    }
 
+    func quotaHistory(for provider: HomeProvider, interval: DateInterval) async -> QuotaHistoryData {
+        let history = provider == .chatgpt ? codexQuotaHistory : QuotaReading.claude(planSamples)
+        let records = events, loadWeb = !demo && provider == .claude
+        return await Task.detached(priority: .userInitiated) {
+            let readings = loadWeb ? history + WebQuotaHistory.observations(in: interval) : history
+            return QuotaHistoryData.build(readings: readings, events: records, interval: interval, vendor: provider.vendor)
+        }.value
+    }
+
+    private func applyLoad(_ result: LoadResult, at date: Date, configChanged: Bool) async {
         cache = result.cache
         sources = result.sources
-        lastUpdated = .now
-        scanMillis = Int(Date().timeIntervalSince(started) * 1000)
+        lastUpdated = date
+        codexQuotaHistory = result.quotaHistory
         planSamples = result.planSamples
         codexQuota = result.codexQuota
         // A folder that didn't exist may have appeared: watch it directly from now on.
-        if config.watchedPaths != watchedPaths { startWatching() }
-        // Nothing new on disk: skip the rebuild entirely.
+        if loadConfig.watchedPaths != watchedPaths { startWatching() }
+        // A scan can also be the first clock update after waking the Mac.
         let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)|\(result.codexQuota?.fingerprint ?? "")"
-        guard fingerprint != signature || configChanged || !hasLoaded else { return }
+        guard fingerprint != signature || configChanged || !hasLoaded else {
+            await advanceClock(to: .now)
+            return
+        }
         signature = fingerprint
 
-        events = result.events
+        await installProjectEvents(result.events)
         executionLedger = result.execution
         metas = result.metas
         eventCount = result.events.count
@@ -588,9 +699,58 @@ final class UsageStore {
         recost()
         let first = !hasLoaded
         if first { revision += 1 }
-        await rebuildNow(animated: first)
+        await rebuildNow()
         hasLoaded = true
-        if !demo { settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey) }
+    }
+
+    private func installProjectEvents(_ raw: [UsageEvent]) async {
+        let (identified, catalog) = await Task.detached(priority: .utility) {
+            var identified = raw
+            let catalog = ProjectCatalog.identify(&identified)
+            return (identified, catalog)
+        }.value
+        events = identified
+        projectCatalog = catalog
+        projectCatalog.apply(projectJournal, to: &events)
+    }
+
+    func mergeProject(_ source: LocalProject, into target: LocalProject) {
+        projectJournal.merge(source, into: target)
+        applyProjectJournal()
+    }
+
+    func undoProjectMerge(_ sourceID: String) {
+        projectJournal.merges.removeAll { $0.source.id == sourceID }
+        applyProjectJournal()
+    }
+
+    private func applyProjectJournal() {
+        projectJournal.save(to: settings.defaults)
+        projectCatalog.apply(projectJournal, to: &events)
+        flowSelection = nil
+        revision += 1
+        rebuild()
+    }
+
+    func addMilestone(projectID: String, date: Date, title: String) {
+        let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        projectJournal.milestones.append(ProjectMilestone(id: UUID().uuidString, projectID: projectID,
+                                        date: date, title: String(text.prefix(160)), origin: .manual))
+        projectJournal.save(to: settings.defaults)
+    }
+
+    func deleteMilestone(_ id: String) {
+        projectJournal.milestones.removeAll { $0.id == id && $0.origin == .manual }
+        projectJournal.save(to: settings.defaults)
+    }
+
+    func projectDays(_ interval: DateInterval, projectID: String? = nil) async -> ProjectDays {
+        let input = (events, projectCatalog, vendorFilter)
+        let worker = Task.detached(priority: .userInitiated) {
+            ProjectDays.build(sortedEvents: input.0, catalog: input.1, interval: interval, vendor: input.2, projectID: projectID)
+        }
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
     }
 
     private func updateModelOrder() {
@@ -662,27 +822,43 @@ final class UsageStore {
         }
     }
 
-    private func rebuild(animated: Bool) {
-        Task { await rebuildNow(animated: animated) }
+    private func planCalculation(at now: Date) -> @Sendable () -> (PlanStatus, [UntrackedQuota]) {
+        let events = events, costs = costs, book = settings.priceBook
+        let detected = settings.planOverride == .auto
+        let selected = detected ? detectedPlan : settings.planOverride
+        let caps = PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
+                            at: settings.planCalibratedAt)
+        let hits = limitHits, samples = planSamples, day = billingDay, price = settings.planPriceUSD
+        let official = Self.officialUsage(account.usage, samples: samples, now: now)
+        return {
+            let plan = Self.planStatus(events: events, costs: costs, hits: hits, plan: selected, detected: detected,
+                                       priceUSD: price, caps: caps, billingDay: day, official: official, book: book, now: now)
+            let perPoint: Double? = plan.week.flatMap { w in
+                guard w.source == .official, let share = w.share, share > 0 else { return nil }
+                return w.cost / (share * 100)
+            }
+            let untracked = UsageStore.untrackedQuota(samples: samples, events: events, costs: costs,
+                                                      costPerPoint: perPoint, now: now)
+            return (plan, untracked)
+        }
+    }
+
+    private func rebuild() {
+        Task { await rebuildNow() }
     }
 
     /// Aggregates off the main thread; only the newest build is applied.
-    private func rebuildNow(animated: Bool) async {
+    private func rebuildNow(at now: Date = .now) async {
         buildGeneration += 1
         let generation = buildGeneration
         let wanted = revision
         let input = (events, costs, savings, metas, range, vendorFilter, modelOrder, modelRank, settings.priceBook)
         let period = customPeriod
         let extras = (compactions, errors)
-        let planInput = (limitHits, settings.planOverride == .auto ? detectedPlan : settings.planOverride,
-                         settings.planOverride == .auto, settings.planPriceUSD,
-                         PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
-                                  at: settings.planCalibratedAt), billingDay, UsageStore.officialUsage(account.usage, samples: planSamples))
-        let samples = planSamples
+        let calculatePlan = planCalculation(at: now)
         let ledger = executionLedger
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
-            let now = Date()
             var snap = UsageStore.build(events: events, costs: costs, savings: savings, metas: metas, range: range,
                                         vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book, custom: period)
             UsageStore.annotate(&snap, events: events, costs: costs, compactions: extras.0, errors: extras.1,
@@ -691,17 +867,7 @@ final class UsageStore {
             let week = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:], range: .week,
                                         vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
                                         light: true)
-            let plan = UsageStore.planStatus(events: events, costs: costs, hits: planInput.0,
-                                             plan: planInput.1, detected: planInput.2,
-                                             priceUSD: planInput.3, caps: planInput.4,
-                                             billingDay: planInput.5, official: planInput.6,
-                                             book: book, now: now)
-            let perPoint: Double? = plan.week.flatMap { w in
-                guard w.source == .official, let share = w.share, share > 0 else { return nil }
-                return w.cost / (share * 100)
-            }
-            let untracked = UsageStore.untrackedQuota(samples: samples, events: events, costs: costs,
-                                                      costPerPoint: perPoint, now: now)
+            let (plan, untracked) = calculatePlan()
             let scopedToday = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:],
                                                range: .today, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             let scopedMonth = range == .month ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings,
@@ -715,24 +881,22 @@ final class UsageStore {
                                plan: plan, untracked: untracked)
         }.value
         guard generation == buildGeneration else { return }
-        let apply = {
-            self.execution = output.execution
-            self.exploration = output.exploration
-            if self.demo { self.exploration.weekly.scope += " · 合成演示" }
-            self.analysisGeneration += 1
-            self.snapshot = output.snapshot
-            self.lastWeek = output.week
-            self.today = output.today
-            self.scopedToday = output.scopedToday
-            self.scopedMonth = output.scopedMonth
-            self.month = output.month
-            self.pulse = output.pulse
-            self.plan = output.plan
-            self.untracked = output.untracked
-            self.lastBuild = .now
-            self.appliedRevision = wanted
-        }
-        if animated { withAnimation(.spring(response: 0.5, dampingFraction: 0.86), apply) } else { apply() }
+        // Each view animates its changed readout. Tables receive a single data update.
+        self.execution = output.execution
+        self.exploration = output.exploration
+        if self.demo { self.exploration.weekly.scope += " · 合成演示" }
+        self.analysisGeneration += 1
+        self.snapshot = output.snapshot
+        self.lastWeek = output.week
+        self.today = output.today
+        self.scopedToday = output.scopedToday
+        self.scopedMonth = output.scopedMonth
+        self.month = output.month
+        self.pulse = output.pulse
+        self.plan = output.plan
+        self.untracked = output.untracked
+        self.clockAt = now
+        self.appliedRevision = wanted
     }
 
     /// Scope an immutable snapshot off the UI thread; callers discard cancelled results.
@@ -841,26 +1005,33 @@ final class UsageStore {
     // MARK: Aggregation
 
     nonisolated static func pulse(events: [UsageEvent], costs: [Double?], savings: [Double], vendor: Vendor?,
-                                  now: Date) -> Pulse {
+                                  now: Date, since previous: Date = .distantPast, lastKnown: FeedItem? = nil) -> Pulse {
         var p = Pulse()
-        let hourAgo = now.addingTimeInterval(-3600)
-        let quarterAgo = now.addingTimeInterval(-900)
-        // Events are sorted by date; walk back from the end.
-        var i = events.count - 1
-        while i >= 0 {
+        let hourAgo = now.addingTimeInterval(-3600), quarterAgo = now.addingTimeInterval(-900)
+        let start = events.partitioningIndex { $0.date >= hourAgo }
+        let end = events.partitioningIndex { $0.date > now }
+        for i in (start..<end).reversed() {
             let e = events[i]
-            if e.date < hourAgo { break }
-            if vendor == nil || e.vendor == vendor {
-                if p.last == nil { p.last = feedItem(e, index: i, cost: costs[i], saved: savings[i]) }
-                let minute = min(59, max(0, Int(now.timeIntervalSince(e.date) / 60)))
-                p.perMinute[59 - minute] += e.total
+            guard vendor == nil || e.vendor == vendor else { continue }
+            if e.kind == .request {
                 p.requestsLastHour += 1
-                if e.date >= quarterAgo { p.tokensLast15 += e.total }
+                if p.last == nil { p.last = feedItem(e, index: i, cost: costs[i], saved: savings[i]) }
             }
-            i -= 1
+            let minute = min(59, Int(now.timeIntervalSince(e.date) / 60))
+            p.perMinute[59 - minute] += e.total
+            if e.date >= quarterAgo { p.tokensLast15 += e.total }
         }
-        if p.last == nil, let j = events.indices.last(where: { vendor == nil || events[$0].vendor == vendor }) {
-            p.last = feedItem(events[j], index: j, cost: costs[j], saved: savings[j])
+        if p.last == nil {
+            p.last = lastKnown
+            // Only the initial build, or new timestamps crossed during a long sleep, can need older rows.
+            if previous < hourAgo {
+                let lower = events.partitioningIndex { $0.date > previous }
+                if let i = (lower..<start).last(where: { i in
+                    events[i].kind == .request && (vendor == nil || events[i].vendor == vendor)
+                }) {
+                    p.last = feedItem(events[i], index: i, cost: costs[i], saved: savings[i])
+                }
+            }
         }
         return p
     }
@@ -1160,15 +1331,7 @@ final class UsageStore {
             s.totals.add(e, cost: c, saved: sv)
 
             let key = cal.dateInterval(of: s.unit, for: e.date)!.start
-            if let b = bucketIndex[key] {
-                s.buckets[b].totals.add(e, cost: c, saved: sv)
-                s.buckets[b].costByVendor[e.vendor, default: PricedAmount()].add(c)
-                s.buckets[b].tokensByVendor[e.vendor, default: 0] += e.total
-                if !light {
-                    s.buckets[b].costByModel[e.model, default: 0] += c ?? 0
-                    s.buckets[b].tokensByModel[e.model, default: 0] += e.total
-                }
-            }
+            if let b = bucketIndex[key] { s.buckets[b].add(e, cost: c, saved: sv, light: light) }
             if light { continue }
 
             days.insert(cal.startOfDay(for: e.date))

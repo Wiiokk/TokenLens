@@ -11,6 +11,11 @@ final class MenuBarController: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var installed = false
+    private var motionDisabled = false
+    private let statusRoll = StatusTitleRoll()
+    private var lastMode: MenuBarMode?
+    private var lastTheme: ThemeMode?
+    private var visibilityObservation: NSKeyValueObservation?
 
     init(store: UsageStore, settings: AppSettings) {
         self.store = store
@@ -24,12 +29,19 @@ final class MenuBarController: NSObject {
             button.target = self
             button.action = #selector(toggle)
         }
+        visibilityObservation = item.observe(\.isVisible, options: [.new]) { [weak self] _, change in
+            if change.newValue == false { Task { @MainActor in self?.statusRoll.finish() } }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         popover.behavior = .transient
         popover.animates = false
         updateStatus()
     }
 
-    func install(openDashboard: @escaping () -> Void, openSettings: @escaping () -> Void) {
+    func install(motionDisabled: Bool, openDashboard: @escaping () -> Void, openSettings: @escaping () -> Void) {
+        self.motionDisabled = motionDisabled
+        if motionDisabled { statusRoll.finish() }
         guard !installed else { return }
         installed = true
         let content = MenuBarPanel(onOpen: { [weak self] in
@@ -37,13 +49,18 @@ final class MenuBarController: NSObject {
         }, onSettings: { [weak self] in
             self?.navigate(openSettings)
         })
-        .environment(store).environment(settings)
+        .environment(store).environment(settings).environment(\.motionDisabled, motionDisabled)
         .onExitCommand { [weak self] in self?.popover.performClose(nil) }
         let host = NSHostingController(rootView: content)
         popover.contentViewController = host
     }
 
+    @objc private func displayOptionsChanged() {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { statusRoll.finish() }
+    }
+
     @objc func toggle() {
+        statusRoll.finish()
         if popover.isShown { popover.performClose(nil); return }
         guard installed, let button = item.button else { return }
         NSApp.activate()
@@ -62,7 +79,21 @@ final class MenuBarController: NSObject {
 
     private func updateStatus() {
         withObservationTracking {
-            item.button?.title = settings.menuBarMode == .icon ? "" : " " + store.menuBarTitle
+            let mode = settings.menuBarMode
+            let title = mode == .icon ? "" : " " + store.menuBarTitle
+            let value: Double?
+            switch mode {
+            case .tokens: value = Double(store.today.total)
+            case .cost: value = store.today.cost
+            case .both, .icon: value = nil
+            }
+            if let button = item.button {
+                statusRoll.show(title, value: value, on: button,
+                    animate: installed && item.isVisible && !motionDisabled && mode != .icon &&
+                        mode == lastMode && settings.theme == lastTheme)
+            }
+            lastMode = mode
+            lastTheme = settings.theme
             item.button?.toolTip = "Token Lens · 今日全部来源 · ⌘⇧M 打开用量面板"
             switch settings.theme {
             case .system: popover.appearance = nil
@@ -80,10 +111,11 @@ struct MenuBarInstaller: View {
     let controller: MenuBarController
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.motionDisabled) private var motionDisabled
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0).onAppear {
-            controller.install(openDashboard: {
+            controller.install(motionDisabled: motionDisabled, openDashboard: {
                 openWindow(id: "dashboard")
                 WindowKeeper.shared.bringForward()
             }, openSettings: { openSettings() })

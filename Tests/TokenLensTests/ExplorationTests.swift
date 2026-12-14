@@ -201,3 +201,21 @@ struct ExplorationTests {
     }
 
 }
+
+extension ExplorationTests {
+    @Test func flowIndexMatchesWholeRecordTotalsAndPagesForCombinedFilters() throws {
+        let events = (0..<470).map { index -> UsageEvent in
+            var row = event(index, project: index.isMultiple(of: 2) ? "Atlas" : "Orbit")
+            row.searches = index.isMultiple(of: 3) ? 1 : 0
+            return row
+        }
+        let result = snapshot(events)
+        let selection = FlowFilter(projects: ["Atlas"], models: [result.records[0].modelKey], category: .search)
+        let sample = result.records.filter(selection.matches)
+        let index = try #require(FlowRecordIndex(records: result.records, matching: selection))
+        #expect(result.allFlowRecords.totalTokens == events.reduce(0) { $0 + $1.total })
+        #expect(index.count == sample.count && index.totalTokens == sample.reduce(0) { $0 + $1.event.total })
+        #expect(index.page(offset: 20, limit: 18).map(\.id) == sample.reversed().dropFirst(20).prefix(18).map(\.id))
+        #expect(index.page(offset: index.count).isEmpty)
+    }
+}

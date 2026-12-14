@@ -91,7 +91,7 @@ enum Client: String, CaseIterable, Codable, Sendable {
 // MARK: - Claude plan
 
 /// A plan limit Claude Code ran into (its synthetic "You've hit your … limit" reply).
-struct LimitHit: Sendable {
+struct LimitHit: Sendable, Codable {
     let date: Date
     /// "five_hour", "seven_day", "seven_day_opus", …
     let type: String
@@ -185,7 +185,7 @@ enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
 // MARK: - Raw records
 
 /// A compact log of one response: kept small because every parsed event carries it.
-struct EventDetail: Sendable {
+struct EventDetail: Sendable, Codable {
     var requestId: String?
     var stopReason: String?
     var serviceTier: String?
@@ -234,7 +234,7 @@ struct EventDetail: Sendable {
     }
 }
 
-struct UsageEvent: Sendable {
+struct UsageEvent: Sendable, Codable {
     /// Parser deduplication key, preserved through sorting and incremental refreshes.
     var recordID: String = ""
     var turnID: String? = nil
@@ -242,7 +242,9 @@ struct UsageEvent: Sendable {
     var contextWindow: Int? = nil
     let date: Date
     let sessionId: String
-    let project: String
+    var project: String
+    var projectDirectory: String? = nil
+    var sourceProjectID: String? = nil
     var model: String
     var vendor: Vendor
     let client: Client
@@ -264,6 +266,9 @@ struct UsageEvent: Sendable {
     var latencyMs: Int? = nil
     /// What the response did, for the request log's detail panel.
     var detail: EventDetail? = nil
+    /// Original file for request detail deliberately omitted from the disk index.
+    var indexedDetailFile: String? = nil
+    var indexedDetailIdentity: LedgerFileIdentity? = nil
 
     var cacheWrite: Int { write5m + write1h }
     var total: Int { input + output + cacheWrite + cacheRead }
@@ -289,7 +294,7 @@ enum EventKind: String, Sendable, Codable {
 }
 
 /// A `/compact` (manual or automatic) seen in a Claude Code transcript.
-struct Compaction: Sendable, Identifiable {
+struct Compaction: Sendable, Identifiable, Codable {
     let date: Date
     let sessionId: String
     let trigger: String
@@ -305,7 +310,7 @@ struct Compaction: Sendable, Identifiable {
 }
 
 /// Claude Code's cumulative per-session usage, written as `cost-state` lines.
-struct CostState: Sendable {
+struct CostState: Sendable, Codable {
     let sessionId: String
     let at: Date
     let startTime: Date
@@ -320,7 +325,7 @@ struct CostState: Sendable {
 }
 
 /// A failed API call that Claude Code retried or gave up on.
-struct ApiError: Sendable {
+struct ApiError: Sendable, Codable {
     let date: Date
     let sessionId: String
     let category: String

@@ -157,6 +157,20 @@ struct PriceBook: Sendable {
         onlineIDs = Set(accepted.map(\.id))
     }
 
+    /// Historical official comparisons must also retain prices whose local rules were removed.
+    init(officialRules: [PriceRule], usdToCny: Double, display: Currency) {
+        self.usdToCny = usdToCny
+        self.display = display
+        local = PriceRuleIndex([])
+        manual = PriceRuleIndex([])
+        official = PriceRuleIndex(officialRules)
+        onlineIDs = Set(officialRules.map(\.id))
+    }
+
+    func hasManualRule(for model: String) -> Bool {
+        manual.lookup(model.lowercased()) != nil
+    }
+
     func rule(for model: String) -> PriceRule? {
         let id = model.lowercased()
         guard !onlineIDs.isEmpty, let quote = official.lookup(id) else { return local.lookup(id) }

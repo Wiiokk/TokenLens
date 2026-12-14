@@ -31,7 +31,7 @@ struct DayReplayView: View {
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let replay {
-                Text((store.vendorFilter?.label ?? "全部来源") + " · " + String(replay.requests) + " 次请求 · " + String(replay.lanes.count) + " 条项目轨道")
+                RollingNumber((store.vendorFilter?.label ?? "全部来源") + " · " + String(replay.requests) + " 次请求 · " + String(replay.lanes.count) + " 条项目轨道", value: Double(replay.requests))
                     .font(.mono(11)).foregroundStyle(.secondary)
                 if replay.marks.isEmpty {
                     ContentUnavailableView("当天没有可回放的记录", systemImage: "calendar",
@@ -210,7 +210,7 @@ struct DayReplayView: View {
                     Text(mark.project.isEmpty ? "未归属项目" : mark.project).lineLimit(1)
                     Text(store.sessionTitle(mark.session)).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text("\(index + 1) / \(replay.marks.count)").monospacedDigit()
+                    RollingNumber("\(index + 1) / \(replay.marks.count)", value: Double(index)).monospacedDigit()
                 }.font(.mono(10)).foregroundStyle(.secondary)
             } else {
                 Text("此刻之前尚无记录").font(.mono(12)).foregroundStyle(.secondary)

@@ -26,6 +26,21 @@ struct ExecutionTests {
             endedAt: base.addingTimeInterval(end), durationMs: start.map { (end - $0) * 1000 }, status: "completed", exitCode: 0)
     }
 
+    @Test func scoreKeepsFullRangeWhenDrawingOnlyTheFirst240Spans() {
+        var turn = ExecutionTurn(id: "t", threadID: "s", date: base)
+        for i in 0..<302 {
+            let start = base.addingTimeInterval(Double(i))
+            turn.activities.append(ExecutionActivity(id: String(i), threadID: "s", turnID: "t", kind: .command,
+                startedAt: i == 301 ? nil : start, endedAt: start.addingTimeInterval(3)))
+        }
+        let layout = ExecutionScoreLayout(turn)
+        #expect(layout.start == base && layout.end == base.addingTimeInterval(303))
+        #expect(layout.timedCount == 301 && layout.missing == 1)
+        #expect(layout.lanes.count == 3)
+        let drawn = layout.lanes.flatMap { $0.activities }
+        #expect(Set(drawn.map(\.id)) == Set((0..<240).map(String.init)))
+    }
+
     @Test func realSchemaParsingIncrementalCompletionAndPrivacyProjection() {
         var file = FileParse(modified: base, size: 0)
         let setup = json("session_meta", ["id": "root", "cwd": "/synthetic/Project", "model_provider": "openai"])

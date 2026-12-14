@@ -35,6 +35,43 @@ struct FlowFilter: Equatable, Sendable {
     }
 }
 
+/// Keeps positions in the immutable analysis snapshot so paging copies only visible records.
+struct FlowRecordIndex: Sendable {
+    private let records: [AnalysisRecord]
+    private let positions: [Int]?
+    let totalTokens: Int
+    var count: Int { positions?.count ?? records.count }
+
+    init(records: [AnalysisRecord], totalTokens: Int) {
+        self.records = records
+        self.totalTokens = totalTokens
+        positions = nil
+    }
+
+    init?(records: [AnalysisRecord], matching filter: FlowFilter) {
+        var matches: [Int] = []
+        var tokens = 0
+        for index in records.indices {
+            if index.isMultiple(of: 512), Task.isCancelled { return nil }
+            let record = records[index]
+            if filter.matches(record) {
+                matches.append(index)
+                tokens += record.event.total
+            }
+        }
+        self.records = records
+        positions = matches
+        totalTokens = tokens
+    }
+
+    func page(offset: Int, limit: Int = 100) -> [AnalysisRecord] {
+        let end = count - min(max(0, offset), count)
+        let start = max(0, end - max(0, limit))
+        if let positions { return positions[start..<end].reversed().map { records[$0] } }
+        return Array(records[start..<end].reversed())
+    }
+}
+
 struct FlowNode: Identifiable, Sendable {
     let id: String
     let column: Int
@@ -246,6 +283,8 @@ struct ReportPresentation {
 
 struct ExplorationSnapshot: Sendable {
     var records: [AnalysisRecord] = []
+    private(set) var recordTokens = 0
+    var allFlowRecords: FlowRecordIndex { FlowRecordIndex(records: records, totalTokens: recordTokens) }
     var tokenFlow = FlowGraph()
     var costFlow = FlowGraph()
     var insight: ChangeInsight?
@@ -264,6 +303,7 @@ struct ExplorationSnapshot: Sendable {
             current[e.project, default: 0] += e.total
             result.records.append(record(e, index: i, cost: costs[i], metas: metas, book: book))
         }
+        result.recordTokens = current.values.reduce(0, +)
         let projects = Set(current.keys).union(previous.keys)
         result.insight = projects.map {
             ChangeInsight(project: $0, current: current[$0, default: 0], previous: previous[$0, default: 0])
@@ -282,7 +322,8 @@ struct ExplorationSnapshot: Sendable {
     }
 
     func page(filter: FlowFilter?, offset: Int, limit: Int = 100) -> [AnalysisRecord] {
-        Array(records.reversed().lazy.filter { filter?.matches($0) ?? true }.dropFirst(max(0, offset)).prefix(limit))
+        guard let filter else { return allFlowRecords.page(offset: offset, limit: limit) }
+        return Array(records.reversed().lazy.filter(filter.matches).dropFirst(max(0, offset)).prefix(max(0, limit)))
     }
 }
 

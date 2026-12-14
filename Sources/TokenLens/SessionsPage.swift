@@ -1,19 +1,51 @@
 import SwiftUI
 import Charts
 
-struct SessionLogFilter {
+struct SessionLogFilter: Equatable {
+    static let defaultSort = [KeyPathComparator(\SessionRow.end, order: .reverse)]
     var query = ""
     var client: Client?
-    var sort = [KeyPathComparator(\SessionRow.end, order: .reverse)]
+    var sort = Self.defaultSort
 
+    /// Snapshot.sessions already comes newest first. Filtering preserves that order.
     func apply(to rows: [SessionRow]) -> [SessionRow] {
-        rows.filter { s in
-            (client == nil || s.client == client)
-                && (query.isEmpty || s.title.localizedCaseInsensitiveContains(query)
-                    || s.project.localizedCaseInsensitiveContains(query)
-                    || (s.branch?.localizedCaseInsensitiveContains(query) ?? false)
-                    || s.models.contains { $0.localizedCaseInsensitiveContains(query) })
-        }.sorted(using: sort)
+        let matches: [SessionRow]
+        if client == nil && query.isEmpty { matches = rows }
+        else {
+            matches = rows.filter { s in
+                !Task.isCancelled && (client == nil || s.client == client)
+                    && (query.isEmpty || s.title.localizedCaseInsensitiveContains(query)
+                        || s.project.localizedCaseInsensitiveContains(query)
+                        || (s.branch?.localizedCaseInsensitiveContains(query) ?? false)
+                        || s.models.contains { $0.localizedCaseInsensitiveContains(query) })
+            }
+        }
+        return sort == Self.defaultSort || Task.isCancelled ? matches : matches.sorted(using: sort)
+    }
+}
+
+struct SessionListResult: Sendable {
+    let rows: [SessionRow]
+    var indices: [String: Int] = [:]
+    var perClient: [Client: Int] = [:]
+    var requests = 0
+    var cost = 0.0
+    var unpriced = false
+    var longest: SessionRow?
+    var biggest: SessionRow?
+
+    init(rows: [SessionRow]) {
+        self.rows = rows
+        for (index, row) in rows.enumerated() {
+            if Task.isCancelled { return }
+            indices[row.id] = index
+            perClient[row.client, default: 0] += 1
+            requests += row.requests
+            cost += row.cost
+            unpriced = unpriced || row.totals.unpriced > 0
+            if longest == nil || row.duration > longest!.duration { longest = row }
+            if biggest == nil || row.tokens > biggest!.tokens { biggest = row }
+        }
     }
 }
 
@@ -23,10 +55,16 @@ struct SessionsPage: View {
     @Binding var filter: SessionLogFilter
     @ViewState private var showInspector = false
 
+    private struct Query: Equatable { let filter: SessionLogFilter; let generation: Int }
+    @ViewState private var ready: Query?
+    @ViewState private var result = SessionListResult(rows: [])
+
     var body: some View {
-        let rows = filter.apply(to: store.snapshot.sessions)
+        let key = Query(filter: filter, generation: store.analysisGeneration)
+        let loaded = ready == key
+        let rows = loaded ? result.rows : []
         VStack(spacing: 10) {
-            SummaryStrip(items: summary(rows))
+            SummaryStrip(items: summary(loaded ? result : nil))
             HStack(spacing: 10) {
                 Picker("工具", selection: $filter.client) {
                     Text("全部工具").tag(Client?.none)
@@ -57,12 +95,21 @@ struct SessionsPage: View {
             }
         }
         .padding(14)
+        .task(id: key) {
+            let input = store.snapshot.sessions
+            let worker = Task.detached(priority: .userInitiated) {
+                SessionListResult(rows: key.filter.apply(to: input))
+            }
+            let fresh = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, filter == key.filter, store.analysisGeneration == key.generation else { return }
+            result = fresh; ready = key
+        }
         .searchable(text: $filter.query, placement: .toolbar, prompt: "搜索会话、项目、分支或模型")
         .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
         .inspector(isPresented: $showInspector) {
             Group {
-                if let id = selection, let row = rows.first(where: { $0.id == id }) {
-                    SessionInspector(row: row)
+                if loaded, let id = selection, let index = result.indices[id] {
+                    SessionInspector(row: rows[index]).id(id)
                 } else {
                     ContentUnavailableView("选择一个会话", systemImage: "sidebar.right", description: Text("在列表中选中会话即可查看请求明细。"))
                 }
@@ -71,20 +118,18 @@ struct SessionsPage: View {
         }
     }
 
-    private func summary(_ rows: [SessionRow]) -> [SummaryStrip.Item] {
-        let n = max(1, rows.count)
-        let longest = rows.max { $0.duration < $1.duration }
-        let biggest = rows.max { $0.tokens < $1.tokens }
+    private func summary(_ result: SessionListResult?) -> [SummaryStrip.Item] {
+        guard let result else {
+            return ["会话", "平均请求", "平均费用", "最长会话", "最大会话"].map { .init(label: $0, value: "…") }
+        }
+        let n = max(1, result.rows.count)
         return [
-            .init(label: "会话", value: "\(rows.count)",
-                  note: Client.allCases.compactMap { c in
-                      let n = rows.filter { $0.client == c }.count
-                      return n > 0 ? "\(c.short) \(n)" : nil
-                  }.joined(separator: " · ")),
-            .init(label: "平均请求", value: "\(rows.reduce(0) { $0 + $1.requests } / n)", note: "次/会话"),
-            .init(label: "平均费用", value: rows.isEmpty || rows.contains { $0.totals.unpriced > 0 } ? "—" : Fmt.money(rows.reduce(0) { $0 + $1.cost } / Double(n)), note: "/会话"),
-            .init(label: "最长会话", value: longest.map { Fmt.shortDuration($0.duration) } ?? "—"),
-            .init(label: "最大会话", value: biggest.map { Fmt.tokens($0.tokens) } ?? "—", note: biggest.map { Fmt.coveredMoney($0.totals) }),
+            .init(label: "会话", value: "\(result.rows.count)",
+                  note: Client.allCases.compactMap { c in result.perClient[c].map { "\(c.short) \($0)" } }.joined(separator: " · ")),
+            .init(label: "平均请求", value: "\(result.requests / n)", note: "次/会话"),
+            .init(label: "平均费用", value: result.rows.isEmpty || result.unpriced ? "—" : Fmt.money(result.cost / Double(n)), note: "/会话"),
+            .init(label: "最长会话", value: result.longest.map { Fmt.shortDuration($0.duration) } ?? "—"),
+            .init(label: "最大会话", value: result.biggest.map { Fmt.tokens($0.tokens) } ?? "—", note: result.biggest.map { Fmt.coveredMoney($0.totals) }),
         ]
     }
 }
@@ -117,13 +162,13 @@ struct SessionTable: View {
                         .help("实际工作时间（超过 30 分钟的间隔不计）；从首次到最后一次响应共 " + Fmt.shortDuration(s.span))
                 }
                 .width(min: 40, ideal: 54).customizationID("duration")
-                TableColumn("请求", value: \SessionRow.requests) { (s: SessionRow) in Text("\(s.requests)") }
+                TableColumn("请求", value: \SessionRow.requests) { (s: SessionRow) in RollingNumber("\(s.requests)", value: Double(s.requests)) }
                     .width(min: 36, ideal: 44).customizationID("req")
-                TableColumn("平均上下文", value: \SessionRow.avgPrompt) { (s: SessionRow) in Text(Fmt.tokens(s.avgPrompt)) }
+                TableColumn("平均上下文", value: \SessionRow.avgPrompt) { (s: SessionRow) in RollingNumber(Fmt.tokens(s.avgPrompt), value: Double(s.avgPrompt)) }
                     .width(min: 50, ideal: 64).customizationID("ctx")
-                TableColumn("Token", value: \SessionRow.tokens) { (s: SessionRow) in Text(Fmt.tokens(s.tokens)).fontWeight(.semibold) }
+                TableColumn("Token", value: \SessionRow.tokens) { (s: SessionRow) in RollingNumber(Fmt.tokens(s.tokens), value: Double(s.tokens)).fontWeight(.semibold) }
                     .width(min: 50, ideal: 64).customizationID("tokens")
-                TableColumn("费用", value: \SessionRow.cost) { (s: SessionRow) in Text(Fmt.coveredMoney(s.totals)) }
+                TableColumn("费用", value: \SessionRow.cost) { (s: SessionRow) in RollingNumber(Fmt.coveredMoney(s.totals), value: s.cost) }
                     .width(min: 50, ideal: 72).customizationID("cost")
             }
         } rows: {
@@ -165,9 +210,10 @@ struct SessionInspector: View {
     @ViewState private var loadedScope = ""
     private var scope: String { "\(row.id)|\(store.analysisGeneration)" }
     @ViewState private var timeline = SessionTimeline()
+    @ViewState private var preview: [AnalysisRecord] = []
 
     var body: some View {
-        let requests = SessionTimeline.sampled(timeline.requests, limit: 120).map { (event: $0.event, cost: $0.cost) }
+        let requests = preview
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -216,7 +262,7 @@ struct SessionInspector: View {
                             Swatch(color: k.color, size: 8)
                             Text(k.label).font(.mono(11))
                             Spacer()
-                            Text(Fmt.tokens(timeline.totals.value(k))).font(.mono(11, weight: .medium).monospacedDigit())
+                            RollingNumber(Fmt.tokens(timeline.totals.value(k)), value: Double(timeline.totals.value(k))).font(.mono(11, weight: .medium).monospacedDigit())
                         }
                     }
                 }
@@ -239,8 +285,8 @@ struct SessionInspector: View {
                                 Text(Fmt.stamp(c.date)).foregroundStyle(.secondary)
                                 Text(c.trigger == "manual" ? "手动" : "自动")
                                 Spacer()
-                                Text(Fmt.tokens(c.preTokens) + "→" + Fmt.tokens(c.postTokens)).foregroundStyle(.secondary)
-                                Text(Fmt.money(c.cost))
+                                RollingNumber(Fmt.tokens(c.preTokens) + "→" + Fmt.tokens(c.postTokens)).foregroundStyle(.secondary)
+                                RollingNumber(Fmt.money(c.cost), value: c.cost)
                                 if c.estimated { TagLabel(text: "估算") }
                             }
                             .font(.mono(11).monospacedDigit())
@@ -305,7 +351,9 @@ struct SessionInspector: View {
             let requestedScope = scope
             let result = await store.timeline(for: row.id, fullSession: false)
             guard !Task.isCancelled else { return }
-            timeline = result
+            let sample = await Task.detached(priority: .userInitiated) { SessionTimeline.sampled(result.requests, limit: 120) }.value
+            guard !Task.isCancelled, scope == requestedScope else { return }
+            timeline = result; preview = sample
             loadedScope = requestedScope
         }
         .sheet(isPresented: $showModelComparison) {
@@ -320,14 +368,14 @@ struct SessionInspector: View {
         HStack {
             Text(label).font(.mono(11)).foregroundStyle(.secondary)
             Spacer()
-            Text(value).font(.mono(11, weight: .medium).monospacedDigit())
+            RollingNumber(value).font(.mono(11, weight: .medium).monospacedDigit())
         }
     }
 
     private func inspectorStat(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.mono(10)).foregroundStyle(.secondary)
-            Text(value).font(.mono(13, weight: .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            RollingNumber(value).font(.mono(13, weight: .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

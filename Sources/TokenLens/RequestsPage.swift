@@ -36,6 +36,10 @@ struct RequestLogResult {
         return result
     }
 
+    func matches(_ query: RequestLogQuery, generation: Int) -> Bool {
+        self.generation == generation && self.query == query
+    }
+
     var pageCount: Int { max(1, (rows.count + Self.pageSize - 1) / Self.pageSize) }
     func page(_ number: Int) -> [FeedItem] {
         let start = min(max(0, number), pageCount - 1) * Self.pageSize
@@ -47,12 +51,13 @@ struct RequestsPage: View {
     @Environment(UsageStore.self) private var store
     @Binding var query: RequestLogQuery
     @Binding var result: RequestLogResult
+    @Binding var recentRequestID: String?
     @ViewState private var page = 0
     @ViewState private var selection: FeedItem.ID?
     @ViewState private var showInspector = false
 
     var body: some View {
-        let ready = result.query == query && result.generation == store.analysisGeneration
+        let ready = result.matches(query, generation: store.analysisGeneration)
         let currentPage = min(page, result.pageCount - 1)
         let rows = ready ? result.page(currentPage) : []
         let selected = selection.flatMap { id in rows.first { $0.id == id } }
@@ -66,7 +71,7 @@ struct RequestsPage: View {
                 .labelsHidden()
                 .fixedSize()
                 Spacer()
-                Text(ready ? summary : "正在筛选…").font(.mono(10.5)).foregroundStyle(.secondary)
+                RollingNumber(ready ? summary : "正在筛选…").font(.mono(10.5)).foregroundStyle(.secondary)
             }
 
             GlassCard(padding: 8) {
@@ -87,7 +92,7 @@ struct RequestsPage: View {
                 Spacer()
                 Button { page = currentPage - 1 } label: { Image(systemName: "chevron.left") }
                     .disabled(!ready || currentPage == 0).accessibilityLabel("上一页")
-                Text("\(currentPage + 1) / \(result.pageCount)").font(.mono(11)).monospacedDigit()
+                RollingNumber("\(currentPage + 1) / \(result.pageCount)", value: Double(currentPage + 1)).font(.mono(11)).monospacedDigit()
                 Button { page = currentPage + 1 } label: { Image(systemName: "chevron.right") }
                     .disabled(!ready || currentPage + 1 >= result.pageCount).accessibilityLabel("下一页")
             }.controlSize(.small)
@@ -95,7 +100,13 @@ struct RequestsPage: View {
         .padding(14)
         .searchable(text: $query.search, placement: .toolbar, prompt: "搜索全部记录的模型、项目或会话")
         .onChange(of: query) { page = 0 }
+        .onDisappear { recentRequestID = nil }
         .task(id: SearchKey(query: query, generation: store.analysisGeneration)) {
+            // The shell owns the last result and the export uses the same rows.
+            if result.matches(query, generation: store.analysisGeneration) {
+                revealRecentRequest(in: result)
+                return
+            }
             let input = (store.exploration.records, store.settings.priceBook, query, store.analysisGeneration)
             let worker = Task.detached(priority: .userInitiated) {
                 RequestLogResult.build(records: input.0, book: input.1, query: input.2, generation: input.3)
@@ -103,6 +114,10 @@ struct RequestsPage: View {
             let output = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, output.query == query, output.generation == store.analysisGeneration else { return }
             result = output
+            revealRecentRequest(in: output)
+        }
+        .onChange(of: recentRequestID) { _, target in
+            if target != nil && ready { revealRecentRequest(in: result) }
         }
         .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
         .inspector(isPresented: $showInspector) {
@@ -116,6 +131,15 @@ struct RequestsPage: View {
             }
             .inspectorColumnWidth(min: 240, ideal: 290, max: 460)
         }
+    }
+
+    private func revealRecentRequest(in result: RequestLogResult) {
+        guard let target = recentRequestID,
+              let index = result.rows.firstIndex(where: { $0.id == target }) else { return }
+        recentRequestID = nil
+        page = index / RequestLogResult.pageSize
+        selection = target
+        showInspector = true
     }
 
     private static let stampFormatter: DateFormatter = {
@@ -185,18 +209,18 @@ struct RequestTable: View {
                 TableColumn("思考", value: \FeedItem.thinking) { (r: FeedItem) in NumberCell(value: r.thinking) }
                     .width(min: 40, ideal: 54).customizationID("thinking")
                 TableColumn("命中", value: \FeedItem.hitRate) { (r: FeedItem) in
-                    Text(Fmt.percent(r.hitRate, digits: 0)).foregroundStyle(.secondary)
+                    RollingNumber(Fmt.percent(r.hitRate, digits: 0), value: r.hitRate).foregroundStyle(.secondary)
                 }
                 .width(min: 36, ideal: 44).customizationID("hit")
                 TableColumn("耗时", value: \FeedItem.latency) { (r: FeedItem) in
-                    Text(r.latencyMs.map { String(format: "%.1fs", Double($0) / 1000) } ?? "—").foregroundStyle(.secondary)
+                    RollingNumber(r.latencyMs.map { String(format: "%.1fs", Double($0) / 1000) } ?? "—", value: r.latencyMs.map(Double.init)).foregroundStyle(.secondary)
                 }
                 .width(min: 40, ideal: 52).customizationID("latency")
                 TableColumn("速度", value: \FeedItem.speed) { (r: FeedItem) in
-                    Text(r.speed > 0 ? "\(Int(r.speed))/s" : "—").foregroundStyle(.secondary)
+                    RollingNumber(r.speed > 0 ? "\(Int(r.speed))/s" : "—", value: r.speed > 0 ? r.speed : nil).foregroundStyle(.secondary)
                 }
                 .width(min: 40, ideal: 52).customizationID("speed")
-                TableColumn("费用", value: \FeedItem.costValue) { (r: FeedItem) in Text(RequestsPage.money(r.cost)) }
+                TableColumn("费用", value: \FeedItem.costValue) { (r: FeedItem) in RollingNumber(RequestsPage.money(r.cost), value: r.cost) }
                     .width(min: 50, ideal: 70).customizationID("cost")
             }
         } rows: {
@@ -239,7 +263,7 @@ private struct ProjectCell: View {
 
 private struct NumberCell: View {
     let value: Int
-    var body: some View { Text(Fmt.tokens(value)).monospacedDigit() }
+    var body: some View { RollingNumber(Fmt.tokens(value), value: Double(value)).monospacedDigit() }
 }
 
 /// The selected response: token and cost split, then a terminal-style log of what it did.
@@ -249,10 +273,15 @@ struct RequestInspector: View {
     let file: String?
     @Environment(AppSettings.self) private var settings
 
+    @ViewState private var original: EventDetail?
+    @ViewState private var detailNote: String?
+    @ViewState private var loadedID: String?
+
     var body: some View {
         let book = settings.priceBook
         let e = item.event
-        let d = e?.detail
+        let detailKey = item.id + "|" + String(describing: e?.indexedDetailIdentity)
+        let d = (loadedID == detailKey ? original : nil) ?? e?.detail
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -282,9 +311,9 @@ struct RequestInspector: View {
                     }
                     .frame(height: 8)
                     ForEach(TokenKind.allCases) { k in
-                        row(k.label, Fmt.exact(value(k)), color: k.color)
+                        row(k.label, Fmt.exact(value(k)), numeric: Double(value(k)), color: k.color)
                     }
-                    if item.thinking > 0 { row("其中思考", Fmt.exact(item.thinking)) }
+                    if item.thinking > 0 { row("其中思考", Fmt.exact(item.thinking), numeric: Double(item.thinking)) }
                     if let l = item.latencyMs {
                         row("耗时", String(format: "%.1fs · %d tok/s", Double(l) / 1000, Int(item.speed)))
                     }
@@ -292,10 +321,10 @@ struct RequestInspector: View {
 
                 section("费用") {
                     if let e, let parts = book.breakdown(e) {
-                        ForEach(parts.filter { $0.amount > 0 }, id: \.label) { p in row(p.label, Fmt.money(p.amount, digits: 4)) }
+                        ForEach(parts.filter { $0.amount > 0 }, id: \.label) { p in row(p.label, Fmt.money(p.amount, digits: 4), numeric: p.amount) }
                         Divider().opacity(0.4)
-                        row("合计", item.cost.map { Fmt.money($0, digits: 4) } ?? "未定价")
-                        row("缓存节省", Fmt.money(item.saved, digits: 4))
+                        row("合计", item.cost.map { Fmt.money($0, digits: 4) } ?? "未定价", numeric: item.cost)
+                        row("缓存节省", Fmt.money(item.saved, digits: 4), numeric: item.saved)
                         let notes = book.conditions(e)
                         if !notes.isEmpty { Text(notes.joined(separator: " · ")).font(.mono(10.5)).foregroundStyle(.tertiary) }
                     } else {
@@ -308,10 +337,10 @@ struct RequestInspector: View {
                         logLine("stop", d?.stopReason.map(Self.stopLabel) ?? "—")
                         if let id = d?.requestId { logLine("id", id) }
                         if let tier = d?.serviceTier { logLine("tier", tier) }
-                        if let e, e.webCalls > 0 { logLine("web", "\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取") }
-                        if let chars = d?.reasoningChars, chars > 0 { logLine("reasoning", "\(chars) 字") }
+                        if let e, e.webCalls > 0 { logLine("web", "\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取", numeric: Double(e.webCalls)) }
+                        if let chars = d?.reasoningChars, chars > 0 { logLine("reasoning", "\(chars) 字", numeric: Double(chars)) }
                         if let tools = d?.tools, !tools.isEmpty {
-                            Text("tools (\(tools.count))").foregroundStyle(.tertiary).padding(.top, 4)
+                            RollingNumber("tools (\(tools.count))", value: Double(tools.count)).foregroundStyle(.tertiary).padding(.top, 4)
                             ForEach(Array(tools.enumerated()), id: \.offset) { _, t in
                                 Text("→ " + t).fixedSize(horizontal: false, vertical: true)
                             }
@@ -320,7 +349,9 @@ struct RequestInspector: View {
                             Text("reply").foregroundStyle(.tertiary).padding(.top, 4)
                             Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        if d == nil || (d?.tools.isEmpty == true && d?.text == nil) {
+                        if e?.indexedDetailFile != nil && (loadedID != detailKey || original == nil) {
+                            Text(loadedID == detailKey ? (detailNote ?? "正在读取原始记录…") : "正在读取原始记录…").foregroundStyle(.secondary)
+                        } else if d == nil || (d?.tools.isEmpty == true && d?.text == nil) {
                             Text(item.kind.isHidden ? "由 Claude Code 的累计用量推算，没有单独的响应记录" : "记录里没有可显示的内容")
                                 .foregroundStyle(.tertiary).padding(.top, 4)
                         }
@@ -345,6 +376,14 @@ struct RequestInspector: View {
             }
             .padding(16)
         }
+        .task(id: detailKey) {
+            original = nil; detailNote = nil; loadedID = detailKey
+            guard let event = item.event, event.indexedDetailFile != nil else { return }
+            let result = await Task.detached(priority: .userInitiated) { UsageLoader.originalDetail(for: event) }.value
+            guard !Task.isCancelled else { return }
+            original = result
+            if result == nil { detailNote = "原始记录已变化或不可读，请刷新后重试。" }
+        }
     }
 
     @ViewBuilder
@@ -355,20 +394,23 @@ struct RequestInspector: View {
         }
     }
 
-    private func row(_ label: String, _ value: String, color: Color? = nil) -> some View {
+    private func row(_ label: String, _ value: String, numeric: Double? = nil, color: Color? = nil) -> some View {
         HStack(spacing: 6) {
             if let color { Swatch(color: color, size: 7) }
             Text(label).foregroundStyle(.secondary)
             Spacer()
-            Text(value).monospacedDigit()
+            RollingNumber(value, value: numeric).monospacedDigit()
         }
         .font(.mono(11))
     }
 
-    private func logLine(_ key: String, _ value: String) -> some View {
+    private func logLine(_ key: String, _ value: String, numeric: Double? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(key + "=").foregroundStyle(.tertiary)
-            Text(value).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+            Group {
+                if let numeric { RollingNumber(value, value: numeric) }
+                else { Text(value) }
+            }.fontWeight(.medium).lineLimit(1).truncationMode(.middle)
         }
     }
 

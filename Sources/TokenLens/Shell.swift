@@ -55,7 +55,7 @@ struct RangePicker: View {
                 get: { store.range },
                 set: { r in
                     if r == .custom { editing = true }
-                    else { withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.select(r) } }
+                    else { store.select(r) }
                 }
             )) {
                 ForEach(TimeRange.allCases) { r in
@@ -82,6 +82,7 @@ struct RootView: View {
     @Environment(\.motionDisabled) private var motionDisabled
     @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
     @ViewState private var showWeeklyReport = false
+    @ViewState private var recentRequestID: String?
     @ViewState private var requestQuery = RequestLogQuery()
     @ViewState private var requestResult = RequestLogResult()
     @ViewState private var sessionFilter = SessionLogFilter()
@@ -91,10 +92,7 @@ struct RootView: View {
             Sidebar(page: $page)
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
         } detail: {
-            detail
-                .id(page)
-                .transition(.opacity)
-                .animation(.smooth(duration: 0.22), value: page)
+            NavigationSurface(selection: page) { detail }
                 .navigationTitle(page.title)
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
@@ -129,8 +127,15 @@ struct RootView: View {
 
     @ViewBuilder private var pageContent: some View {
         switch page {
-        case .overview: OverviewPage(page: $page, showWeeklyReport: $showWeeklyReport)
-        case .requests: RequestsPage(query: $requestQuery, result: $requestResult)
+        case .overview:
+            OverviewPage(page: $page, showWeeklyReport: $showWeeklyReport) { row in
+                let range = store.snapshot.interval
+                if row.date < range.start || row.date >= range.end { store.select(.all) }
+                requestQuery = RequestLogQuery()
+                recentRequestID = row.id
+                page = .requests
+            }
+        case .requests: RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID)
         case .trends: TrendsPage()
         case .flow: FlowPage()
         case .execution: ExecutionPage()
@@ -145,6 +150,7 @@ struct RootView: View {
 
     private var subtitle: String {
         guard let t = store.lastUpdated else { return "正在读取会话记录…" }
+        if store.isCheckingCachedLedger { return "缓存账本 · 上次扫描 " + t.formatted(date: .abbreviated, time: .shortened) + " · 正在核对" }
         let scope = store.vendorFilter?.label ?? "全部来源"
         return (AppPreferences.isDemo ? "合成预览 · " : "") + "\(scope) · \(Fmt.span(store.snapshot.interval)) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
     }
@@ -158,7 +164,7 @@ struct RootView: View {
             Menu {
                 Picker("来源", selection: Binding(
                     get: { store.vendorFilter },
-                    set: { v in withAnimation(.smooth(duration: 0.4)) { store.filter(v) } }
+                    set: { store.filter($0) }
                 )) {
                     Label("全部来源", systemImage: "square.stack.3d.up").tag(Vendor?.none)
                     Divider()
@@ -255,6 +261,7 @@ struct Sidebar: View {
 
 /// Totals for the range picked in the toolbar, so switching ranges visibly changes it.
 struct SidebarSummary: View {
+    @Environment(\.pixelLength) private var pixel
     @Environment(UsageStore.self) private var store
 
     var body: some View {
@@ -266,20 +273,19 @@ struct SidebarSummary: View {
                 Spacer()
                 Text(Fmt.span(store.snapshot.interval)).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
             }
-            Text(Fmt.tokens(t.total))
+            RollingNumber(Fmt.tokens(t.total), value: Double(t.total))
                 .font(.mono(20, weight: .semibold))
-                .contentTransition(.numericText(value: Double(t.total)))
             HStack {
-                Text(Fmt.coveredMoney(t, approximate: true)).contentTransition(.numericText(value: t.cost))
+                RollingNumber(Fmt.coveredMoney(t, approximate: true), value: t.cost)
                 Spacer()
-                Text("\(t.requests) 次")
+                RollingNumber("\(t.requests) 次", value: Double(t.requests))
             }
             .font(.mono(11).monospacedDigit())
             .foregroundStyle(.secondary)
         }
         .padding(11)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: pixel))
     }
 }
 

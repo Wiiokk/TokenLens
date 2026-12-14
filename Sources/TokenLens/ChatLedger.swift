@@ -136,6 +136,7 @@ struct PlanSample: Sendable {
     let date: Date
     let fiveHour: Double?
     let sevenDay: Double?
+    var accountKey: String? = nil
 }
 
 enum DesktopPlanHistory {
@@ -155,7 +156,8 @@ enum DesktopPlanHistory {
             guard let t = row["t"] as? Double, let u = row["u"] as? [String: Any], !u.isEmpty else { return nil }
             if let known, let org = row["org"] as? String, org != known { return nil }
             return PlanSample(date: Date(timeIntervalSince1970: t / 1000),
-                              fiveHour: (u["fh"] as? NSNumber)?.doubleValue, sevenDay: (u["sd"] as? NSNumber)?.doubleValue)
+                              fiveHour: (u["fh"] as? NSNumber)?.doubleValue, sevenDay: (u["sd"] as? NSNumber)?.doubleValue,
+                              accountKey: (row["org"] as? String).map(LedgerIndex.key))
         }.sorted { $0.date < $1.date }
         cached = (modified, samples)
         return samples

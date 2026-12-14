@@ -101,6 +101,7 @@ struct WindowBackdrop: View {
 
 /// 24 pt grid with brighter lines every 4 cells. Drawn once per size change.
 struct GridPattern: View {
+    @Environment(\.pixelLength) private var pixel
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -110,12 +111,12 @@ struct GridPattern: View {
             let major = Color.primary.opacity(scheme == .dark ? 0.06 : 0.065)
             var x: CGFloat = 0, i = 0
             while x <= size.width {
-                ctx.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)), with: .color(i % 4 == 0 ? major : minor))
+                ctx.fill(Path(CGRect(x: x, y: 0, width: pixel, height: size.height)), with: .color(i % 4 == 0 ? major : minor))
                 x += step; i += 1
             }
             var y: CGFloat = 0; i = 0
             while y <= size.height {
-                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 0.5)), with: .color(i % 4 == 0 ? major : minor))
+                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: pixel)), with: .color(i % 4 == 0 ? major : minor))
                 y += step; i += 1
             }
         }
@@ -127,6 +128,7 @@ struct GridPattern: View {
 /// Content panel. By default a light translucent fill with a hairline edge (cheap to composite);
 /// with "Liquid Glass 面板" on, real glass.
 struct GlassCard<Content: View>: View {
+    @Environment(\.pixelLength) private var pixel
     var padding: CGFloat = 14
     var spacing: CGFloat = 10
     @ViewBuilder var content: Content
@@ -148,7 +150,7 @@ struct GlassCard<Content: View>: View {
                         LinearGradient(colors: [Color.white.opacity(scheme == .dark ? 0.14 : 0.7),
                                                 Color.primary.opacity(scheme == .dark ? 0.06 : 0.08)],
                                        startPoint: .top, endPoint: .bottom),
-                        lineWidth: 0.75)
+                        lineWidth: pixel)
                 )
         }
     }
@@ -210,9 +212,8 @@ struct StatTile: View {
                 }
                 Text(label).font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
             }
-            Text(value)
+            RollingNumber(value, value: numeric)
                 .font(.mono(19, weight: .semibold))
-                .contentTransition(.numericText(value: numeric))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             if let caption {
@@ -234,7 +235,7 @@ struct ReadoutRow: View {
             if let color { Swatch(color: color, size: 7) } else { Color.clear.frame(width: 7, height: 7) }
             Text(key).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
             DottedLeader()
-            Text(value).font(.mono(12, weight: .semibold)).monospacedDigit()
+            RollingNumber(value).font(.mono(12, weight: .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(2)
             if let note {
                 Text(note).font(.mono(10)).foregroundStyle(.tertiary).frame(width: 74, alignment: .trailing).lineLimit(1)
@@ -274,6 +275,7 @@ struct Swatch: View {
 
 /// Signed change vs the previous equal-length period. Neutral ink: more usage is neither good nor bad.
 struct DeltaChip: View {
+    @Environment(\.pixelLength) private var pixel
     let current: Double
     let previous: Double?
 
@@ -284,8 +286,8 @@ struct DeltaChip: View {
                 HStack(spacing: 4) {
                     Text(change >= 0 ? "▲" : "▼").font(.mono(8))
                     // Past 10x a percentage stops meaning much; show the multiple instead.
-                    Text(change >= 9 ? String(format: "%.0f×", current / previous)
-                         : Fmt.percent(abs(change), digits: abs(change) >= 10 ? 0 : 1))
+                    RollingNumber(change >= 9 ? String(format: "%.0f×", current / previous)
+                         : Fmt.percent(abs(change), digits: abs(change) >= 10 ? 0 : 1), value: change)
                     Text("vs 上一周期").foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
@@ -296,7 +298,7 @@ struct DeltaChip: View {
         .font(.mono(10.5, weight: .medium))
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: pixel))
     }
 }
 
@@ -311,48 +313,40 @@ struct MeterBar: View {
     }
 }
 
-/// Status light. Static: a pulsing dot would keep the window redrawing.
-struct StatusDot: View {
-    let active: Bool
-
-    var body: some View {
-        Circle()
-            .fill(active ? Color(hex: 0x0ca30c) : Palette.other)
-            .frame(width: 7, height: 7)
-            .overlay(Circle().stroke((active ? Color(hex: 0x0ca30c) : Palette.other).opacity(0.3), lineWidth: 3))
-    }
-}
-
 /// Minimal line sparkline drawn in a Canvas, for the per-minute pulse.
 struct Sparkline: View {
+    @Environment(\.pixelLength) private var pixel
     let values: [Int]
     var color: Color = Palette.accent
 
     var body: some View {
         Canvas { ctx, size in
             guard values.count > 1, let peak = values.max(), peak > 0 else {
-                ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(color.opacity(0.3)))
+                ctx.fill(Path(CGRect(x: 0, y: size.height - pixel, width: size.width, height: pixel)), with: .color(color.opacity(0.3)))
                 return
             }
-            let stepX = size.width / CGFloat(values.count - 1)
+            let lineWidth: CGFloat = 1.5
+            let cap = min(lineWidth / 2, size.width / 2)
+            let stepX = (size.width - 2 * cap) / CGFloat(values.count - 1)
             var line = Path()
             for (i, v) in values.enumerated() {
-                let p = CGPoint(x: CGFloat(i) * stepX, y: size.height - 1 - (size.height - 2) * CGFloat(v) / CGFloat(peak))
+                let p = CGPoint(x: cap + CGFloat(i) * stepX, y: size.height - 1 - (size.height - 2) * CGFloat(v) / CGFloat(peak))
                 if i == 0 { line.move(to: p) } else { line.addLine(to: p) }
             }
             var area = line
-            area.addLine(to: CGPoint(x: size.width, y: size.height))
-            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.addLine(to: CGPoint(x: size.width - cap, y: size.height))
+            area.addLine(to: CGPoint(x: cap, y: size.height))
             area.closeSubpath()
             ctx.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.25), color.opacity(0.02)]),
                                                  startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-        }
+            ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+        }.clipped()
     }
 }
 
 /// Chart tooltip surface. A material, not glass: glass inside a chart annotation refracts the bars behind it.
 struct TooltipSurface<Content: View>: View {
+    @Environment(\.pixelLength) private var pixel
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -360,7 +354,7 @@ struct TooltipSurface<Content: View>: View {
             .padding(10)
             .frame(minWidth: 160, alignment: .leading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: pixel))
     }
 }
 
@@ -374,7 +368,7 @@ struct TooltipRow: View {
             if let color { Swatch(color: color, size: 7) } else { Color.clear.frame(width: 7, height: 7) }
             Text(label).foregroundStyle(.secondary)
             Spacer(minLength: 12)
-            Text(value).monospacedDigit().fontWeight(.medium)
+            RollingNumber(value).monospacedDigit().fontWeight(.medium)
         }
         .font(.mono(10.5))
     }
@@ -407,6 +401,7 @@ struct EmptyHint: View {
 
 /// Small bordered tag, e.g. a vendor or branch name.
 struct TagLabel: View {
+    @Environment(\.pixelLength) private var pixel
     let text: String
     var color: Color? = nil
 
@@ -419,16 +414,18 @@ struct TagLabel: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 5)
         .padding(.vertical, 1.5)
-        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.14), lineWidth: pixel))
     }
 }
 
 /// A row of headline readouts at the top of a page.
 struct SummaryStrip: View {
+    @Environment(\.pixelLength) private var pixel
     struct Item: Identifiable {
         let label: String
         let value: String
         var note: String? = nil
+        var isName = false
         var id: String { label }
     }
 
@@ -439,12 +436,15 @@ struct SummaryStrip: View {
             HStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     if i > 0 {
-                        Rectangle().fill(Color.primary.opacity(0.09)).frame(width: 0.75, height: 30).padding(.horizontal, 10)
+                        Rectangle().fill(Color.primary.opacity(0.09)).frame(width: pixel, height: 30).padding(.horizontal, 10)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.label).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.value).font(.mono(15, weight: .semibold)).monospacedDigit().lineLimit(1)
+                            Group {
+                                if item.isName { Text(item.value) }
+                                else { RollingNumber(item.value) }
+                            }.font(.mono(15, weight: .semibold)).monospacedDigit().lineLimit(1)
                                 .minimumScaleFactor(0.7)
                             if let note = item.note {
                                 Text(note).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
@@ -493,14 +493,14 @@ struct RankedBarList: View {
                     .help(r.name)
                     GrowBar(fraction: r.fraction, color: r.color, track: Color.primary.opacity(0.05))
                     .frame(height: 8)
-                    Text(r.value).font(.mono(11.5, weight: .semibold)).monospacedDigit()
+                    RollingNumber(r.value).font(.mono(11.5, weight: .semibold)).monospacedDigit()
                         .frame(width: 72, alignment: .trailing)
                     if let s = r.secondary {
-                        Text(s).font(.mono(10.5)).monospacedDigit().foregroundStyle(.secondary)
+                        RollingNumber(s).font(.mono(10.5)).monospacedDigit().foregroundStyle(.secondary)
                             .frame(width: 84, alignment: .trailing)
                     }
                     if let share = r.share {
-                        Text(Fmt.percent(share)).font(.mono(10.5)).monospacedDigit().foregroundStyle(.tertiary)
+                        RollingNumber(Fmt.percent(share), value: share).font(.mono(10.5)).monospacedDigit().foregroundStyle(.tertiary)
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
@@ -526,28 +526,6 @@ struct ColumnStore<Row: Identifiable> {
     func save(_ c: TableColumnCustomization<Row>) {
         if let data = try? JSONEncoder().encode(c) { UserDefaults.standard.set(data, forKey: "columns." + key) }
     }
-}
-
-// MARK: - Motion
-
-/// Entrance: rise and fade (no blur pass).
-struct Reveal: ViewModifier {
-    let index: Int
-    @ViewState private var shown = false
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 12)
-            .scaleEffect(shown ? 1 : 0.985, anchor: .top)
-            .onAppear {
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.84).delay(Double(index) * 0.05)) { shown = true }
-            }
-    }
-}
-
-extension View {
-    func reveal(_ index: Int) -> some View { modifier(Reveal(index: index)) }
 }
 
 // MARK: - App icon

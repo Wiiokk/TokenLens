@@ -285,6 +285,7 @@ struct PriceSettings: View {
     @ViewState private var confirmReset = false
 
     @ViewState private var showOnline = true
+    @ViewState private var showImpact = false
 
     var body: some View {
         @Bindable var settings = settings
@@ -311,6 +312,7 @@ struct PriceSettings: View {
                             if enabled { Task { await settings.refreshOnlinePricesIfStale() } }
                         }
                     Spacer()
+                    Button("调价影响…") { showImpact = true }
                     Link("官方价格表 ↗", destination: OnlinePricing.sourceURL.deletingPathExtension())
                 }
                 if let error = settings.onlinePricesError {
@@ -361,6 +363,7 @@ struct PriceSettings: View {
         } message: {
             Text("你修改或新增的本地价格规则都会被替换。")
         }
+        .sheet(isPresented: $showImpact) { OfficialImpactSheet() }
     }
 
     private func header(_ s: String, width: CGFloat?) -> some View {
@@ -447,7 +450,7 @@ private struct OnlinePriceList: View {
     }
 
     private func rate(_ value: Double?) -> some View {
-        Text(value?.formatted(.number.precision(.fractionLength(0...8))) ?? "—")
+        RollingNumber(value?.formatted(.number.precision(.fractionLength(0...8))) ?? "—", value: value)
             .font(.mono(11)).monospacedDigit().frame(width: 64, alignment: .trailing)
     }
 
@@ -548,7 +551,7 @@ struct AppearanceSettings: View {
                     HStack {
                         Slider(value: Binding(get: { 0.6 - settings.tint }, set: { settings.tint = 0.6 - $0 }), in: 0...0.6)
                             .frame(width: 220)
-                        Text(Fmt.percent(1 - settings.tint / 0.6, digits: 0)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                        RollingNumber(Fmt.percent(1 - settings.tint / 0.6, digits: 0), value: 1 - settings.tint / 0.6).monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
                 }
                 Toggle("背景光晕", isOn: $settings.aurora)

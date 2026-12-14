@@ -1,0 +1,167 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+/// ctime catches an in-place rewrite even when a producer restores its old mtime.
+struct LedgerFileIdentity: Codable, Hashable, Sendable {
+    let device: Int32
+    let inode: UInt64
+    let bytes: Int64
+    let changed: Int
+    let nanoseconds: Int
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        device = info.st_dev; inode = info.st_ino; bytes = info.st_size
+        changed = info.st_ctimespec.tv_sec; nanoseconds = info.st_ctimespec.tv_nsec
+    }
+}
+
+struct LedgerIndex: Sendable {
+    enum Mode { case previous, refresh, rebuild }
+    let directory: URL
+
+    static let standard: Self = {
+        let base = ProcessInfo.processInfo.environment["TOKENLENS_INDEX_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "local.tokenlens.app/LedgerIndex")
+        return Self(directory: base.appending(path: "v1"))
+    }()
+
+    static func key(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func file(_ path: String, kind: Client) -> URL {
+        directory.appending(path: Self.key(kind.rawValue + "|" + path) + ".entry")
+    }
+
+    private struct Row: Codable {
+        var key: String
+        var event: UsageEvent
+        var hasPrivateDetail: Bool
+
+        init(_ value: (key: String, event: UsageEvent)) {
+            key = value.key
+            event = value.event
+            hasPrivateDetail = event.detail?.text != nil || !(event.detail?.tools.isEmpty ?? true)
+            event.detail?.text = nil
+            event.detail?.tools = []
+            event.indexedDetailFile = nil
+            event.indexedDetailIdentity = nil
+        }
+
+        func restore(_ path: String, identity: LedgerFileIdentity) -> (String, UsageEvent) {
+            var result = event
+            if hasPrivateDetail { result.indexedDetailFile = path; result.indexedDetailIdentity = identity }
+            return (key, result)
+        }
+    }
+
+    /// Explicit allowlist. Raw prompts, tool arguments and response excerpts are read on demand.
+    private struct Entry: Codable {
+        let identity: LedgerFileIdentity
+        let modified: Date
+        let offset: Int
+        let revision: Int
+        let events, fallback: [Row]
+        let hasRecords: Bool
+        let titles: [String: String]
+        let promptRanges: [String: Range<Int>]
+        let codex: CodexState?
+        let execution: ExecutionLedger
+        let compactions: [Compaction]
+        let costStates: [CostState]
+        let errors: [ApiError]
+        let limitHits: [LimitHit]
+        let quota: [CodexQuota]
+
+        init(_ p: FileParse, identity: LedgerFileIdentity) {
+            self.identity = identity
+            modified = p.modified; offset = p.offset; revision = p.revision
+            events = p.events.map(Row.init); fallback = p.fallback.map(Row.init)
+            hasRecords = p.hasRecords; titles = p.titles; promptRanges = p.promptRanges
+            codex = p.codex
+            execution = p.execution; compactions = p.compactions; costStates = p.costStates
+            errors = p.errors; limitHits = p.limitHits; quota = p.quotaHistory
+        }
+
+        func restore(path: String) -> FileParse {
+            var p = FileParse(modified: modified, size: Int(identity.bytes))
+            p.indexIdentity = identity; p.fromIndex = true
+            p.revision = revision; p.offset = offset
+            p.events = events.map { $0.restore(path, identity: identity) }; p.fallback = fallback.map { $0.restore(path, identity: identity) }
+            p.hasRecords = hasRecords; p.titles = titles; p.promptRanges = promptRanges
+            p.codex = codex
+            p.execution = execution; p.executionFingerprint = execution.fingerprint
+            p.compactions = compactions; p.costStates = costStates; p.errors = errors
+            p.limitHits = limitHits; p.quotaHistory = quota
+            return p
+        }
+    }
+
+    func read(path: String, kind: Client, identity: LedgerFileIdentity?) -> FileParse? {
+        guard let data = try? Data(contentsOf: file(path, kind: kind), options: .mappedIfSafe), data.count > 32 else { return nil }
+        let payload = data.dropFirst(32)
+        guard SHA256.hash(data: payload).elementsEqual(data.prefix(32)),
+              let entry = try? JSONDecoder().decode(Entry.self, from: payload),
+              identity == nil || identity == entry.identity else { return nil }
+        return entry.restore(path: path)
+    }
+
+    func recentWrite(path: String, kind: Client) -> Bool {
+        guard let mtime = try? file(path, kind: kind).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+        return Date().timeIntervalSince(mtime) < 600
+    }
+
+    func write(_ parse: FileParse, path: String, kind: Client, identity: LedgerFileIdentity) {
+        guard let encoded = try? JSONEncoder().encode(Entry(parse, identity: identity)) else { return }
+        var data = Data(SHA256.hash(data: encoded))
+        data.append(encoded)
+        save(data, to: file(path, kind: kind))
+    }
+
+    private func save(_ data: Data, to url: URL) {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
+            try data.write(to: url, options: .atomic)
+        } catch { /* Disk caches are optional. A read failure falls back to the source. */ }
+    }
+
+    private struct Stamp: Codable { let config: LoadConfig; let at: Date }
+    func previousScan(config: LoadConfig) -> Date? {
+        guard let data = try? Data(contentsOf: directory.appending(path: "last-scan")),
+              let marker = try? JSONDecoder().decode(Stamp.self, from: data), marker.config == config else { return nil }
+        return marker.at
+    }
+
+    func finish(config: LoadConfig, at date: Date, keeping paths: Set<String>) {
+        if let data = try? JSONEncoder().encode(Stamp(config: config, at: date)) {
+            save(data, to: directory.appending(path: "last-scan"))
+        }
+        // An index is exclusive to one application/configuration. Disabled or deleted sources must disappear.
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for url in urls where url.pathExtension == "entry" && !paths.contains(url.lastPathComponent) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    func entryName(_ path: String, kind: Client) -> String { file(path, kind: kind).lastPathComponent }
+}
+
+enum StartupTrace {
+    static let start = ProcessInfo.processInfo.systemUptime
+    static func mark(_ phase: String) {
+        guard let path = ProcessInfo.processInfo.environment["TOKENLENS_STARTUP_TRACE"] else { return }
+        let origin = start
+        let elapsed = phase == "boot" ? 0 : ProcessInfo.processInfo.systemUptime - origin
+        let line = String(format: "%@ %.6f\n", phase, elapsed)
+        let url = URL(fileURLWithPath: path)
+        if phase == "boot" { try? Data(line.utf8).write(to: url, options: .atomic); return }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: Data(line.utf8))
+    }
+}
