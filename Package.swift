@@ -1,0 +1,14 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "TokenLens",
+    platforms: [.macOS(.v26)],
+    targets: [
+        .executableTarget(
+            name: "TokenLens",
+            path: "Sources/TokenLens",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        )
+    ]
+)
