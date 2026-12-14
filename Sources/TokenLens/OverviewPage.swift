@@ -21,8 +21,7 @@ struct OverviewPage: View {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                     providerPicker.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 6)
                     Section {
-                        dashboard(s, wide: wide, side: side)
-                            .padding(.horizontal, 14).padding(.bottom, 14)
+                        dashboardRows(s, wide: wide, side: side)
                     } header: {
                         if store.hasLoaded && store.eventCount > 0 {
                             LiveStrip(goToBudget: { page = .budget }, openRecentRequest: openRecentRequest)
@@ -38,8 +37,10 @@ struct OverviewPage: View {
         }
     }
 
-    private func dashboard(_ s: Snapshot, wide: Bool, side: CGFloat) -> some View {
-        VStack(spacing: 10) {
+    // Expose each row to the pinned lazy stack so that offscreen charts can stay unmounted.
+    @ViewBuilder
+    private func dashboardRows(_ s: Snapshot, wide: Bool, side: CGFloat) -> some View {
+        Group {
             HomeAllowanceCard { page = .sources }
             if store.hasLoaded && store.eventCount == 0 {
                 NoDataCard()
@@ -74,6 +75,8 @@ struct OverviewPage: View {
                 }
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
     }
 
     private var providerPicker: some View {
@@ -328,13 +331,11 @@ struct HeroCard: View {
         if let last = data.last?.date, ticks.last != last, (data.count - 1) % step >= max(1, step / 2) { ticks.append(last) }
         let active = selected ?? data.last
         return Chart {
-            ForEach(data) { sample in
-                AreaMark(x: .value("时间", sample.date), y: .value("累计 Token", sample.total))
-                    .foregroundStyle(LinearGradient(colors: [tone.opacity(0.28), tone.opacity(0.025)],
-                                                    startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value("时间", sample.date), y: .value("累计 Token", sample.total))
-                    .foregroundStyle(tone).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
-            }
+            AreaPlot(data, x: .value("时间", \.date), y: .value("累计 Token", \.total))
+                .foregroundStyle(LinearGradient(colors: [tone.opacity(0.28), tone.opacity(0.025)],
+                                                startPoint: .top, endPoint: .bottom))
+            LinePlot(data, x: .value("时间", \.date), y: .value("累计 Token", \.total))
+                .foregroundStyle(tone).lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
             if let active {
                 if selected != nil {
                     RuleMark(x: .value("时间", active.date)).foregroundStyle(tone.opacity(0.45))

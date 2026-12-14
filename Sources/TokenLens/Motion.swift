@@ -2,7 +2,6 @@ import SwiftUI
 
 /// The app's motion: real springs and short staggers, played once when content changes and then fully idle.
 enum Motion {
-    static let navigation = Animation.timingCurve(0.20, 0.76, 0.25, 1, duration: 0.20)
     static let number = Animation.easeOut(duration: 0.28)
     static let chart = Animation.timingCurve(0.22, 0.75, 0.2, 1, duration: 0.60)
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
@@ -39,19 +38,16 @@ extension EnvironmentValues {
     }
 }
 
-/// Keep the transition's owner alive while replacing its page. The old table can be released immediately.
+/// Never blend two pages or animate their native lists, toolbars or inspector layout.
 struct NavigationSurface<Selection: Hashable, Content: View>: View {
     let selection: Selection
     @ViewBuilder var content: () -> Content
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.motionDisabled) private var disabled
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            content().id(selection)
-                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .identity))
+            content().transition(.identity)
         }
-        .animation(reduced || disabled ? nil : Motion.navigation, value: selection)
+        .transaction(value: selection) { $0.animation = nil }
     }
 }
 

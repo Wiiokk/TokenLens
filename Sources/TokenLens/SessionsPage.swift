@@ -49,38 +49,50 @@ struct SessionListResult: Sendable {
     }
 }
 
+struct SessionListQuery: Equatable {
+    let filter: SessionLogFilter
+    let interval: DateInterval
+    let vendor: Vendor?
+    let currency: Currency
+    let generation: Int
+
+    func sharesScope(with other: Self) -> Bool {
+        filter == other.filter && interval == other.interval && vendor == other.vendor && currency == other.currency
+    }
+}
+
+@Observable
+final class SessionBrowserState {
+    var selection: SessionRow.ID?
+    var showInspector = false
+    var applied: SessionListQuery?
+    var result = SessionListResult(rows: [])
+}
+
 struct SessionsPage: View {
     @Environment(UsageStore.self) private var store
-    @ViewState private var selection: SessionRow.ID?
     @Binding var filter: SessionLogFilter
-    @ViewState private var showInspector = false
-
-    private struct Query: Equatable { let filter: SessionLogFilter; let generation: Int }
-    @ViewState private var ready: Query?
-    @ViewState private var result = SessionListResult(rows: [])
+    @Bindable var browser: SessionBrowserState
 
     var body: some View {
-        let key = Query(filter: filter, generation: store.analysisGeneration)
-        let loaded = ready == key
+        let key = SessionListQuery(filter: filter, interval: store.snapshot.interval, vendor: store.snapshot.vendor,
+                                   currency: store.settings.currency, generation: store.analysisGeneration)
+        let loaded = browser.applied?.sharesScope(with: key) == true
+        let result = browser.result
         let rows = loaded ? result.rows : []
         VStack(spacing: 10) {
             SummaryStrip(items: summary(loaded ? result : nil))
             HStack(spacing: 10) {
-                Picker("工具", selection: $filter.client) {
-                    Text("全部工具").tag(Client?.none)
-                    ForEach(Client.allCases, id: \.self) { Text($0.short).tag(Client?.some($0)) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                ClientFilterPicker(client: $filter.client)
                 Spacer()
-                Text("拖动表头调整列宽，右键表头可隐藏列").font(.mono(9.5)).foregroundStyle(.tertiary)
+                Text("拖动表头调整列宽，右键表头可隐藏列")
+                    .font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
             }
             GlassCard(padding: 8) {
-                SessionTable(rows: rows, selection: $selection, sortOrder: $filter.sort)
+                SessionTable(rows: rows, selection: $browser.selection, sortOrder: $filter.sort)
                     .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
                         if let id = ids.first {
-                            Button("查看详情") { selection = id; showInspector = true }
+                            Button("查看详情") { browser.selection = id; browser.showInspector = true }
                             if let file = store.filePath(for: id) {
                                 Button("在访达中显示记录文件") { NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "") }
                             }
@@ -90,25 +102,35 @@ struct SessionsPage: View {
                             }
                         }
                     } primaryAction: { ids in
-                        if let id = ids.first { selection = id; showInspector = true }
+                        if let id = ids.first { browser.selection = id; browser.showInspector = true }
                     }
+            }
+            HStack {
+                PageSearchField(text: $filter.query, prompt: "搜索会话、项目、分支或模型")
+                    .frame(minWidth: 100, idealWidth: 205, maxWidth: 240)
+                Spacer()
             }
         }
         .padding(14)
         .task(id: key) {
+            guard browser.applied != key else { return }
             let input = store.snapshot.sessions
             let worker = Task.detached(priority: .userInitiated) {
                 SessionListResult(rows: key.filter.apply(to: input))
             }
             let fresh = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, filter == key.filter, store.analysisGeneration == key.generation else { return }
-            result = fresh; ready = key
+            browser.result = fresh
+            browser.applied = key
+            if let id = browser.selection, fresh.indices[id] == nil {
+                browser.selection = nil
+                browser.showInspector = false
+            }
         }
-        .searchable(text: $filter.query, placement: .toolbar, prompt: "搜索会话、项目、分支或模型")
-        .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
-        .inspector(isPresented: $showInspector) {
+        .onChange(of: browser.selection) { _, new in if new != nil { browser.showInspector = true } }
+        .inspector(isPresented: $browser.showInspector) {
             Group {
-                if loaded, let id = selection, let index = result.indices[id] {
+                if loaded, let id = browser.selection, let index = result.indices[id] {
                     SessionInspector(row: rows[index]).id(id)
                 } else {
                     ContentUnavailableView("选择一个会话", systemImage: "sidebar.right", description: Text("在列表中选中会话即可查看请求明细。"))

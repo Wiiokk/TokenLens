@@ -85,24 +85,33 @@ struct RootView: View {
     @ViewState private var recentRequestID: String?
     @ViewState private var requestQuery = RequestLogQuery()
     @ViewState private var requestResult = RequestLogResult()
+    @ViewState private var requestBrowser = RequestBrowserState()
     @ViewState private var sessionFilter = SessionLogFilter()
+    @ViewState private var sessionBrowser = SessionBrowserState()
 
     var body: some View {
         NavigationSplitView {
             Sidebar(page: $page)
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
         } detail: {
-            NavigationSurface(selection: page) { detail }
-                .navigationTitle(page.title)
-                .navigationSubtitle(subtitle)
-                .toolbar { toolbar }
+            // The split view owns the viewport; a wide table or segmented picker must not resize the window.
+            GeometryReader { _ in
+                NavigationSurface(selection: page) { detail }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .navigationTitle(page.title)
+            .navigationSubtitle(subtitle)
         }
+        .toolbar { toolbar }
         .frame(minWidth: 960, minHeight: 620)
         .background(WindowBackdrop())
         .background(WindowAccessor())
         .fontDesign(settings.codeFont ? .monospaced : .default)
         .id(settings.codeFont)
         .preferredColorScheme(settings.theme.scheme)
+        .onChange(of: page) { _, destination in
+            if destination != .requests { recentRequestID = nil }
+        }
         .sheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
         .transaction { transaction in
             if reduceMotion || motionDisabled {
@@ -135,13 +144,13 @@ struct RootView: View {
                 recentRequestID = row.id
                 page = .requests
             }
-        case .requests: RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID)
+        case .requests: RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser)
         case .trends: TrendsPage()
         case .flow: FlowPage()
         case .execution: ExecutionPage()
         case .models: ModelsPage()
         case .projects: ProjectsPage()
-        case .sessions: SessionsPage(filter: $sessionFilter)
+        case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
         case .activity: ActivityPage()
         case .budget: BudgetPage()
         case .sources: SourcesPage()
@@ -156,11 +165,11 @@ struct RootView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
+        ToolbarItem(id: "tokenlens.range", placement: .principal) {
             RangePicker()
         }
 
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
             Menu {
                 Picker("来源", selection: Binding(
                     get: { store.vendorFilter },
@@ -181,15 +190,15 @@ struct RootView: View {
             .help("按来源筛选")
         }
 
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItem(id: "tokenlens.export", placement: .primaryAction) {
             Menu {
                 Button("生成用量周报…") { showWeeklyReport = true }
                 Divider()
                 if page == .requests {
-                    let ready = requestResult.query == requestQuery && requestResult.generation == store.analysisGeneration
-                    Button(ready ? "导出筛选结果（\(requestResult.rows.count) 条）…" : "正在筛选…") {
+                    let ready = store.appliedRevision == store.revision && requestResult.matches(requestQuery, generation: store.analysisGeneration)
+                    Button(ready ? "导出筛选结果（\(requestResult.count) 条）…" : "正在筛选…") {
                         export(UsageStore.requestCSV(rows: requestResult.rows, currency: settings.currency), name: "TokenLens-请求")
-                    }.disabled(!ready || requestResult.rows.isEmpty)
+                    }.disabled(!ready || requestResult.count == 0)
                 } else {
                     Button("导出范围内请求 (CSV)…") { export(store.csvRequests(), name: "TokenLens-请求") }
                 }
@@ -206,7 +215,7 @@ struct RootView: View {
             .help("导出 CSV")
         }
 
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItem(id: "tokenlens.refresh", placement: .primaryAction) {
             Button {
                 Task { await store.reload() }
             } label: {
@@ -240,22 +249,43 @@ struct Sidebar: View {
         List(selection: Binding(get: { page }, set: { if let p = $0 { page = p } })) {
             Section("监控") {
                 ForEach(Page.monitor) { p in
-                    Label(p.title, systemImage: p.symbol).tag(p)
+                    SidebarPageLabel(destination: p, selected: p == page).tag(p)
                 }
             }
             Section("分析") {
                 ForEach(Page.analysis) { p in
-                    Label(p.title, systemImage: p.symbol).tag(p)
+                    SidebarPageLabel(destination: p, selected: p == page).tag(p)
                 }
             }
             Section("管理") {
                 ForEach(Page.manage) { p in
-                    Label(p.title, systemImage: p.symbol).tag(p)
+                    SidebarPageLabel(destination: p, selected: p == page).tag(p)
                 }
             }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) { SidebarSummary().padding(10) }
+    }
+}
+
+/// Only the newly selected symbol moves. The data remains fully opaque and immediately interactive.
+private struct SidebarPageLabel: View {
+    let destination: Page
+    let selected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+    @ViewState private var pulse = 0
+
+    var body: some View {
+        Label {
+            Text(destination.title)
+        } icon: {
+            Image(systemName: destination.symbol)
+                .symbolEffect(.bounce.byLayer, options: .speed(1.8), value: pulse)
+        }
+        .onChange(of: selected) { _, selected in
+            if selected && !reduced && !disabled { pulse &+= 1 }
+        }
     }
 }
 
@@ -330,11 +360,11 @@ enum TrendMetric: String, CaseIterable, Identifiable {
     }
 }
 
-struct TrendPoint: Identifiable {
-    let id: String
+private struct TrendPoint {
     let date: Date
     let series: String
     let value: Double
+    let opacity: CGFloat
 }
 
 struct SeriesKey: Hashable {
@@ -373,7 +403,7 @@ struct StackedTrendChart: View {
         }
     }
 
-    private func value(_ b: Bucket, _ key: SeriesKey) -> Double {
+    private func value(_ b: Bucket, _ key: SeriesKey, topModels: Set<String>) -> Double {
         switch (metric, stack) {
         case (.tokens, .kind):
             let kind = TokenKind.allCases.first { $0.label == key.name }!
@@ -386,11 +416,10 @@ struct StackedTrendChart: View {
             if let model = key.modelID {
                 return metric == .cost ? b.costByModel[model, default: 0] : Double(b.tokensByModel[model, default: 0])
             }
-            let top = Set(snapshot.models.prefix(7).map(\.model))
             if metric == .cost {
-                return b.costByModel.filter { !top.contains($0.key) }.values.reduce(0, +)
+                return b.costByModel.filter { !topModels.contains($0.key) }.values.reduce(0, +)
             }
-            return Double(b.tokensByModel.filter { !top.contains($0.key) }.values.reduce(0, +))
+            return Double(b.tokensByModel.filter { !topModels.contains($0.key) }.values.reduce(0, +))
         default:
             return scalar(b)
         }
@@ -419,16 +448,6 @@ struct StackedTrendChart: View {
         return series
     }
 
-    private var points: [TrendPoint] {
-        let keys = effectiveSeries
-        return snapshot.buckets.flatMap { b in
-            keys.map { k in
-                TrendPoint(id: "\(b.date.timeIntervalSince1970)-\(k.chartKey)", date: b.date, series: k.chartKey,
-                           value: keys.count == 1 ? scalar(b) : value(b, k))
-            }
-        }
-    }
-
     private var selectedBucket: Bucket? {
         guard let rawSelection else { return nil }
         let cal = Calendar.current
@@ -440,40 +459,46 @@ struct StackedTrendChart: View {
         let selected = selectedBucket
         let count = max(1, snapshot.buckets.count)
         let stride = unit == .hour ? max(1, count / 8) : max(1, Int((Double(count) / 8).rounded(.up)))
-        let points = self.points
-        let order = Dictionary(uniqueKeysWithValues: snapshot.buckets.enumerated().map { ($1.date, $0) })
-        // A fixed scale, so the axis stays still while the bars rise.
-        let stacks = Dictionary(grouping: points, by: \.date).values.map { $0.reduce(0) { $0 + $1.value } }
-        let top = max(stacks.max() ?? 0, 0.0001) * 1.06
-        VStack(alignment: .leading, spacing: 8) {
+        let topModels = stack == .model ? Set(snapshot.models.prefix(7).map(\.model)) : []
+        var points: [TrendPoint] = []
+        points.reserveCapacity(snapshot.buckets.count * keys.count)
+        var highest = 0.0001
+        for bucket in snapshot.buckets {
+            var total = 0.0
+            for key in keys {
+                let amount = keys.count == 1 ? scalar(bucket) : value(bucket, key, topModels: topModels)
+                points.append(TrendPoint(date: bucket.date, series: key.chartKey, value: amount,
+                                         opacity: selected == nil || selected?.date == bucket.date ? 1 : 0.4))
+                total += amount
+            }
+            highest = max(highest, total)
+        }
+        return VStack(alignment: .leading, spacing: 8) {
             if showLegend && keys.count > 1 {
                 LegendRow(items: keys.map { ($0.name, $0.color) })
             }
-            Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)-\(stack.rawValue)") { elapsed in
-                chart(elapsed: elapsed, points: points, keys: keys, selected: selected, order: order, top: top, stride: stride)
-            }
-            .frame(height: height)
+            chart(points: points, keys: keys, selected: selected, top: highest * 1.06, stride: stride,
+                  topModels: topModels)
+                .drawOn(trigger: "\(store.appliedRevision)-\(metric.rawValue)-\(stack.rawValue)")
+                .frame(height: height)
         }
     }
 
-    private func chart(elapsed: Double, points: [TrendPoint], keys: [SeriesKey], selected: Bucket?,
-                       order: [Date: Int], top: Double, stride: Int) -> some View {
+    private func chart(points: [TrendPoint], keys: [SeriesKey], selected: Bucket?, top: Double, stride: Int,
+                       topModels: Set<String>) -> some View {
         let count = max(1, snapshot.buckets.count)
         return Chart {
-            ForEach(points) { p in
-                BarMark(x: .value("时间", p.date, unit: unit),
-                        y: .value("值", p.value * Motion.stagger(elapsed, index: order[p.date] ?? 0, count: count)),
-                        width: count <= 8 ? .fixed(min(34, 180.0 / Double(count))) : .ratio(0.64))
-                    .foregroundStyle(by: .value("系列", p.series))
-                    .cornerRadius(2.5)
-                    .opacity(selected == nil || selected?.date == p.date ? 1 : 0.4)
-            }
+            BarPlot(points, x: .value("时间", \.date, unit: unit), y: .value("值", \.value),
+                    width: count <= 8 ? .fixed(min(34, 180.0 / Double(count))) : .ratio(0.64))
+                .foregroundStyle(by: .value("系列", \.series))
+                .opacity(\.opacity)
+                .cornerRadius(2.5)
             if let selected {
                 RuleMark(x: .value("时间", selected.date, unit: unit))
                     .foregroundStyle(Color.primary.opacity(0.10))
                     .annotation(position: .top, spacing: 4,
                                 overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        tooltip(selected, keys: keys)
+                        tooltip(selected, keys: keys, topModels: topModels)
                     }
             }
         }
@@ -496,19 +521,18 @@ struct StackedTrendChart: View {
             }
         }
         .chartYScale(domain: 0...top)
-        // Bars move only with the entrance clock; hover dims and the tooltip use their own short spring.
         .transaction(value: store.appliedRevision) { $0.animation = nil }
         .animation(Motion.hover, value: selected?.date)
     }
 
-    private func tooltip(_ b: Bucket, keys: [SeriesKey]) -> some View {
+    private func tooltip(_ b: Bucket, keys: [SeriesKey], topModels: Set<String>) -> some View {
         TooltipSurface {
             Text(b.date.formatted(unit == .hour ? .dateTime.month().day().hour()
                                                 : .dateTime.month().day().weekday(.abbreviated)))
                 .font(.mono(11, weight: .semibold))
             if keys.count > 1 {
                 ForEach(keys, id: \.chartKey) { k in
-                    let v = value(b, k)
+                    let v = value(b, k, topModels: topModels)
                     if v > 0 { TooltipRow(color: k.color, label: k.name, value: metric.format(v)) }
                 }
                 Divider()

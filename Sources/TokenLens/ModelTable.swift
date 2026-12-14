@@ -51,7 +51,8 @@ struct ModelTable: NSViewRepresentable {
         func install(_ table: NSTableView) {
             self.table = table
             let saved = defaults.data(forKey: layoutKey).flatMap { try? JSONDecoder().decode([SavedColumn].self, from: $0) }
-                ?? SavedColumn.legacy(from: defaults)
+                ?? SavedColumn.legacy(ModelRow.self, from: defaults, keys: ["columns.models", "columns.models.v2"],
+                                      fields: Field.all.map { ($0.id, $0.hidden) })
             let menu = NSMenu()
             for field in Field.ordered(saved: saved) {
                 let item = NSTableColumn(identifier: .init(field.id))
@@ -155,33 +156,8 @@ struct ModelTable: NSViewRepresentable {
         }
     }
 
-    struct SavedColumn: Codable {
-        let id: String; let width: CGFloat?; let hidden: Bool
-        static func legacy(from defaults: UserDefaults) -> [Self] {
-            guard let data = defaults.data(forKey: "columns.models") ?? defaults.data(forKey: "columns.models.v2"),
-                  let layout = try? JSONDecoder().decode(TableColumnCustomization<ModelRow>.self, from: data) else { return [] }
-            // SwiftUI exposes visibility publicly. Read saved widths/order when the old encoded document supplies them.
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            func columnID(_ entry: Any) -> String? {
-                if let id = entry as? String { return id }
-                let key = (entry as? [String: Any])?["base"] as? [String: Any]
-                return (key?["explicit"] as? [String: Any])?["_0"] as? String
-            }
-            var widths: [String: CGFloat] = [:]
-            if let pairs = json["perColumnState"] as? [Any] {
-                for i in stride(from: 0, to: pairs.count - pairs.count % 2, by: 2) {
-                    if let id = columnID(pairs[i]), let value = pairs[i+1] as? [String: Any],
-                       let w = value["currentWidth"] as? NSNumber, w.doubleValue.isFinite { widths[id] = CGFloat(w.doubleValue) }
-                }
-            }
-            let order = ((json["columnOrder"] ?? json["order"]) as? [Any] ?? []).compactMap(columnID)
-            return (order + Field.all.map(\.id).filter { !order.contains($0) }).compactMap { id in
-                guard let field = Field.byID[id] else { return nil }
-                let visibility = layout[visibility: id]
-                return Self(id: id, width: widths[id], hidden: visibility == .hidden || (visibility == .automatic && field.hidden))
-            }
-        }
-    }
+    typealias SavedColumn = NativeTableColumnState
+
 }
 
 extension ModelTable {
@@ -254,12 +230,7 @@ extension ModelTable {
 
         func show(_ row: ModelRow, field: Field, mono: Bool, animate: Bool) {
             let text = field.text(row)
-            let oldText = value, oldNumber = number
-            let sameModel = model == row.id
-            model = row.id
-            value = text
-            number = field.id == "tokens" ? Double(row.tokens) : field.id == "cost" ? row.cost : nil
-            overlay?.removeFromSuperview(); overlay = nil
+            let number = field.id == "tokens" ? Double(row.tokens) : field.id == "cost" ? row.cost : nil
             let bold = field.id == "tokens" || field.id == "cost" || field.id == "name"
             let weight: NSFont.Weight = bold ? .semibold : .regular
             let font = mono ? NSFont.monospacedSystemFont(ofSize: 11, weight: weight) : .systemFont(ofSize: 11, weight: weight)
@@ -279,12 +250,42 @@ extension ModelTable {
             }
             toolTip = field.id == "thinking" ? (row.thinking > 0 ? "占输出 " + Fmt.percent(row.thinkingShare) : "记录中没有思考 token")
                 : (field.id == "name" ? row.name + "\n" + row.model : nil)
+            finish(id: row.id, text: text, number: number, label: field.title, mono: mono, animate: animate)
+        }
+
+        func showText(id: String, text: String, number: Double?, label: String, mono: Bool, animate: Bool,
+                      color: NSColor, dot: NSColor? = nil, suffix: String? = nil) {
+            let font = mono ? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+                            : NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            let line = NSMutableAttributedString()
+            if let dot {
+                line.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: dot, .font: font]))
+            }
+            line.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
+            if let suffix {
+                line.append(NSAttributedString(string: "  " + suffix, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+            }
+            line.addAttribute(.paragraphStyle, value: Self.paragraph, range: NSRange(location: 0, length: line.length))
+            title = line
+            subtitle = nil
+            toolTip = suffix.map { text + " · " + $0 } ?? text
+            finish(id: id, text: text, number: number, label: label, mono: mono, animate: animate)
+            if let suffix { setAccessibilityValue(text + " " + suffix) }
+        }
+
+        private func finish(id: String, text: String, number: Double?, label: String, mono: Bool, animate: Bool) {
+            let oldText = value, oldNumber = self.number
+            let sameRow = model == id
+            model = id
+            value = text
+            self.number = number
+            overlay?.removeFromSuperview(); overlay = nil
             setAccessibilityElement(true)
             setAccessibilityRole(.staticText)
-            setAccessibilityLabel(field.title)
+            setAccessibilityLabel(label)
             setAccessibilityValue(subtitle.map { text + " " + $0.string } ?? text)
             needsDisplay = true
-            guard animate, sameModel, let number, let oldNumber, oldText != text, NSApp.isActive, let window,
+            guard animate, sameRow, let number, let oldNumber, oldText != text, NSApp.isActive, let window,
                   window.occlusionState.contains(.visible) else { return }
             let host = NSHostingView(rootView: CellNumber(text: oldText, value: oldNumber, mono: mono))
             overlay = host
@@ -307,6 +308,35 @@ extension ModelTable {
             RollingNumber(text, value: value)
                 .font(.system(size: 11, weight: .semibold, design: mono ? .monospaced : .default))
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct NativeTableColumnState: Codable {
+    let id: String; let width: CGFloat?; let hidden: Bool
+    static func legacy<Row: Identifiable>(_ row: Row.Type, from defaults: UserDefaults,
+                                          keys: [String], fields: [(String, Bool)]) -> [Self] {
+        guard let data = keys.lazy.compactMap({ defaults.data(forKey: $0) }).first,
+              let layout = try? JSONDecoder().decode(TableColumnCustomization<Row>.self, from: data) else { return [] }
+        // SwiftUI exposes visibility publicly. Read saved widths/order when the old encoded document supplies them.
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        func columnID(_ entry: Any) -> String? {
+            if let id = entry as? String { return id }
+            let key = (entry as? [String: Any])?["base"] as? [String: Any]
+            return (key?["explicit"] as? [String: Any])?["_0"] as? String
+        }
+        var widths: [String: CGFloat] = [:]
+        if let pairs = json["perColumnState"] as? [Any] {
+            for i in stride(from: 0, to: pairs.count - pairs.count % 2, by: 2) {
+                if let id = columnID(pairs[i]), let value = pairs[i+1] as? [String: Any],
+                   let w = value["currentWidth"] as? NSNumber, w.doubleValue.isFinite { widths[id] = CGFloat(w.doubleValue) }
+            }
+        }
+        let order = ((json["columnOrder"] ?? json["order"]) as? [Any] ?? []).compactMap(columnID)
+        return (order + fields.map { $0.0 }.filter { !order.contains($0) }).compactMap { id in
+            guard let (_, initiallyHidden) = fields.first(where: { $0.0 == id }) else { return nil }
+            let visibility = layout[visibility: id]
+            return Self(id: id, width: widths[id], hidden: visibility == .hidden || (visibility == .automatic && initiallyHidden))
         }
     }
 }

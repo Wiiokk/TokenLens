@@ -1,0 +1,80 @@
+import AppKit
+import Testing
+@testable import TokenLens
+
+struct RequestNavigationTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .cny)
+
+    private func ledger() -> [UsageEvent] {
+        (0..<3210).map { i in
+            UsageTests().event(at: now.addingTimeInterval(Double(i / 2) - 4000))
+        }
+    }
+
+    @Test func firstScreenAndFiltersUseTheSameLedgerIdentitiesAndCoverage() throws {
+        let events = ledger()
+        let costs = events.indices.map { i -> Double? in i.isMultiple(of: 7) ? nil : Double(i) / 100 }
+        let interval = DateInterval(start: events[50].date, end: now)
+        let snapshot = ExplorationSnapshot.build(events: events, costs: costs, metas: [:], interval: interval,
+                                                 vendor: nil, book: book, now: now)
+        let result = snapshot.newestRequests
+        let searched = RequestLogResult.build(records: snapshot.records, book: book,
+                                              query: .init(client: events[0].client), generation: 1)
+        #expect(result.count > 3000)
+        #expect(result.count == snapshot.records.count)
+        #expect(result.tokens == searched.tokens && result.amount == searched.amount)
+        #expect(result.rows.map(\.id) == searched.rows.map(\.id))
+        #expect(Set(result.rows.map(\.id)).count == result.count)
+        #expect(result.page(0).map(\.id) == Array(searched.rows.prefix(100)).map(\.id))
+        let last = try #require(events.last)
+        let live = UsageStore.feedItem(last, index: events.count - 1, cost: costs.last!, saved: 0)
+        #expect(result.page(0).first?.id == live.id)
+        #expect(snapshot.records.last?.feed.id == live.id)
+        let oldest = try #require(snapshot.records.first)
+        #expect(result.page(containing: oldest.id) == result.pageCount - 1)
+        #expect(result.page(Int.max).last?.id == oldest.id)
+        #expect(result.scope?.interval == interval)
+        #expect(UsageStore.requestCSV(rows: result.rows, currency: .cny) == UsageStore.requestCSV(rows: searched.rows, currency: .cny))
+    }
+
+    @Test func cancelledInspectorSkipsReadingThePreviousFile() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data("fixture\n".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(UsageLoader.originalFile(url.path, kind: .codex) != nil)
+        let read = await Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return UsageLoader.originalFile(url.path, kind: .codex)
+        }.value
+        #expect(read == nil)
+    }
+
+    @Test func lateDeepLinkReconcilesAfterRangeExpansionAndRefresh() throws {
+        let events = ledger()
+        let costs = events.map { _ in Double?.none }
+        func result(_ end: Date) -> RequestLogResult {
+            let records = events.enumerated().compactMap { index, event in
+                event.date < end ? ExplorationSnapshot.record(event, index: index, cost: costs[index], metas: [:], book: book) : nil
+            }
+            return .newestFirst(records: records, tokens: 0, amount: .init(), book: book,
+                                scope: .init(interval: .init(start: events[0].date, end: end), vendor: nil))
+        }
+        let narrow = result(events[10].date)
+        let full = result(now)
+        let target = try #require(full.page(8).first?.id)
+        var state = RequestBrowserState()
+        let pending = state.reconcile(narrow, target: target)
+        #expect(!pending)
+        let revealed = state.reconcile(full, target: target)
+        #expect(revealed)
+        #expect(state.page == 8 && state.selection == target && state.showInspector)
+        state.showInspector = false
+        let refreshed = state.reconcile(full, target: nil)
+        #expect(!refreshed)
+        #expect(state.selection == target && state.page == 8 && !state.showInspector)
+        let removed = state.reconcile(narrow, target: nil)
+        #expect(!removed)
+        #expect(state.selection == nil && state.page == 0 && !state.showInspector)
+    }
+}

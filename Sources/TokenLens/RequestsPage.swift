@@ -2,23 +2,50 @@ import SwiftUI
 import Charts
 
 struct RequestLogQuery: Equatable {
+    static let newestOrder = [KeyPathComparator(\FeedItem.date, order: .reverse)]
     var search = ""
     var client: Client?
-    var sort = [KeyPathComparator(\FeedItem.date, order: .reverse)]
+    var sort = Self.newestOrder
+}
+
+struct RequestLogScope: Equatable {
+    var interval: DateInterval
+    var vendor: Vendor?
 }
 
 struct RequestLogResult {
     var query = RequestLogQuery()
     var generation = -1
-    var rows: [FeedItem] = []
+    var scope: RequestLogScope?
+    private var prepared: [FeedItem] = []
+    private var chronological: [AnalysisRecord]?
+    private var book: PriceBook?
     var tokens = 0
     var amount = PricedAmount()
     static let pageSize = 100
 
-    static func build(records: [AnalysisRecord], book: PriceBook, query: RequestLogQuery, generation: Int) -> Self {
-        var result = Self(query: query, generation: generation)
+    var count: Int { chronological?.count ?? prepared.count }
+    var rows: [FeedItem] { chronologicalRows(offset: 0, limit: count) ?? prepared }
+
+    /// Reuse the immutable, date-ordered ledger and prepare the first screen during the existing background build.
+    static func newestFirst(records: [AnalysisRecord], tokens: Int, amount: PricedAmount,
+                            book: PriceBook, scope: RequestLogScope) -> Self {
+        var result = Self(scope: scope, chronological: records, book: book, tokens: tokens, amount: amount)
+        result.prepared = result.chronologicalRows(offset: 0, limit: pageSize) ?? []
+        return result
+    }
+
+    private func chronologicalRows(offset: Int, limit: Int) -> [FeedItem]? {
+        guard let chronological, let book else { return nil }
+        let end = chronological.count - min(offset, chronological.count)
+        return chronological[max(0, end - limit)..<end].reversed().map { $0.feed(saved: book.savings($0.event)) }
+    }
+
+    static func build(records: [AnalysisRecord], book: PriceBook, query: RequestLogQuery,
+                      generation: Int, scope: RequestLogScope? = nil) -> Self {
+        var result = Self(query: query, generation: generation, scope: scope)
         let term = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
-        for (index, record) in records.enumerated() {
+        for record in records {
             if Task.isCancelled { break }
             let e = record.event
             if let client = query.client, e.client != client { continue }
@@ -27,12 +54,15 @@ struct RequestLogResult {
                               e.sessionId, record.title]
                 guard fields.contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { continue }
             }
-            let row = UsageStore.feedItem(e, index: index, cost: record.cost, saved: book.savings(e))
-            result.rows.append(row)
+            let row = record.feed(saved: book.savings(e))
+            result.prepared.append(row)
             result.tokens += row.total
             result.amount.add(row.cost)
         }
-        if !Task.isCancelled { result.rows.sort(using: query.sort) }
+        if !Task.isCancelled {
+            if query.sort == RequestLogQuery.newestOrder { result.prepared.reverse() }
+            else { result.prepared.sort(using: query.sort) }
+        }
         return result
     }
 
@@ -40,10 +70,43 @@ struct RequestLogResult {
         self.generation == generation && self.query == query
     }
 
-    var pageCount: Int { max(1, (rows.count + Self.pageSize - 1) / Self.pageSize) }
+    func page(containing id: String) -> Int? {
+        if let chronological, let index = chronological.lastIndex(where: { $0.id == id }) {
+            return (chronological.count - 1 - index) / Self.pageSize
+        }
+        return prepared.firstIndex { $0.id == id }.map { $0 / Self.pageSize }
+    }
+
+    var pageCount: Int { max(1, (count + Self.pageSize - 1) / Self.pageSize) }
     func page(_ number: Int) -> [FeedItem] {
         let start = min(max(0, number), pageCount - 1) * Self.pageSize
-        return Array(rows[start..<min(start + Self.pageSize, rows.count)])
+        if chronological != nil, start == 0 { return prepared }
+        return chronologicalRows(offset: start, limit: Self.pageSize) ??
+            Array(prepared[start..<min(start + Self.pageSize, prepared.count)])
+    }
+}
+
+/// Kept by the window so a sidebar round trip restores the same page, row and inspector.
+struct RequestBrowserState {
+    var page = 0
+    var selection: FeedItem.ID?
+    var showInspector = false
+
+    mutating func reconcile(_ result: RequestLogResult, target: String?) -> Bool {
+        if let target, let found = result.page(containing: target) {
+            page = found
+            selection = target
+            showInspector = true
+            return true
+        }
+        if let selection, let found = result.page(containing: selection) {
+            page = found
+        } else {
+            selection = nil
+            showInspector = false
+            page = min(page, result.pageCount - 1)
+        }
+        return false
     }
 }
 
@@ -52,75 +115,75 @@ struct RequestsPage: View {
     @Binding var query: RequestLogQuery
     @Binding var result: RequestLogResult
     @Binding var recentRequestID: String?
-    @ViewState private var page = 0
-    @ViewState private var selection: FeedItem.ID?
-    @ViewState private var showInspector = false
+    @Binding var browser: RequestBrowserState
 
     var body: some View {
-        let ready = result.matches(query, generation: store.analysisGeneration)
-        let currentPage = min(page, result.pageCount - 1)
-        let rows = ready ? result.page(currentPage) : []
-        let selected = selection.flatMap { id in rows.first { $0.id == id } }
+        let isDefault = query == RequestLogQuery()
+        let visible = isDefault ? store.exploration.newestRequests : result
+        let ready = isDefault || result.matches(query, generation: store.analysisGeneration)
+        let sameScope = visible.query == query && visible.scope == store.exploration.newestRequests.scope
+        let currentPage = min(browser.page, visible.pageCount - 1)
+        let rows = sameScope ? visible.page(currentPage) : []
+        let selected = browser.selection.flatMap { id in rows.first { $0.id == id } }
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                Picker("工具", selection: $query.client) {
-                    Text("全部工具").tag(Client?.none)
-                    ForEach(Client.allCases, id: \.self) { Text($0.short).tag(Client?.some($0)) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                ClientFilterPicker(client: $query.client)
                 Spacer()
-                RollingNumber(ready ? summary : "正在筛选…").font(.mono(10.5)).foregroundStyle(.secondary)
+                RollingNumber(ready ? summary(visible) : "正在筛选…")
+                    .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
+                    .help(ready ? summary(visible) : "正在筛选…")
             }
 
             GlassCard(padding: 8) {
                 // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
-                RequestTable(rows: rows, selection: $selection, sortOrder: $query.sort)
+                RequestTable(rows: rows, selection: $browser.selection, sortOrder: $query.sort,
+                             fileForSession: { store.filePath(for: $0) })
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-                .contextMenu(forSelectionType: FeedItem.ID.self) { ids in
-                    if let id = ids.first, let r = rows.first(where: { $0.id == id }) {
-                        Button("拷贝会话 ID") { copy(r.sessionId) }
-                        if let file = store.filePath(for: r.sessionId) {
-                            Button("在访达中显示记录文件") { NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "") }
-                        }
-                    }
-                }
             }
 
             HStack(spacing: 10) {
+                PageSearchField(text: $query.search, prompt: "搜索模型、项目或会话")
+                    .frame(minWidth: 100, idealWidth: 205, maxWidth: 240)
                 Spacer()
-                Button { page = currentPage - 1 } label: { Image(systemName: "chevron.left") }
+                Button { changePage(currentPage - 1) } label: { Image(systemName: "chevron.left") }
                     .disabled(!ready || currentPage == 0).accessibilityLabel("上一页")
-                RollingNumber("\(currentPage + 1) / \(result.pageCount)", value: Double(currentPage + 1)).font(.mono(11)).monospacedDigit()
-                Button { page = currentPage + 1 } label: { Image(systemName: "chevron.right") }
-                    .disabled(!ready || currentPage + 1 >= result.pageCount).accessibilityLabel("下一页")
+                RollingNumber("\(currentPage + 1) / \(visible.pageCount)", value: Double(currentPage + 1)).font(.mono(11)).monospacedDigit()
+                Button { changePage(currentPage + 1) } label: { Image(systemName: "chevron.right") }
+                    .disabled(!ready || currentPage + 1 >= visible.pageCount).accessibilityLabel("下一页")
             }.controlSize(.small)
         }
         .padding(14)
-        .searchable(text: $query.search, placement: .toolbar, prompt: "搜索全部记录的模型、项目或会话")
-        .onChange(of: query) { page = 0 }
-        .onDisappear { recentRequestID = nil }
+        .onChange(of: query) { old, new in
+            if old.search != new.search || old.client != new.client { browser = RequestBrowserState() }
+        }
         .task(id: SearchKey(query: query, generation: store.analysisGeneration)) {
             // The shell owns the last result and the export uses the same rows.
             if result.matches(query, generation: store.analysisGeneration) {
-                revealRecentRequest(in: result)
+                reconcile(result)
                 return
             }
-            let input = (store.exploration.records, store.settings.priceBook, query, store.analysisGeneration)
+            if query == RequestLogQuery() {
+                var current = store.exploration.newestRequests
+                current.generation = store.analysisGeneration
+                result = current
+                reconcile(current)
+                return
+            }
+            let input = (store.exploration.records, store.settings.priceBook, query, store.analysisGeneration,
+                         store.exploration.newestRequests.scope)
             let worker = Task.detached(priority: .userInitiated) {
-                RequestLogResult.build(records: input.0, book: input.1, query: input.2, generation: input.3)
+                RequestLogResult.build(records: input.0, book: input.1, query: input.2, generation: input.3, scope: input.4)
             }
             let output = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, output.query == query, output.generation == store.analysisGeneration else { return }
             result = output
-            revealRecentRequest(in: output)
+            reconcile(output)
         }
         .onChange(of: recentRequestID) { _, target in
-            if target != nil && ready { revealRecentRequest(in: result) }
+            if target != nil && ready { reconcile(visible) }
         }
-        .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
-        .inspector(isPresented: $showInspector) {
+        .onChange(of: browser.selection) { _, new in if new != nil { browser.showInspector = true } }
+        .inspector(isPresented: $browser.showInspector) {
             Group {
                 if let r = selected {
                     RequestInspector(item: r, sessionTitle: store.sessionTitle(r.sessionId), file: store.filePath(for: r.sessionId))
@@ -133,13 +196,13 @@ struct RequestsPage: View {
         }
     }
 
-    private func revealRecentRequest(in result: RequestLogResult) {
-        guard let target = recentRequestID,
-              let index = result.rows.firstIndex(where: { $0.id == target }) else { return }
-        recentRequestID = nil
-        page = index / RequestLogResult.pageSize
-        selection = target
-        showInspector = true
+    private func reconcile(_ result: RequestLogResult) {
+        // An all-time deep link may arrive one generation before the expanded range is built.
+        if browser.reconcile(result, target: recentRequestID) { recentRequestID = nil }
+    }
+
+    private func changePage(_ page: Int) {
+        browser = RequestBrowserState(page: page)
     }
 
     private static let stampFormatter: DateFormatter = {
@@ -160,110 +223,10 @@ struct RequestsPage: View {
         let generation: Int
     }
 
-    private var summary: String {
+    private func summary(_ result: RequestLogResult) -> String {
         let missing = result.amount.unpriced > 0 ? " · \(result.amount.unpriced) 条缺价" : ""
-        return "\(result.rows.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))" + missing
+        return "\(result.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))" + missing
     }
-
-    private func copy(_ s: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
-    }
-}
-
-struct RequestTable: View {
-    let rows: [FeedItem]
-    @Binding var selection: FeedItem.ID?
-    @Binding var sortOrder: [KeyPathComparator<FeedItem>]
-    @ViewState private var columns = ColumnStore<FeedItem>(key: "requests.v2").load()
-
-    var body: some View {
-        Table(of: FeedItem.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
-            Group {
-                TableColumn("时间", value: \FeedItem.date) { (r: FeedItem) in
-                    Text(RequestsPage.stamp(r.date)).foregroundStyle(.secondary)
-                }
-                .width(min: 88, ideal: 118).customizationID("time")
-                TableColumn("类型", value: \FeedItem.kindName) { (r: FeedItem) in KindCell(kind: r.kind) }
-                    .width(min: 40, ideal: 56).customizationID("kind")
-                TableColumn("模型", value: \FeedItem.model) { (r: FeedItem) in ModelCell(item: r) }
-                    .width(min: 90, ideal: 108).customizationID("model")
-                TableColumn("工具", value: \FeedItem.clientName) { (r: FeedItem) in
-                    Text(r.clientName).foregroundStyle(.secondary)
-                }
-                .width(min: 70, ideal: 96).customizationID("client").defaultVisibility(.hidden)
-                TableColumn("项目", value: \FeedItem.project) { (r: FeedItem) in ProjectCell(item: r) }
-                    .width(min: 80, ideal: 116).customizationID("project")
-                TableColumn("上下文", value: \FeedItem.prompt) { (r: FeedItem) in NumberCell(value: r.prompt) }
-                    .width(min: 44, ideal: 60).customizationID("ctx")
-                TableColumn("新输入", value: \FeedItem.input) { (r: FeedItem) in NumberCell(value: r.input) }
-                    .width(min: 40, ideal: 56).customizationID("input").defaultVisibility(.hidden)
-            }
-            Group {
-                TableColumn("缓存读", value: \FeedItem.cacheRead) { (r: FeedItem) in NumberCell(value: r.cacheRead) }
-                    .width(min: 44, ideal: 60).customizationID("read")
-                TableColumn("缓存写", value: \FeedItem.cacheWrite) { (r: FeedItem) in NumberCell(value: r.cacheWrite) }
-                    .width(min: 40, ideal: 56).customizationID("write").defaultVisibility(.hidden)
-                TableColumn("输出", value: \FeedItem.output) { (r: FeedItem) in NumberCell(value: r.output) }
-                    .width(min: 40, ideal: 54).customizationID("output")
-                TableColumn("思考", value: \FeedItem.thinking) { (r: FeedItem) in NumberCell(value: r.thinking) }
-                    .width(min: 40, ideal: 54).customizationID("thinking")
-                TableColumn("命中", value: \FeedItem.hitRate) { (r: FeedItem) in
-                    RollingNumber(Fmt.percent(r.hitRate, digits: 0), value: r.hitRate).foregroundStyle(.secondary)
-                }
-                .width(min: 36, ideal: 44).customizationID("hit")
-                TableColumn("耗时", value: \FeedItem.latency) { (r: FeedItem) in
-                    RollingNumber(r.latencyMs.map { String(format: "%.1fs", Double($0) / 1000) } ?? "—", value: r.latencyMs.map(Double.init)).foregroundStyle(.secondary)
-                }
-                .width(min: 40, ideal: 52).customizationID("latency")
-                TableColumn("速度", value: \FeedItem.speed) { (r: FeedItem) in
-                    RollingNumber(r.speed > 0 ? "\(Int(r.speed))/s" : "—", value: r.speed > 0 ? r.speed : nil).foregroundStyle(.secondary)
-                }
-                .width(min: 40, ideal: 52).customizationID("speed")
-                TableColumn("费用", value: \FeedItem.costValue) { (r: FeedItem) in RollingNumber(RequestsPage.money(r.cost), value: r.cost) }
-                    .width(min: 50, ideal: 70).customizationID("cost")
-            }
-        } rows: {
-            ForEach(rows) { TableRow($0) }
-        }
-        .font(.mono(11))
-        .monospacedDigit()
-        .scrollContentBackground(.hidden)
-        .tableStyle(.inset(alternatesRowBackgrounds: false))
-        .onChange(of: columns) { _, c in ColumnStore<FeedItem>(key: "requests.v2").save(c) }
-    }
-}
-
-private struct KindCell: View {
-    let kind: EventKind
-    var body: some View {
-        if kind.isHidden { KindTag(kind: kind) } else { Text("—").foregroundStyle(.tertiary) }
-    }
-}
-
-private struct ModelCell: View {
-    let item: FeedItem
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle().fill(item.vendor.color).frame(width: 6, height: 6)
-            Text(item.model)
-        }
-    }
-}
-
-private struct ProjectCell: View {
-    let item: FeedItem
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(item.project).lineLimit(1)
-            if let b = item.branch { TagLabel(text: b) }
-        }
-    }
-}
-
-private struct NumberCell: View {
-    let value: Int
-    var body: some View { RollingNumber(Fmt.tokens(value), value: Double(value)).monospacedDigit() }
 }
 
 /// The selected response: token and cost split, then a terminal-style log of what it did.
@@ -379,7 +342,8 @@ struct RequestInspector: View {
         .task(id: detailKey) {
             original = nil; detailNote = nil; loadedID = detailKey
             guard let event = item.event, event.indexedDetailFile != nil else { return }
-            let result = await Task.detached(priority: .userInitiated) { UsageLoader.originalDetail(for: event) }.value
+            let reader = Task.detached(priority: .userInitiated) { UsageLoader.originalDetail(for: event) }
+            let result = await withTaskCancellationHandler { await reader.value } onCancel: { reader.cancel() }
             guard !Task.isCancelled else { return }
             original = result
             if result == nil { detailNote = "原始记录已变化或不可读，请刷新后重试。" }

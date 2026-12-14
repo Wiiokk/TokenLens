@@ -13,7 +13,8 @@ struct AnalysisRecord: Identifiable, Sendable {
     let title: String
 
     var modelKey: String { event.vendor.rawValue + "|" + event.model }
-    var feed: FeedItem { UsageStore.feedItem(event, index: 0, cost: cost, saved: 0) }
+    var feed: FeedItem { feed(saved: 0) }
+    func feed(saved: Double) -> FeedItem { UsageStore.feedItem(event, id: id, cost: cost, saved: saved) }
 }
 
 enum FlowMetric: String, CaseIterable, Identifiable, Sendable {
@@ -284,6 +285,7 @@ struct ReportPresentation {
 struct ExplorationSnapshot: Sendable {
     var records: [AnalysisRecord] = []
     private(set) var recordTokens = 0
+    private(set) var newestRequests = RequestLogResult()
     var allFlowRecords: FlowRecordIndex { FlowRecordIndex(records: records, totalTokens: recordTokens) }
     var tokenFlow = FlowGraph()
     var costFlow = FlowGraph()
@@ -294,16 +296,20 @@ struct ExplorationSnapshot: Sendable {
                       interval: DateInterval, vendor: Vendor?, book: PriceBook, now: Date) -> ExplorationSnapshot {
         var result = ExplorationSnapshot()
         var current: [String: Int] = [:], previous: [String: Int] = [:]
+        var amount = PricedAmount()
         let elapsedEnd = min(interval.end, now)
         let duration = max(0, elapsedEnd.timeIntervalSince(interval.start))
         let priorStart = interval.start.addingTimeInterval(-duration)
         for (i, e) in events.enumerated() where vendor == nil || e.vendor == vendor {
             if e.date >= priorStart && e.date < interval.start { previous[e.project, default: 0] += e.total }
             guard e.date >= interval.start && e.date < elapsedEnd else { continue }
+            amount.add(costs[i])
             current[e.project, default: 0] += e.total
             result.records.append(record(e, index: i, cost: costs[i], metas: metas, book: book))
         }
         result.recordTokens = current.values.reduce(0, +)
+        result.newestRequests = .newestFirst(records: result.records, tokens: result.recordTokens, amount: amount,
+                                              book: book, scope: .init(interval: interval, vendor: vendor))
         let projects = Set(current.keys).union(previous.keys)
         result.insight = projects.map {
             ChangeInsight(project: $0, current: current[$0, default: 0], previous: previous[$0, default: 0])

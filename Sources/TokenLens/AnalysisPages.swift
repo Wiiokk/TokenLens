@@ -13,7 +13,7 @@ struct TrendsPage: View {
     var body: some View {
         let s = store.snapshot
         ScrollView {
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 10) {
                 SummaryStrip(items: summary(s))
 
                 GlassCard(spacing: 12) {
@@ -127,16 +127,14 @@ struct CumulativeCard: View {
             Text(format(selected?.1 ?? last))
                 .font(.mono(20, weight: .semibold)).monospacedDigit()
             Chart {
-                ForEach(points, id: \.0) { p in
-                    AreaMark(x: .value("时间", p.0), y: .value("累计", p.1))
-                        .foregroundStyle(LinearGradient(colors: [color.opacity(0.23), color.opacity(0.015)],
-                                                        startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.stepEnd)
-                    LineMark(x: .value("时间", p.0), y: .value("累计", p.1))
-                        .foregroundStyle(color)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .interpolationMethod(.stepEnd)
-                }
+                AreaPlot(points, x: .value("时间", \.0), y: .value("累计", \.1))
+                    .foregroundStyle(LinearGradient(colors: [color.opacity(0.23), color.opacity(0.015)],
+                                                    startPoint: .top, endPoint: .bottom))
+                    .interpolationMethod(.stepEnd)
+                LinePlot(points, x: .value("时间", \.0), y: .value("累计", \.1))
+                    .foregroundStyle(color)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .interpolationMethod(.stepEnd)
                 if let endpoint = points.last, selected == nil {
                     PointMark(x: .value("时间", endpoint.0), y: .value("累计", endpoint.1))
                         .foregroundStyle(color).symbolSize(24)

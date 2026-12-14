@@ -564,6 +564,7 @@ enum UsageLoader {
     private static let detailSlots = DispatchSemaphore(value: 1)
 
     static func originalFile(_ path: String, kind: Client) -> FileParse? {
+        guard !Task.isCancelled else { return nil }
         let url = URL(fileURLWithPath: path)
         guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
               let modified = values.contentModificationDate, let size = values.fileSize else { return nil }
@@ -1294,6 +1295,7 @@ enum Zstd {
     }()
 
     static func readLines(_ url: URL, binary: String, consume: (Data) -> Void) -> Bool {
+        guard !Task.isCancelled else { return false }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = ["-dcq", url.path]
@@ -1304,7 +1306,8 @@ enum Zstd {
         do {
             try JSONLStream.read(pipe.fileHandleForReading, consumeFinal: true, consume: consume)
         } catch {
-            process.terminate()
+            try? pipe.fileHandleForReading.close()
+            if process.isRunning { process.terminate() }
             process.waitUntilExit()
             return false
         }
@@ -1317,7 +1320,9 @@ private enum JSONLStream {
     /// Pass whole rows to the parser while keeping the largest row as the only unbounded buffer.
     static func read(_ handle: FileHandle, consumeFinal: Bool, consume: (Data) -> Void) throws {
         var pending = Data()
-        while let chunk = try handle.read(upToCount: 512 * 1024), !chunk.isEmpty {
+        while true {
+            try Task.checkCancellation()
+            guard let chunk = try handle.read(upToCount: 512 * 1024), !chunk.isEmpty else { break }
             guard let last = chunk.lastIndex(of: 0x0A) else { pending.append(chunk); continue }
             pending.append(chunk.prefix(through: last))
             autoreleasepool { consume(pending) }

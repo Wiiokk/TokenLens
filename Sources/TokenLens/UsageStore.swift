@@ -178,6 +178,7 @@ struct BudgetPoint: Identifiable, Sendable {
 }
 
 struct Snapshot: Sendable {
+    var vendor: Vendor?
     var range: TimeRange = .month
     var rangeTitle = TimeRange.month.longLabel
     var interval = DateInterval()
@@ -1038,6 +1039,10 @@ final class UsageStore {
 
     nonisolated static func feedItem(_ e: UsageEvent, index: Int, cost: Double?, saved: Double) -> FeedItem {
         let id = e.recordID.isEmpty ? "fixture:\(e.sessionId):\(e.date.timeIntervalSince1970):\(index)" : e.recordID
+        return feedItem(e, id: id, cost: cost, saved: saved)
+    }
+
+    nonisolated static func feedItem(_ e: UsageEvent, id: String, cost: Double?, saved: Double) -> FeedItem {
         return FeedItem(id: id, date: e.date, client: e.client, vendor: e.vendor, model: Pricing.displayName(e.model),
                  project: e.project, branch: e.branch, sessionId: e.sessionId, prompt: e.promptSize,
                  input: e.input, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, output: e.output,
@@ -1279,6 +1284,7 @@ final class UsageStore {
                                   light: Bool = false, custom: CustomPeriod = .recent(14)) -> Snapshot {
         let cal = Calendar.current
         var s = Snapshot()
+        s.vendor = vendor
         s.range = range
         s.interval = range.interval(now: now, earliest: events.first?.date, calendar: cal, custom: custom)
         s.rangeTitle = range == .custom ? custom.label : range.longLabel
@@ -1320,7 +1326,6 @@ final class UsageStore {
         var byProject: [String: (Totals, Set<String>, Date, Set<Vendor>, Set<String>)] = [:]
         var bySession: [String: (Totals, Date, Date, String, Set<String>, Client, Vendor, String?)] = [:]
         var days = Set<Date>()
-        var feed: [FeedItem] = []
         var activeTime: [String: Double] = [:]
         var lastSeen: [String: Date] = [:]
 
@@ -1369,7 +1374,6 @@ final class UsageStore {
             }
             lastSeen[e.sessionId] = e.date
 
-            feed.append(feedItem(e, index: i, cost: c, saved: sv))
         }
         if light { return s }
 
@@ -1380,8 +1384,11 @@ final class UsageStore {
             s.p50Prompt = prompts[prompts.count / 2]
             s.p95Prompt = prompts[min(prompts.count - 1, Int(Double(prompts.count) * 0.95))]
         }
-        // Newest first, capped so the request log stays light.
-        s.feed = Array(feed.suffix(3000).reversed())
+        // The dashboard keeps at most 3,000 recent items. Older rows stay in the complete ledger.
+        for i in (lo..<hi).reversed() where vendor == nil || events[i].vendor == vendor {
+            s.feed.append(feedItem(events[i], index: i, cost: costs[i], saved: savings[i]))
+            if s.feed.count == 3000 { break }
+        }
 
         s.models = byModel.map { model, totals in
             let rule = book.rule(for: model)
