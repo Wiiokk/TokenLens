@@ -12,7 +12,7 @@ struct UpdateReleaseTests {
     private func fixture(tag: String = "v0.23.0", draft: Bool = false, prerelease: Bool = false,
                          assets: [[String: Any]]? = nil) throws -> Data {
         try JSONSerialization.data(withJSONObject: [
-            "tagName": tag, "isDraft": draft, "isPrerelease": prerelease,
+            "tag_name": tag, "draft": draft, "prerelease": prerelease,
             "body": "支持应用内更新", "url": "https://example.invalid/untrusted",
             "assets": assets ?? [archive, signature]
         ])
@@ -24,6 +24,7 @@ struct UpdateReleaseTests {
         let result = try UpdateRelease.latest(from: data, currentVersion: "0.9.99")
         let update = try #require(result)
         #expect(update.version == "0.23.0")
+        #expect(update.downloadURL.absoluteString == "https://github.com/Wiiokk/TokenLens/releases/download/v0.23.0/" + name)
         #expect(update.notes == "支持应用内更新")
         #expect(update.size == 5_000_000)
         #expect(update.url.absoluteString == "https://github.com/Wiiokk/TokenLens/releases/tag/v0.23.0")

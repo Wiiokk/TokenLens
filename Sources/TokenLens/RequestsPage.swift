@@ -171,9 +171,9 @@ struct RequestsPage: View {
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $query.client)
                 Spacer()
-                RollingNumber(ready ? summary(visible) : "正在筛选…")
+                RollingNumber(ready ? summary(visible) : tr("正在筛选…"))
                     .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
-                    .help(ready ? summary(visible) : "正在筛选…")
+                    .help(ready ? summary(visible) : tr("正在筛选…"))
             }
 
             GlassCard(padding: 8) {
@@ -187,17 +187,17 @@ struct RequestsPage: View {
             }
 
             HStack(spacing: 10) {
-                PageSearchField(text: $query.search, prompt: "搜索模型、项目或会话")
+                PageSearchField(text: $query.search, prompt: tr("搜索模型、项目或会话"))
                     .frame(minWidth: 100, idealWidth: 205, maxWidth: 240)
                 if query.client != nil || !query.search.isEmpty {
-                    Button("清除筛选") { query.search = ""; query.client = nil }.buttonStyle(.link)
+                    Button(tr("清除筛选")) { query.search = ""; query.client = nil }.buttonStyle(.link)
                 }
                 Spacer()
                 Button { changePage(currentPage - 1) } label: { Image(systemName: "chevron.left") }
-                    .disabled(!ready || currentPage == 0).accessibilityLabel("上一页")
+                    .disabled(!ready || currentPage == 0).accessibilityLabel(tr("上一页"))
                 RollingNumber("\(currentPage + 1) / \(visible.pageCount)", value: Double(currentPage + 1)).font(.mono(11)).monospacedDigit()
                 Button { changePage(currentPage + 1) } label: { Image(systemName: "chevron.right") }
-                    .disabled(!ready || currentPage + 1 >= visible.pageCount).accessibilityLabel("下一页")
+                    .disabled(!ready || currentPage + 1 >= visible.pageCount).accessibilityLabel(tr("下一页"))
             }
             .controlSize(.small)
         }
@@ -262,12 +262,12 @@ struct RequestsPage: View {
     static func stamp(_ date: Date) -> String { stampFormatter.string(from: date) }
 
     static func money(_ charge: LedgerCharge) -> String {
-        if case let .partial(value) = charge { return "已核 " + money(value) }
+        if case let .partial(value) = charge { return tr("已核 ") + money(value) }
         return money(charge.known)
     }
 
     static func money(_ cost: Double?) -> String {
-        guard let cost else { return "未定价" }
+        guard let cost else { return tr("未定价") }
         return Fmt.money(cost, digits: cost < 0.1 ? 4 : (cost < 10 ? 3 : 2))
     }
 
@@ -277,8 +277,8 @@ struct RequestsPage: View {
     }
 
     private func summary(_ result: RequestLogResult) -> String {
-        let missing = result.amount.unpriced > 0 ? " · \(result.amount.unpriced) 条金额待核" : ""
-        return "\(result.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))" + missing
+        let missing = result.amount.unpriced > 0 ? tr(" · \(result.amount.unpriced) 条金额待核") : ""
+        return tr("\(result.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))") + missing
     }
 }
 
@@ -306,7 +306,7 @@ struct RequestInspector: View {
                         Text(item.model).font(.mono(14, weight: .semibold))
                         if item.kind.isHidden { KindTag(kind: item.kind) }
                         TagLabel(text: item.client.short)
-                        if item.client == .chat { TagLabel(text: "估算") }
+                        if item.client == .chat { TagLabel(text: tr("估算")) }
                     }
                     Text(sessionTitle).font(.mono(11.5)).foregroundStyle(.secondary).lineLimit(2)
                     Text(item.date.formatted(.dateTime.year().month().day().hour().minute().second()) + " · " + item.project)
@@ -329,28 +329,28 @@ struct RequestInspector: View {
                     ForEach(TokenKind.allCases) { k in
                         row(k.label, Fmt.exact(value(k)), numeric: Double(value(k)), color: k.color)
                     }
-                    if item.thinking > 0 { row("其中思考", Fmt.exact(item.thinking), numeric: Double(item.thinking)) }
+                    if item.thinking > 0 { row(tr("其中思考"), Fmt.exact(item.thinking), numeric: Double(item.thinking)) }
                     if let l = item.latencyMs {
-                        row("耗时", String(format: "%.1fs · %d tok/s", Double(l) / 1000, Int(item.speed)))
+                        row(tr("耗时"), String(format: "%.1fs · %d tok/s", Double(l) / 1000, Int(item.speed)))
                     }
                 }
 
                 if let mode = e?.mode, mode != .unknown {
-                    section("运行模式") {
-                        if let effort = mode.effort { row("推理强度", RequestMode.effortLabel(effort)) }
-                        if let thinking = mode.thinking { row("思考", thinking == "disabled" ? "关闭" : thinking == "adaptive" ? "自适应" : "开启") }
-                        if let ms = mode.thinkingMs { row("思考耗时", "\(ms) ms") }
-                        if let speed = mode.speed { row("响应档位", RequestMode.speedLabel(speed)) }
-                        if let requested = mode.requestedSpeed { row("请求档位", RequestMode.speedLabel(requested)) }
-                        if let collaboration = mode.collaboration { row("协作", collaboration) }
-                        if let purpose = mode.purpose { row("用途", purpose) }
-                        if let issue = mode.cacheIssue { row("缓存诊断", RequestMode.cacheLabel(issue)) }
-                        if let n = mode.cacheMissedTokens { row("估计漏读", Fmt.exact(n)) }
-                        if let n = mode.unattributedTokens { row("未归因", Fmt.exact(n)) }
+                    section(tr("运行模式")) {
+                        if let effort = mode.effort { row(tr("推理强度"), RequestMode.effortLabel(effort)) }
+                        if let thinking = mode.thinking { row(tr("思考"), thinking == "disabled" ? tr("关闭") : thinking == "adaptive" ? tr("自适应") : tr("开启")) }
+                        if let ms = mode.thinkingMs { row(tr("思考耗时"), "\(ms) ms") }
+                        if let speed = mode.speed { row(tr("响应档位"), RequestMode.speedLabel(speed)) }
+                        if let requested = mode.requestedSpeed { row(tr("请求档位"), RequestMode.speedLabel(requested)) }
+                        if let collaboration = mode.collaboration { row(tr("协作"), collaboration) }
+                        if let purpose = mode.purpose { row(tr("用途"), purpose) }
+                        if let issue = mode.cacheIssue { row(tr("缓存诊断"), RequestMode.cacheLabel(issue)) }
+                        if let n = mode.cacheMissedTokens { row(tr("估计漏读"), Fmt.exact(n)) }
+                        if let n = mode.unattributedTokens { row(tr("未归因"), Fmt.exact(n)) }
                         if let evidence = mode.evidence { Text(evidence).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
-                section("费用") {
+                section(tr("费用")) {
                     if let e {
                         let charge = book.charge(e)
                         if let parts = book.breakdown(e) {
@@ -358,34 +358,34 @@ struct RequestInspector: View {
                                 row(p.label, Fmt.money(p.amount, digits: 4), numeric: p.amount)
                             }
                             Divider().opacity(0.4)
-                            row("合计", charge.exact.map { Fmt.money($0, digits: 4) } ?? "未定价", numeric: charge.exact)
+                            row(tr("合计"), charge.exact.map { Fmt.money($0, digits: 4) } ?? tr("未定价"), numeric: charge.exact)
                             let saved = book.savings(e)
-                            row("缓存节省", Fmt.money(saved, digits: 4), numeric: saved)
+                            row(tr("缓存节省"), Fmt.money(saved, digits: 4), numeric: saved)
                         } else {
                             if case let .partial(known) = charge {
                                 ForEach(book.knownComponents(e, charge: charge), id: \.category) { part in
                                     row(part.category.label, Fmt.billingMoney(part.amount), numeric: part.amount)
                                 }
                                 Divider().opacity(0.4)
-                                row("已核小计", Fmt.billingMoney(known), numeric: known)
+                                row(tr("已核小计"), Fmt.billingMoney(known), numeric: known)
                             }
                             if let range = book.costRange(e) {
-                                row("可核对范围", Fmt.billingMoney(range.lowerBound) + " – " + Fmt.billingMoney(range.upperBound))
+                                row(tr("可核对范围"), Fmt.billingMoney(range.lowerBound) + " – " + Fmt.billingMoney(range.upperBound))
                             }
                         }
                         if let writes = e.openAIWrites, writes.thirtyMinutes + writes.twelveHours > 0 {
-                            row("写入 · 30 分钟 / 12 小时", Fmt.exact(writes.thirtyMinutes) + " / " + Fmt.exact(writes.twelveHours))
+                            row(tr("写入 · 30 分钟 / 12 小时"), Fmt.exact(writes.thirtyMinutes) + " / " + Fmt.exact(writes.twelveHours))
                         }
                         if let web = e.deepSeekWeb {
-                            if web.blocked > 0 { row("本地拦截", "\(web.blocked) 次") }
+                            if web.blocked > 0 { row(tr("本地拦截"), tr("\(web.blocked) 次")) }
                             if web.modelCalls > 0 {
-                                let fee = e.date >= PriceBook.deepSeekSearchChange ? " · 调用费 ¥0" : ""
-                                row("模型内搜索 / 抓取", "\(web.modelSearches) / \(web.modelFetches)" + fee)
+                                let fee = e.date >= PriceBook.deepSeekSearchChange ? tr(" · 调用费 ¥0") : ""
+                                row(tr("模型内搜索 / 抓取"), "\(web.modelSearches) / \(web.modelFetches)" + fee)
                             }
-                            if web.modelAttempts > 0 { row("搜索模型请求", "\(web.modelAttempts) 次") }
+                            if web.modelAttempts > 0 { row(tr("搜索模型请求"), tr("\(web.modelAttempts) 次")) }
                             if web.directCalls > 0 {
-                                row("独立搜索 / 抓取", "\(web.directSearches) / \(web.directFetches)")
-                                row("已核对调用费", Fmt.billingMoney(Double(web.directCalls) * PriceBook.deepSeekSearchRate, currency: .cny))
+                                row(tr("独立搜索 / 抓取"), "\(web.directSearches) / \(web.directFetches)")
+                                row(tr("已核对调用费"), Fmt.billingMoney(Double(web.directCalls) * PriceBook.deepSeekSearchRate, currency: .cny))
                             }
                         }
                         let notes = book.conditions(e)
@@ -395,20 +395,20 @@ struct RequestInspector: View {
                             SearchReceiptPicker(event: e).id(e.recordID)
                         }
                     } else {
-                        Text("缺少原始费用记录").font(.mono(11)).foregroundStyle(.secondary)
+                        Text(tr("缺少原始费用记录")).font(.mono(11)).foregroundStyle(.secondary)
                     }
                 }
 
-                section("日志") {
+                section(tr("日志")) {
                     VStack(alignment: .leading, spacing: 3) {
                         logLine("stop", d?.stopReason.map(Self.stopLabel) ?? "—")
                         if let id = d?.requestId { logLine("id", id) }
                         if let tier = d?.serviceTier { logLine("tier", tier) }
                         if let e, e.webCalls > 0 && e.deepSeekWeb == nil {
-                            let description = e.client == .harness ? "\(e.webCalls) 次搜索模型请求" : "\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取"
+                            let description = e.client == .harness ? tr("\(e.webCalls) 次搜索模型请求") : tr("\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取")
                             logLine("web", description, numeric: Double(e.webCalls))
                         }
-                        if let chars = d?.reasoningChars, chars > 0 { logLine("reasoning", "\(chars) 字", numeric: Double(chars)) }
+                        if let chars = d?.reasoningChars, chars > 0 { logLine("reasoning", tr("\(chars) 字"), numeric: Double(chars)) }
                         if let tools = d?.tools, !tools.isEmpty {
                             RollingNumber("tools (\(tools.count))", value: Double(tools.count)).foregroundStyle(.tertiary).padding(.top, 4)
                             ForEach(Array(tools.enumerated()), id: \.offset) { _, t in
@@ -420,9 +420,9 @@ struct RequestInspector: View {
                             Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         if e?.indexedDetailFile != nil && (loadedID != detailKey || original == nil) {
-                            Text(loadedID == detailKey ? (detailNote ?? "正在读取原始记录…") : "正在读取原始记录…").foregroundStyle(.secondary)
+                            Text(loadedID == detailKey ? (detailNote ?? tr("正在读取原始记录…")) : tr("正在读取原始记录…")).foregroundStyle(.secondary)
                         } else if d == nil || (d?.tools.isEmpty == true && d?.text == nil) {
-                            Text(item.kind.isHidden ? "由 Claude Code 的累计用量推算，没有单独的响应记录" : "记录里没有可显示的内容")
+                            Text(item.kind.isHidden ? tr("由 Claude Code 的累计用量推算，没有单独的响应记录") : tr("记录里没有可显示的内容"))
                                 .foregroundStyle(.tertiary).padding(.top, 4)
                         }
                     }
@@ -434,11 +434,11 @@ struct RequestInspector: View {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(item.sessionId, forType: .string)
-                    } label: { Label("拷贝会话 ID", systemImage: "doc.on.doc") }
+                    } label: { Label(tr("拷贝会话 ID"), systemImage: "doc.on.doc") }
                     if let file {
                         Button {
                             NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "")
-                        } label: { Label("显示记录", systemImage: "folder") }
+                        } label: { Label(tr("显示记录"), systemImage: "folder") }
                     }
                 }
                 .buttonStyle(.glass)
@@ -453,7 +453,7 @@ struct RequestInspector: View {
             let result = await withTaskCancellationHandler { await reader.value } onCancel: { reader.cancel() }
             guard !Task.isCancelled else { return }
             original = result
-            if result == nil { detailNote = "原始记录已变化或不可读，请刷新后重试。" }
+            if result == nil { detailNote = tr("原始记录已变化或不可读，请刷新后重试。") }
         }
     }
 
@@ -496,11 +496,11 @@ struct RequestInspector: View {
 
     static func stopLabel(_ s: String) -> String {
         switch s {
-        case "end_turn": "end_turn（完成）"
-        case "tool_use": "tool_use（调用工具）"
-        case "max_tokens": "max_tokens（达到上限）"
-        case "pause_turn": "pause_turn（暂停）"
-        case "refusal": "refusal（拒绝）"
+        case "end_turn": tr("end_turn（完成）")
+        case "tool_use": tr("tool_use（调用工具）")
+        case "max_tokens": tr("max_tokens（达到上限）")
+        case "pause_turn": tr("pause_turn（暂停）")
+        case "refusal": tr("refusal（拒绝）")
         default: s
         }
     }

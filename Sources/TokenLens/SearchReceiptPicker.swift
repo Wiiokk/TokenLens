@@ -14,9 +14,9 @@ struct SearchReceiptPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Button("关联独立搜索回执…", action: choose).disabled(loading)
+                Button(tr("关联独立搜索回执…"), action: choose).disabled(loading)
                 if (event.deepSeekWeb?.directCalls ?? 0) > 0 {
-                    Button("已关联…") {
+                    Button(tr("已关联…")) {
                         do {
                             options = try SearchReceiptStore.standard.links().values.filter { $0.recordID == event.recordID }
                                 .map(\.receipt).sorted { $0.date < $1.date }
@@ -29,9 +29,9 @@ struct SearchReceiptPicker: View {
         }
         .lensSheet(isPresented: $picking) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(reviewing ? "已关联的回执" : "关联一条回执").font(.headline)
+                Text(reviewing ? tr("已关联的回执") : tr("关联一条回执")).font(.headline)
                 Text(event.project + " · " + event.date.formatted(date: .abbreviated, time: .standard))
-                Text(reviewing ? "选择要解除关联的调用" : "确认所选调用属于这条请求").font(.caption).foregroundStyle(.secondary)
+                Text(reviewing ? tr("选择要解除关联的调用") : tr("确认所选调用属于这条请求")).font(.caption).foregroundStyle(.secondary)
                 List(options, selection: $selected) { option in
                     HStack {
                         Text(option.label)
@@ -42,13 +42,13 @@ struct SearchReceiptPicker: View {
                 }
                 HStack {
                     Spacer()
-                    Button("取消") { picking = false }.keyboardShortcut(.cancelAction)
-                    Button(reviewing ? "解除关联" : "关联到这条请求") {
+                    Button(tr("取消")) { picking = false }.keyboardShortcut(.cancelAction)
+                    Button(reviewing ? tr("解除关联") : tr("关联到这条请求")) {
                         guard let receipt = options.first(where: { $0.id == selected }) else { return }
                         do {
                             if reviewing { try SearchReceiptStore.standard.unlink(receipt, from: event.recordID) }
                             else { try SearchReceiptStore.standard.link(receipt, to: event.recordID) }
-                            note = reviewing ? "已解除关联" : "回执已关联"
+                            note = reviewing ? tr("已解除关联") : tr("回执已关联")
                             store.requestReload()
                         } catch { note = error.localizedDescription }
                         picking = false
@@ -60,7 +60,7 @@ struct SearchReceiptPicker: View {
 
     private func choose() {
         let panel = NSOpenPanel()
-        panel.title = "选择包含 DeepSeek 独立搜索或抓取记录的 HAR"
+        panel.title = tr("选择包含 DeepSeek 独立搜索或抓取记录的 HAR")
         panel.allowedContentTypes = [UTType(filenameExtension: "har") ?? .json, .json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         loading = true
@@ -68,7 +68,7 @@ struct SearchReceiptPicker: View {
             defer { loading = false }
             do {
                 let candidates = try await Task.detached(priority: .userInitiated) { try SearchReceipt.candidates(from: url) }.value
-                guard !candidates.isEmpty else { note = "没有找到成功且返回有效内容的 DeepSeek 独立搜索或抓取。"; return }
+                guard !candidates.isEmpty else { note = tr("没有找到成功且返回有效内容的 DeepSeek 独立搜索或抓取。"); return }
                 reviewing = false
                 options = candidates.sorted { $0.date < $1.date }
                 selected = nil

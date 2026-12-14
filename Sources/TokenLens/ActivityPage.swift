@@ -9,8 +9,8 @@ enum HeatMetric: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .tokens: "Token"
-        case .requests: "请求"
-        case .cost: "费用"
+        case .requests: tr("请求")
+        case .cost: tr("费用")
         }
     }
     func value(_ c: HeatCell) -> Double {
@@ -30,7 +30,7 @@ enum HeatMetric: String, CaseIterable, Identifiable {
     func format(_ v: Double) -> String {
         switch self {
         case .tokens: Fmt.compact(v)
-        case .requests: "\(Int(v)) 次"
+        case .requests: tr("\(Int(v)) 次")
         case .cost: Fmt.money(v)
         }
     }
@@ -122,15 +122,15 @@ private struct ActivityNavigation: ViewModifier {
 
 private extension HeatCell {
     var timeLabel: String {
-        let day = ["一", "二", "三", "四", "五", "六", "日"][weekday]
+        let day = [tr("一"), tr("二"), tr("三"), tr("四"), tr("五"), tr("六"), tr("日")][weekday]
         let from = String(format: "%02d:%02d", hour, slot % 2 * 30)
         let to = String(format: "%02d:%02d", (slot + 1) / 2, (slot + 1) % 2 * 30)
-        return "周\(day) \(from)–\(to)"
+        return tr("周\(day) \(from)–\(to)")
     }
 }
 
 private func activityDescription(_ time: String, _ tokens: Int, _ requests: Int, _ amount: PricedAmount) -> String {
-    "\(time)，\(Fmt.exact(tokens)) Token，\(requests) 次请求，\(Fmt.coveredMoney(amount))"
+    tr("\(time)，\(Fmt.exact(tokens)) Token，\(requests) 次请求，\(Fmt.coveredMoney(amount))")
 }
 
 struct ActivityPage: View {
@@ -140,7 +140,7 @@ struct ActivityPage: View {
     @ViewState private var hoveredDay: DayCell?
     @ViewState private var replayDay: DayCell?
     @ViewState private var atlas = false
-    private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+    private let weekdays = [tr("一"), tr("二"), tr("三"), tr("四"), tr("五"), tr("六"), tr("日")]
 
     var body: some View {
         let cells = store.snapshot.heat
@@ -148,13 +148,13 @@ struct ActivityPage: View {
         let days = store.snapshot.calendar
         let period = Fmt.span(store.snapshot.interval)
         let dateRange = days.first.map { $0.date.formatted(.dateTime.year().month().day()) } ?? ""
-        let calendarRange = days.last.map { "近 52 周 · " + dateRange + " 至 " + $0.date.formatted(.dateTime.month().day()) } ?? "近 52 周"
+        let calendarRange = days.last.map { tr("近 52 周 · ") + dateRange + tr(" 至 ") + $0.date.formatted(.dateTime.month().day()) } ?? tr("近 52 周")
         let lastActiveIndex = days.lastIndex { $0.requests > 0 } ?? max(0, days.count - 1)
         ScrollView {
             VStack(spacing: 12) {
                 GlassCard {
-                    CardHeader(title: "活跃热力图", subtitle: period + " · 每格半小时", symbol: "square.grid.3x3.fill") {
-                        GlassSegments("指标", selection: $metric, values: HeatMetric.allCases, label: \.label)
+                    CardHeader(title: tr("活跃热力图"), subtitle: period + tr(" · 每格半小时"), symbol: "square.grid.3x3.fill") {
+                        GlassSegments(tr("指标"), selection: $metric, values: HeatMetric.allCases, label: \.label)
                             .frame(width: 180)
                         .interactionMotion(value: metric)
                     }
@@ -163,18 +163,18 @@ struct ActivityPage: View {
                     }
                         .frame(height: 7 * HeatmapCanvas.cellH + 16)
                         .modifier(ActivityNavigation(grid: .hours, count: cells.count, index: hovered?.id,
-                            initial: 0, label: "活跃热力图，" + period,
-                            value: (hovered ?? cells.first).map { activityDescription($0.timeLabel, $0.tokens, $0.requests, $0.amount) } ?? "暂无数据",
+                            initial: 0, label: tr("活跃热力图，") + period,
+                            value: (hovered ?? cells.first).map { activityDescription($0.timeLabel, $0.tokens, $0.requests, $0.amount) } ?? tr("暂无数据"),
                             select: { i in hovered = i.map { cells[$0] } }))
-                        .help("悬停或用方向键查看该时段用量")
+                        .help(tr("悬停或用方向键查看该时段用量"))
                     HStack {
                         if let h = hovered {
                             activityReadout(h.timeLabel, tokens: h.tokens, requests: h.requests, amount: h.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else if !cells.contains(where: { $0.requests > 0 || $0.tokens > 0 }) {
-                            Text("所选时段没有活动记录").font(.caption).foregroundStyle(.secondary)
+                            Text(tr("所选时段没有活动记录")).font(.caption).foregroundStyle(.secondary)
                         } else if metric == .cost && cells.contains(where: { $0.amount.unpriced > 0 }) {
-                            Text("已计金额 · 斜线标记待核时段").font(.caption).foregroundStyle(.secondary)
+                            Text(tr("已计金额 · 斜线标记待核时段")).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()
@@ -183,14 +183,14 @@ struct ActivityPage: View {
 
                 GlassCard {
                     let dayPeak = max(0.0001, days.map(metric.value).max() ?? 1)
-                    CardHeader(title: "每日热力图", subtitle: calendarRange, symbol: "calendar") {
-                        Button { atlas = true } label: { Label("月度星图", systemImage: "sparkle.magnifyingglass") }
+                    CardHeader(title: tr("每日热力图"), subtitle: calendarRange, symbol: "calendar") {
+                        Button { atlas = true } label: { Label(tr("月度星图"), systemImage: "sparkle.magnifyingglass") }
                             .controlSize(.small)
                         let active = days.filter { $0.requests > 0 }.count
-                        RollingNumber("活跃 \(active) 天", value: Double(active)).font(.mono(11)).foregroundStyle(.secondary)
+                        RollingNumber(tr("活跃 \(active) 天"), value: Double(active)).font(.mono(11)).foregroundStyle(.secondary)
                         Button {
                             if !days.isEmpty { replayDay = hoveredDay ?? days[lastActiveIndex] }
-                        } label: { Label("回放一天", systemImage: "play.rectangle") }
+                        } label: { Label(tr("回放一天"), systemImage: "play.rectangle") }
                             .controlSize(.small)
                             .disabled(days.isEmpty)
                     }
@@ -200,21 +200,21 @@ struct ActivityPage: View {
                         .frame(height: 14 + 7 * CalendarCanvas.cell)
                         .modifier(ActivityNavigation(grid: .calendar, count: days.count,
                             index: days.firstIndex { $0.date == hoveredDay?.date }, initial: lastActiveIndex,
-                            label: "每日热力图，" + calendarRange,
+                            label: tr("每日热力图，") + calendarRange,
                             value: (hoveredDay ?? (days.isEmpty ? nil : days[lastActiveIndex])).map {
                                 activityDescription($0.date.formatted(date: .abbreviated, time: .omitted), $0.tokens, $0.requests, $0.amount)
-                            } ?? "暂无数据",
+                            } ?? tr("暂无数据"),
                             select: { i in hoveredDay = i.map { days[$0] } }, open: { replayDay = days[$0] }))
                         .accessibilityAction {
                             if !days.isEmpty { replayDay = hoveredDay ?? days[lastActiveIndex] }
                         }
-                        .help("用方向键选择日期，按回车或点击回放当天")
+                        .help(tr("用方向键选择日期，按回车或点击回放当天"))
                     HStack {
                         if let d = hoveredDay {
                             activityReadout(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)), tokens: d.tokens, requests: d.requests, amount: d.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else if metric == .cost && days.contains(where: { $0.amount.unpriced > 0 }) {
-                            Text("已计金额 · 斜线标记待核日期").font(.caption).foregroundStyle(.secondary)
+                            Text(tr("已计金额 · 斜线标记待核日期")).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()
@@ -222,10 +222,10 @@ struct ActivityPage: View {
                 }
 
                 HStack(spacing: 12) {
-                    DistributionCard(title: "按小时分布", symbol: "clock", labels: (0..<24).map { "\($0)" },
+                    DistributionCard(title: tr("按小时分布"), symbol: "clock", labels: (0..<24).map { "\($0)" },
                                      values: distribution.hours,
                                      format: metric.format)
-                    DistributionCard(title: "按星期分布", symbol: "calendar", labels: weekdays.map { "周" + $0 },
+                    DistributionCard(title: tr("按星期分布"), symbol: "calendar", labels: weekdays.map { tr("周") + $0 },
                                      values: distribution.weekdays,
                                      format: metric.format)
                         .frame(width: 320)
@@ -261,7 +261,7 @@ private func activityReadout(_ time: String, tokens: Int, requests: Int, amount:
         Text(time + " · ")
         RollingNumber(Fmt.tokens(tokens), value: Double(tokens))
         Text(" · ")
-        RollingNumber("\(requests) 次", value: Double(requests))
+        RollingNumber(tr("\(requests) 次"), value: Double(requests))
         Text(" · ")
         RollingNumber(Fmt.coveredMoney(amount), value: amount.entirelyUnpriced ? nil : amount.value)
     }.accessibilityElement(children: .combine)
@@ -270,11 +270,11 @@ private func activityReadout(_ time: String, tokens: Int, requests: Int, amount:
 struct HeatLegend: View {
     var body: some View {
         HStack(spacing: 3) {
-            Text("少").font(.mono(10)).foregroundStyle(.secondary)
+            Text(tr("少")).font(.mono(10)).foregroundStyle(.secondary)
             ForEach([0.0, 0.06, 0.25, 0.56, 1.0], id: \.self) { v in
                 RoundedRectangle(cornerRadius: 2).fill(heatColor(v, peak: 1)).frame(width: 10, height: 10)
             }
-            Text("多").font(.mono(10)).foregroundStyle(.secondary)
+            Text(tr("多")).font(.mono(10)).foregroundStyle(.secondary)
         }
     }
 }
@@ -288,7 +288,7 @@ struct HeatmapCanvas: View {
     var elapsed = Double.infinity
     static let cellH: CGFloat = 15
     private let labelWidth: CGFloat = 22
-    private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+    private let weekdays = [tr("一"), tr("二"), tr("三"), tr("四"), tr("五"), tr("六"), tr("日")]
 
     var body: some View {
         Canvas { ctx, size in
@@ -358,7 +358,7 @@ struct CalendarCanvas: View {
         Canvas { ctx, size in
             let c = Self.cell
             let w = columnWidth(for: size.width)
-            for (row, label) in [(0, "一"), (2, "三"), (4, "五"), (6, "日")] {
+            for (row, label) in [(0, tr("一")), (2, tr("三")), (4, tr("五")), (6, tr("日"))] {
                 ctx.draw(Text(label).font(.mono(9)).foregroundStyle(.secondary),
                          at: CGPoint(x: 8, y: top + CGFloat(row) * c + c / 2), anchor: .center)
             }
@@ -378,7 +378,7 @@ struct CalendarCanvas: View {
                 }
                 let month = cal.component(.month, from: day.date)
                 if row == 0, month != lastMonth, rect.minX + 20 < size.width {
-                    ctx.draw(Text("\(month)月").font(.mono(9)).foregroundStyle(.secondary),
+                    ctx.draw(Text(tr("\(month)月")).font(.mono(9)).foregroundStyle(.secondary),
                              at: CGPoint(x: rect.minX, y: 5), anchor: .leading)
                     lastMonth = month
                 }
@@ -427,7 +427,7 @@ struct DistributionCard: View {
                         RollingNumber(format(values[i]), value: values[i])
                     }.font(.mono(11, weight: .medium).monospacedDigit()).accessibilityElement(children: .combine)
                 } else if let p = peakIndex, values[p] > 0 {
-                    Text("高峰 \(labels[p])").font(.mono(11)).foregroundStyle(.secondary)
+                    Text(tr("高峰 \(labels[p])")).font(.mono(11)).foregroundStyle(.secondary)
                 }
             }
             Entrance(trigger: store.appliedRevision) { elapsed in
@@ -439,8 +439,8 @@ struct DistributionCard: View {
 
     private func chart(elapsed: Double) -> some View {
             Chart(labels.indices, id: \.self) { i in
-                BarMark(x: .value("时段", labels[i]),
-                        y: .value("值", values[i] * Motion.stagger(elapsed, index: i, count: labels.count)),
+                BarMark(x: .value(tr("时段"), labels[i]),
+                        y: .value(tr("值"), values[i] * Motion.stagger(elapsed, index: i, count: labels.count)),
                         width: .ratio(0.6))
                     .foregroundStyle(Palette.accent.opacity(selection == nil || selection == labels[i] ? 1 : 0.4))
                     .cornerRadius(2.5)

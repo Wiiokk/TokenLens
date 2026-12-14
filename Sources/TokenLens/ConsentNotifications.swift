@@ -25,14 +25,14 @@ struct CodexThreadButton: View {
                 }
             } label: {
                 if compact { Image(systemName: "arrow.up.forward.app") }
-                else { Label("回到 Codex", systemImage: "arrow.up.forward.app") }
+                else { Label(tr("回到 Codex"), systemImage: "arrow.up.forward.app") }
             }
             .controlSize(.small)
             .disabled(store.isDemo)
-            .accessibilityLabel("在 Codex 中打开此会话")
-            .help(store.isDemo ? "合成会话仅供预览" : "在 Codex 中打开此会话")
-            .alert("无法打开 Codex 会话", isPresented: $openFailed) { Button("好") {} }
-                message: { Text("可以从会话详情复制会话 ID，在原客户端继续。") }
+            .accessibilityLabel(tr("在 Codex 中打开此会话"))
+            .help(store.isDemo ? tr("合成会话仅供预览") : tr("在 Codex 中打开此会话"))
+            .alert(tr("无法打开 Codex 会话"), isPresented: $openFailed) { Button(tr("好")) {} }
+                message: { Text(tr("可以从会话详情复制会话 ID，在原客户端继续。")) }
         }
     }
 }
@@ -91,8 +91,8 @@ final class ConsentNotifications: NSObject, UNUserNotificationCenterDelegate {
         for signal in changes.new {
             let id = ConsentNoticeState.identifier(signal)
             let content = UNMutableNotificationContent()
-            content.title = signal.client.short + " 等你确认"
-            content.body = "打开会话查看待处理事项。"
+            content.title = signal.client.short + tr(" 等你确认")
+            content.body = tr("打开会话查看待处理事项。")
             content.userInfo = ["client": signal.client.rawValue, "session": signal.session]
             Task {
                 guard state.active.contains(id) else { return }
@@ -132,7 +132,7 @@ struct ConsentNotificationSetting: View {
     @ViewState private var notice = ""
 
     var body: some View {
-        Toggle("会话等你确认时发系统通知", isOn: Binding(get: { settings.consentNotificationsEnabled }, set: { enabled in
+        Toggle(tr("会话等你确认时发系统通知"), isOn: Binding(get: { settings.consentNotificationsEnabled }, set: { enabled in
             notice = ""
             if !enabled { settings.consentNotificationsEnabled = false; return }
             requesting = true
@@ -141,8 +141,8 @@ struct ConsentNotificationSetting: View {
                 do {
                     let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
                     settings.consentNotificationsEnabled = allowed
-                    if !allowed { notice = "请在系统设置 → 通知中允许 Token Lens 发送提醒。" }
-                } catch { notice = "未能开启系统通知：" + error.localizedDescription }
+                    if !allowed { notice = tr("请在系统设置 → 通知中允许 Token Lens 发送提醒。") }
+                } catch { notice = tr("未能开启系统通知：") + error.localizedDescription }
             }
         }))
         .disabled(requesting || store.isDemo)

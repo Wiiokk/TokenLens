@@ -26,7 +26,7 @@ enum UsageScope: Hashable, Sendable {
     var client: Client? { self == .antigravity ? .antigravity : nil }
     var label: String {
         switch self {
-        case .all: "全部来源"
+        case .all: tr("全部来源")
         case .vendor(let value): value.label
         case .antigravity: "Antigravity"
         }
@@ -72,11 +72,11 @@ struct CodexQuota: Equatable, Sendable, Codable {
         var fraction: Double { usedPercent / 100 }
         var remainingPercent: Double { max(0, 100 - usedPercent) }
         var label: String {
-            guard let minutes else { return id == "primary" ? "主额度" : "附加额度" }
-            if minutes == 10080 { return "每周额度" }
-            if minutes % 1440 == 0 { return "\(minutes / 1440) 天窗口" }
-            if minutes % 60 == 0 { return "\(minutes / 60) 小时窗口" }
-            return "\(minutes) 分钟窗口"
+            guard let minutes else { return id == "primary" ? tr("主额度") : tr("附加额度") }
+            if minutes == 10080 { return tr("每周额度") }
+            if minutes % 1440 == 0 { return tr("\(minutes / 1440) 天窗口") }
+            if minutes % 60 == 0 { return tr("\(minutes / 60) 小时窗口") }
+            return tr("\(minutes) 分钟窗口")
         }
         /// Concurrent writers can return the same reset with a one-second discrepancy.
         /// Compare to a fixed anchor so adjacent timestamps never chain across distinct cycles.
@@ -135,7 +135,7 @@ struct CodexQuota: Equatable, Sendable, Codable {
     }
 
     var planLabel: String {
-        guard let planType, !planType.isEmpty else { return "套餐未识别" }
+        guard let planType, !planType.isEmpty else { return tr("套餐未识别") }
         return planType.replacingOccurrences(of: "_", with: " ").capitalized
     }
     func stale(at now: Date) -> Bool { now.timeIntervalSince(observedAt) > 15 * 60 }

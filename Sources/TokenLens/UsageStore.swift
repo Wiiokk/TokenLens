@@ -139,7 +139,7 @@ struct SessionRow: Identifiable, Sendable {
     var duration: Double { active }
     /// First to last response, including days the session sat idle.
     var span: Double { end.timeIntervalSince(start) }
-    var clientName: String { client.rawValue }
+    var clientName: String { localizedLabel(client.rawValue) }
     var avgPrompt: Int { totals.avgPrompt }
 }
 
@@ -169,7 +169,7 @@ struct FeedItem: Identifiable, Sendable {
     var event: UsageEvent? = nil
     var total: Int { input + cacheRead + cacheWrite + output }
     var costValue: Double { cost ?? 0 }
-    var clientName: String { client.rawValue }
+    var clientName: String { localizedLabel(client.rawValue) }
     var kindName: String { kind.label }
     var hitRate: Double { prompt > 0 ? Double(cacheRead) / Double(prompt) : 0 }
     var latency: Double { Double(latencyMs ?? 0) / 1000 }
@@ -315,10 +315,10 @@ enum CapSource: Sendable {
     case none, hit, manual, official
     var label: String {
         switch self {
-        case .none: "未校准"
-        case .hit: "按上次触顶估算"
-        case .manual: "按手动校准估算"
-        case .official: "官方"
+        case .none: tr("未校准")
+        case .hit: tr("按上次触顶估算")
+        case .manual: tr("按手动校准估算")
+        case .official: tr("官方")
         }
     }
 }
@@ -350,7 +350,7 @@ struct PlanStatus: Sendable {
     var lastHit: LimitHit?
     var hits = 0
     var active: Bool { (plan != .api && plan != .auto) || officialAt != nil }
-    var label: String { officialAt != nil && (plan == .api || plan == .auto) ? "订阅额度" : plan.label }
+    var label: String { officialAt != nil && (plan == .api || plan == .auto) ? tr("订阅额度") : plan.label }
     /// How many months of subscription the API-equivalent usage this month is worth.
     var multiple: Double { monthlyPrice > 0 ? periodValue / monthlyPrice : 0 }
 }
@@ -580,14 +580,14 @@ final class UsageStore {
             if let saved { directQuotaSamples = saved }
             else {
                 directQuotaSamples = directQuotaSamples.filter { $0.root == root } + [result]
-                accountLimitFailure = (root, "已读取当前额度，本机历史保存失败")
+                accountLimitFailure = (root, tr("已读取当前额度，本机历史保存失败"))
             }
             quotaChanged()
         } catch {
             if settings.codexEnabled && root == quotaRoot && reader === quotaTail {
                 diagnostics?.accountRead(automatic: automatic, error: error)
                 quotaPolicy.finished(success: false, at: .now)
-                accountLimitFailure = (root, (error as? LimitReadError)?.errorDescription ?? "无法启动 Codex 或读取响应")
+                accountLimitFailure = (root, (error as? LimitReadError)?.errorDescription ?? tr("无法启动 Codex 或读取响应"))
             }
         }
     }
@@ -610,7 +610,7 @@ final class UsageStore {
     private(set) var plan = PlanStatus()
     private(set) var projectCatalog = ProjectCatalog()
     private(set) var projectJournal: ProjectJournal
-    let account = ClaudeAccount()
+    let account: ClaudeAccount
     /// `revision` once the snapshot it asked for is on screen; charts replay their entrance on this.
     private(set) var appliedRevision = 0
     private var appliedPricingRevision: Int?
@@ -662,6 +662,7 @@ final class UsageStore {
     @ObservationIgnored private let demo: Bool
 
     init(settings: AppSettings, demo: Bool = false, diagnostics: AppDiagnostics? = nil) {
+        self.account = ClaudeAccount(defaults: settings.defaults)
         self.diagnostics = diagnostics
         self.demo = demo
         self.settings = settings
@@ -1784,8 +1785,8 @@ final class UsageStore {
             }.count
             return report
         }
-        if let client = input.scope.client { result.scope = client.rawValue }
-        if demo { result.scope += " · 合成演示" }
+        if let client = input.scope.client { result.scope = localizedLabel(client.rawValue) }
+        if demo { result.scope += tr(" · 合成演示") }
         return Task.isCancelled ? nil : result
     }
 
@@ -1858,7 +1859,7 @@ final class UsageStore {
 
     func sessionTitle(_ id: String) -> String {
         let meta = metas[id]
-        return meta?.title ?? meta?.firstPrompt ?? "未命名会话"
+        return meta?.title ?? meta?.firstPrompt ?? tr("未命名会话")
     }
 
     // MARK: Export
@@ -1868,11 +1869,11 @@ final class UsageStore {
     }
 
     nonisolated static func writeSessions(_ rows: [SessionRow], currency: Currency, to sink: CSVWriter) throws {
-        try sink.line("会话,项目,分支,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,平均上下文,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数")
+        try sink.line(tr("会话,项目,分支,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,平均上下文,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数"))
         let df = ISO8601DateFormatter()
         for s in rows {
             let t = s.totals
-            let cells: [String] = [sink.alias(s.id, "会话", original: s.title), sink.alias(s.project, "项目"), sink.alias(s.branch ?? "", "分支"), s.client.rawValue, s.vendor.label,
+            let cells: [String] = [sink.alias(s.id, tr("会话"), original: s.title), sink.alias(s.project, tr("项目")), sink.alias(s.branch ?? "", tr("分支")), s.client.rawValue, s.vendor.label,
                                    s.models.joined(separator: " / "), df.string(from: s.start), df.string(from: s.end),
                                    "\(t.requests)", "\(t.input)", "\(t.cacheWrite)", "\(t.cacheRead)", "\(t.output)",
                                    "\(t.total)", "\(t.avgPrompt)", t.amount.entirelyUnpriced ? "" : String(format: "%.4f", t.cost),
@@ -1882,7 +1883,7 @@ final class UsageStore {
     }
 
     nonisolated static func csvDaily(_ buckets: [Bucket], unit: Calendar.Component, currency: Currency) -> String {
-        var lines = ["日期,请求,新输入,缓存写入,缓存读取,输出,总 Token,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数"]
+        var lines = [tr("日期,请求,新输入,缓存写入,缓存读取,输出,总 Token,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数")]
         let df = DateFormatter()
         df.dateFormat = unit == .hour ? "yyyy-MM-dd HH:00" : "yyyy-MM-dd"
         for b in buckets {
@@ -1913,11 +1914,11 @@ final class UsageStore {
     }
 
     nonisolated static func writeRequests<Rows: Sequence>(_ rows: Rows, currency: Currency, to sink: CSVWriter) throws where Rows.Element == FeedItem {
-        try sink.line("时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),推理强度,实际速度,请求速度,费用状态,已计费用(\(currency.rawValue))")
+        try sink.line(tr("时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),推理强度,实际速度,请求速度,费用状态,已计费用(\(currency.rawValue))"))
         let df = ISO8601DateFormatter()
         for r in rows {
             let cells: [String] = [df.string(from: r.date), r.kind.rawValue, r.client.rawValue, r.vendor.label, r.model,
-                                   sink.alias(r.sessionId, "会话"), sink.alias(r.project, "项目"), sink.alias(r.branch ?? "", "分支"), "\(r.prompt)", "\(r.input)", "\(r.cacheRead)",
+                                   sink.alias(r.sessionId, tr("会话")), sink.alias(r.project, tr("项目")), sink.alias(r.branch ?? "", tr("分支")), "\(r.prompt)", "\(r.input)", "\(r.cacheRead)",
                                    "\(r.cacheWrite)", "\(r.output)", "\(r.thinking)", "\(r.webCalls)",
                                    r.latencyMs.map(String.init) ?? "", r.event?.mode.effort ?? "", r.event?.mode.speed ?? "", r.event?.mode.requestedSpeed ?? "",
                                    r.charge.coverageLabel, r.cost.map { String(format: "%.5f", $0) } ?? ""]
@@ -2183,7 +2184,7 @@ final class UsageStore {
             let prev = rows[key]
             var amount = prev?.amount ?? PricedAmount()
             amount.add(costs[i])
-            let title = metas[e.sessionId]?.title ?? metas[e.sessionId]?.firstPrompt ?? "未命名会话"
+            let title = metas[e.sessionId]?.title ?? metas[e.sessionId]?.firstPrompt ?? tr("未命名会话")
             rows[key] = CompactionRow(id: "\(e.sessionId)|\(e.date.timeIntervalSince1970)", date: e.date, sessionId: e.sessionId,
                                          title: title, project: e.project, trigger: c?.trigger ?? "auto",
                                          preTokens: c?.preTokens ?? 0, postTokens: c?.postTokens ?? 0,
@@ -2366,7 +2367,7 @@ final class UsageStore {
         s.sessions = bySession.map { sid, v in
             let meta = metas[sid]
             let named = meta?.title.flatMap { $0 == "New session" ? nil : $0 }
-            let title = named ?? meta?.firstPrompt ?? (v.5 == .claudeCode ? "未命名会话" : v.5.rawValue + " 会话")
+            let title = named ?? meta?.firstPrompt ?? (v.5 == .claudeCode ? tr("未命名会话") : v.5.rawValue + tr(" 会话"))
             let models = v.4.sorted { (modelRank[$0] ?? 99) < (modelRank[$1] ?? 99) }.map(Pricing.displayName)
             return SessionRow(id: sid, title: title, project: v.3, branch: v.7, client: v.5, vendor: v.6,
                               start: v.1, end: v.2, totals: v.0, models: models, file: meta?.file,

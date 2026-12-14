@@ -23,18 +23,18 @@ struct AntigravityQuota: Codable, Equatable, Sendable {
             default: group ?? (id.hasPrefix("gemini-") ? "Gemini" : id.hasPrefix("3p-") ? "Claude / GPT" : nil)
             }
             let period: String? = switch window ?? id.split(separator: "-").last.map(String.init) {
-            case "weekly": "每周"
-            case "5h": "5 小时"
+            case "weekly": tr("每周")
+            case "5h": tr("5 小时")
             default: name ?? window
             }
             return [family, period ?? id].compactMap { $0 }.joined(separator: " · ")
         }
 
         var readout: String {
-            if disabled { return "已停用" }
-            if let fraction { return "剩余 " + Fmt.quotaPercentage(fraction) }
-            if let amount { return "剩余额度 " + amount.formatted() }
-            return "暂无读数"
+            if disabled { return tr("已停用") }
+            if let fraction { return tr("剩余 ") + Fmt.quotaPercentage(fraction) }
+            if let amount { return tr("剩余额度 ") + amount.formatted() }
+            return tr("暂无读数")
         }
 
         func isExpired(at now: Date) -> Bool { reset.map { $0 <= now } ?? false }
@@ -47,7 +47,7 @@ struct AntigravityQuota: Codable, Equatable, Sendable {
     // The usage command currently omits identity. Never borrow a prior status-line login.
     var accountKey: String? = nil
     var tier: String? = nil
-    var sourceLabel: String { source == .usageCommand ? "CLI 账户查询" : "CLI 状态栏快照" }
+    var sourceLabel: String { source == .usageCommand ? tr("CLI 账户查询") : tr("CLI 状态栏快照") }
     func isStale(at now: Date) -> Bool { !(0..<3600).contains(now.timeIntervalSince(observed)) }
 
     private static func account(_ raw: Any?) -> String? {

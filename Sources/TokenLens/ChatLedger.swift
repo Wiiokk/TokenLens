@@ -5,8 +5,8 @@ extension UsageEvent {
     var usesClaudeFast: Bool { mode.speed.map { $0 == "fast" } ?? fast }
 }
 
-/// Claude chat (claude.ai and the apps) keeps nothing on this machine and reports no token counts, so each reply
-/// is estimated from its length and stored here, one file per conversation. Only numbers and the title are kept.
+/// Opt-in Claude chat estimates. Store the title, model, turn and conversation IDs,
+/// timestamps and counts per conversation. Do not persist message bodies.
 struct ChatLedger {
     // The older shared folder has no reliable owner. Leave it untouched and resync
     // into the authenticated scope instead of assigning its contents to the next login.
@@ -19,7 +19,12 @@ struct ChatLedger {
         directory = root.appending(path: scope, directoryHint: .isDirectory)
     }
 
-    static var isEnabled: Bool { UserDefaults.standard.object(forKey: "chatEnabled") as? Bool ?? true }
+    static func isEnabled(in defaults: UserDefaults) -> Bool {
+        // Signing in to check the plan does not grant permission to download conversations.
+        guard let value = defaults.object(forKey: "chatEnabled") as? NSNumber,
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+        return value.boolValue
+    }
 
     func loadIndex() -> [String: String] {
         (try? Data(contentsOf: indexFile)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
@@ -148,7 +153,7 @@ struct ChatLedger {
             guard let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
                   let id = row["id"] as? String, let at = row["at"] as? Double, let conv = row["conv"] as? String else { continue }
             let model = row["model"] as? String ?? "claude-unknown"
-            var e = UsageEvent(date: Date(timeIntervalSince1970: at), sessionId: conv, project: "Claude 对话", model: model,
+            var e = UsageEvent(date: Date(timeIntervalSince1970: at), sessionId: conv, project: tr("Claude 对话"), model: model,
                                vendor: Vendor.detect(model: model, hint: .anthropic), client: .chat,
                                input: row["in"] as? Int ?? 0, output: row["out"] as? Int ?? 0, write5m: 0, write1h: 0,
                                cacheRead: row["read"] as? Int ?? 0, fast: false)

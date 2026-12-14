@@ -131,20 +131,20 @@ private struct UsagePlot: View, Animatable {
         let axis = series.axisTicks
         Chart {
             if mode == .cumulative {
-                AreaPlot(data, x: .value("时段", \.x), y: .value("累计 Token", \.total))
+                AreaPlot(data, x: .value(tr("时段"), \.x), y: .value(tr("累计 Token"), \.total))
                     .interpolationMethod(.monotone)
                     .foregroundStyle(LinearGradient(colors: [tone.opacity(0.30 * phase.axisOpacity), tone.opacity(0.02 * phase.axisOpacity)],
                                                     startPoint: .top, endPoint: .bottom))
-                LinePlot(data, x: .value("时段", \.x), y: .value("累计 Token", \.total))
+                LinePlot(data, x: .value(tr("时段"), \.x), y: .value(tr("累计 Token"), \.total))
                     .interpolationMethod(.monotone)
                     .foregroundStyle(tone.opacity(phase.axisOpacity)).lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 if let last = data.last {
-                    PointMark(x: .value("末次", last.x), y: .value("累计 Token", last.total))
+                    PointMark(x: .value(tr("末次"), last.x), y: .value(tr("累计 Token"), last.total))
                         .foregroundStyle(tone.opacity(phase.axisOpacity)).symbolSize(22)
                 }
             } else {
                 // The overlay draws the same bars at both ends of the animation.
-                RuleMark(y: .value("基线", 0)).foregroundStyle(.clear)
+                RuleMark(y: .value(tr("基线"), 0)).foregroundStyle(.clear)
             }
         }
         .chartXScale(domain: 0...Double(max(1, data.count)), range: .plotDimension(padding: 0))
@@ -186,7 +186,7 @@ private struct UsagePlot: View, Animatable {
         }
         .padding(.bottom, 17)
         .transaction { $0.animation = nil }
-        .accessibilityLabel(mode == .cumulative ? "累计 Token 走势与分时新增柱图" : (hourly ? "每小时 Token 用量" : "每日 Token 用量"))
+        .accessibilityLabel(mode == .cumulative ? tr("累计 Token 走势与分时新增柱图") : (hourly ? tr("每小时 Token 用量") : tr("每日 Token 用量")))
     }
 }
 
@@ -249,15 +249,15 @@ private struct CumulativeCursor: View {
                             Text(row.date, format: hourly ? .dateTime.hour().minute() : .dateTime.month().day().weekday())
                             Spacer()
                             if locked != nil { Image(systemName: "pin.fill").foregroundStyle(tone) }
-                            Text("\(mode == .cumulative ? row.totalRequests : row.requests) 次").foregroundStyle(.secondary)
+                            Text(tr("\(mode == .cumulative ? row.totalRequests : row.requests) 次")).foregroundStyle(.secondary)
                         }.font(.mono(10, weight: .medium))
                         if mode == .cumulative {
-                            value("累计 Token", Fmt.exact(row.total), color: tone)
-                            value("累计金额", Fmt.coveredMoney(row.accumulated, approximate: true))
-                            value(hourly ? "本小时新增" : "当日新增", Fmt.exact(row.added))
+                            value(tr("累计 Token"), Fmt.exact(row.total), color: tone)
+                            value(tr("累计金额"), Fmt.coveredMoney(row.accumulated, approximate: true))
+                            value(hourly ? tr("本小时新增") : tr("当日新增"), Fmt.exact(row.added))
                         } else {
-                            value(hourly ? "本小时 Token" : "当日 Token", Fmt.exact(row.added), color: tone)
-                            value("时段金额", Fmt.coveredMoney(row.amount, approximate: true))
+                            value(hourly ? tr("本小时 Token") : tr("当日 Token"), Fmt.exact(row.added), color: tone)
+                            value(tr("时段金额"), Fmt.coveredMoney(row.amount, approximate: true))
                         }
                     }
                     .frame(width: box)
@@ -292,12 +292,12 @@ private struct CumulativeCursor: View {
                 return .handled
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(mode == .cumulative ? "累计走势读数" : (hourly ? "每小时读数" : "每日读数"))
+            .accessibilityLabel(mode == .cumulative ? tr("累计走势读数") : (hourly ? tr("每小时读数") : tr("每日读数")))
             .accessibilityValue(current.map {
                 let point = data[$0]
                 let date = point.date.formatted(hourly ? .dateTime.hour().minute() : .dateTime.month().day())
                 return "\(date)，\(Fmt.exact(point.tokens(for: mode))) Token"
-            } ?? "尚未选择时段")
+            } ?? tr("尚未选择时段"))
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: _ = move(forward: true)

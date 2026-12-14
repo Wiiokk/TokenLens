@@ -13,17 +13,17 @@ struct WeeklyReportSheet: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text("你的用量周报").font(.mono(17, weight: .semibold))
+                Text(tr("你的用量周报")).font(.mono(17, weight: .semibold))
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             HStack(spacing: 15) {
-                Toggle("项目名称", isOn: $privacy.projects).interactionMotion(value: privacy.projects)
-                Toggle("会话标题", isOn: $privacy.sessions).interactionMotion(value: privacy.sessions)
-                Toggle("金额", isOn: $privacy.amounts).interactionMotion(value: privacy.amounts)
+                Toggle(tr("项目名称"), isOn: $privacy.projects).interactionMotion(value: privacy.projects)
+                Toggle(tr("会话标题"), isOn: $privacy.sessions).interactionMotion(value: privacy.sessions)
+                Toggle(tr("金额"), isOn: $privacy.amounts).interactionMotion(value: privacy.amounts)
                 Spacer()
-                Button("保存 PNG…", action: save).buttonStyle(.glassProminent).disabled(report == nil)
-                    .help("图片保存在本机，不含文件路径或对话正文")
+                Button(tr("保存 PNG…"), action: save).buttonStyle(.glassProminent).disabled(report == nil)
+                    .help(tr("图片保存在本机，不含文件路径或对话正文"))
             }.font(.mono(11)).toggleStyle(.checkbox)
             if let report {
                 ScrollView {
@@ -32,10 +32,10 @@ struct WeeklyReportSheet: View {
                         .padding(.bottom, 6)
                 }
             } else {
-                ProgressView("正在生成周报…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(tr("正在生成周报…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if saved {
-                Text("已保存").font(.mono(10)).foregroundStyle(Palette.accent)
+                Text(tr("已保存")).font(.mono(10)).foregroundStyle(Palette.accent)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
@@ -46,8 +46,8 @@ struct WeeklyReportSheet: View {
             guard let current = await store.weeklyReport(), !Task.isCancelled else { return }
             report = current
         }
-        .alert("无法保存周报", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("好") { error = nil }
+        .alert(tr("无法保存周报"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button(tr("好")) { error = nil }
         } message: { Text(error ?? "") }
     }
 
@@ -55,7 +55,7 @@ struct WeeklyReportSheet: View {
         guard let frozen = report else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "TokenLens-周报-\(frozen.generatedAt.formatted(.iso8601.year().month().day().dateSeparator(.dash))).png"
+        panel.nameFieldStringValue = tr("TokenLens-周报-\(frozen.generatedAt.formatted(.iso8601.year().month().day().dateSeparator(.dash))).png")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try ReportRenderer.png(report: frozen, privacy: privacy, dark: scheme == .dark).write(to: url, options: .atomic)
@@ -86,7 +86,7 @@ struct WeeklyReportCard: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("TOKEN LENS").font(.system(size: 12, weight: .bold, design: .monospaced)).tracking(3).foregroundStyle(accent)
-                    Text("活跃 \(report.days.filter { $0.tokens > 0 }.count) 天 · \(report.milestoneCount) 个项目里程碑")
+                    Text(tr("活跃 \(report.days.filter { $0.tokens > 0 }.count) 天 · \(report.milestoneCount) 个项目里程碑"))
                         .font(.system(size: 22, weight: .semibold))
                 }
                 Spacer()
@@ -100,39 +100,39 @@ struct WeeklyReportCard: View {
             Rectangle().fill(accent.opacity(0.35)).frame(height: 1)
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("总用量 / TOKENS").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(muted)
+                    Text(tr("总用量 / TOKENS")).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(muted)
                     Text(Fmt.tokens(report.totals.total)).font(.system(size: 38, weight: .semibold, design: .monospaced)).tracking(-2)
                     Text(report.comparison).font(.system(size: 11, design: .monospaced)).foregroundStyle(accent)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 9) {
-                    reportStat("请求", "\(report.totals.requests) 次")
-                    reportStat("缓存读取占输入", report.totals.input + report.totals.cacheWrite + report.totals.cacheRead > 0 ? Fmt.percent(report.totals.hitRate) : "—")
+                    reportStat(tr("请求"), tr("\(report.totals.requests) 次"))
+                    reportStat(tr("缓存读取占输入"), report.totals.input + report.totals.cacheWrite + report.totals.cacheRead > 0 ? Fmt.percent(report.totals.hitRate) : "—")
                     if report.previous.promptSum > 0 && report.totals.promptSum > 0 {
-                        reportStat("命中率变化", String(format: "%+.1f 个百分点", 100 * (report.totals.hitRate - report.previous.hitRate)))
-                    } else if let hour = report.busiestHour { reportStat("最活跃时段", String(format: "%02d:00–%02d:00", hour, hour + 1)) }
-                    if let money = presentation.money { reportStat("API 等价", money) }
+                        reportStat(tr("命中率变化"), String(format: tr("%+.1f 个百分点"), 100 * (report.totals.hitRate - report.previous.hitRate)))
+                    } else if let hour = report.busiestHour { reportStat(tr("最活跃时段"), String(format: "%02d:00–%02d:00", hour, hour + 1)) }
+                    if let money = presentation.money { reportStat(tr("API 等价"), money) }
                 }
             }
             dailyChart
             HStack(alignment: .top, spacing: 28) {
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionLabel("主要项目", english: "PROJECTS")
-                    if presentation.projectLines.isEmpty { Text("暂无项目记录").foregroundStyle(muted) }
+                    sectionLabel(tr("主要项目"), english: "PROJECTS")
+                    if presentation.projectLines.isEmpty { Text(tr("暂无项目记录")).foregroundStyle(muted) }
                     ForEach(Array(presentation.projectLines.enumerated()), id: \.offset) { _, line in
                         Text(line).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionLabel("主要会话", english: "SESSIONS")
-                    if presentation.sessionLines.isEmpty { Text("暂无会话记录").foregroundStyle(muted) }
+                    sectionLabel(tr("主要会话"), english: "SESSIONS")
+                    if presentation.sessionLines.isEmpty { Text(tr("暂无会话记录")).foregroundStyle(muted) }
                     ForEach(Array(presentation.sessionLines.enumerated()), id: \.offset) { _, line in
                         Text(line).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.font(.system(size: 11, design: .monospaced))
             VStack(alignment: .leading, spacing: 12) {
-                sectionLabel("模型构成", english: "MODELS")
+                sectionLabel(tr("模型构成"), english: "MODELS")
                 ForEach(Array(report.models.enumerated()), id: \.offset) { index, model in
                     HStack(spacing: 10) {
                         Text(model.name).frame(width: 190, alignment: .leading).lineLimit(1).truncationMode(.middle)
@@ -150,13 +150,13 @@ struct WeeklyReportCard: View {
             }
             Rectangle().fill(ink.opacity(0.1)).frame(height: 1)
             VStack(alignment: .leading, spacing: 5) {
-                Text("仅统计本机可读记录 · 用量包含缓存与后台记录 · API 等价金额并非订阅账单")
+                Text(tr("仅统计本机可读记录 · 用量包含缓存与后台记录 · API 等价金额并非订阅账单"))
                 if report.directWebCalls > 0 {
                     let verifiedFee = Fmt.billingMoney(Double(report.directWebCalls) * PriceBook.deepSeekSearchRate, currency: .cny)
-                    Text("独立搜索与抓取 · 已核对 \(report.directWebCalls) 次" + (presentation.privacy.amounts ? " · " + verifiedFee : ""))
+                    Text(tr("独立搜索与抓取 · 已核对 \(report.directWebCalls) 次") + (presentation.privacy.amounts ? " · " + verifiedFee : ""))
                 }
-                if report.totals.unpriced > 0 { Text("\(report.totals.unpriced) 条金额待核 · 已知分项已计入") }
-                Text("生成于 " + report.generatedAt.formatted(.dateTime.year().month().day().hour().minute())
+                if report.totals.unpriced > 0 { Text(tr("\(report.totals.unpriced) 条金额待核 · 已知分项已计入")) }
+                Text(tr("生成于 ") + report.generatedAt.formatted(.dateTime.year().month().day().hour().minute())
                      + " · " + TimeZone.current.identifier)
             }.font(.system(size: 9, design: .monospaced)).foregroundStyle(muted)
         }
@@ -173,7 +173,7 @@ struct WeeklyReportCard: View {
     private var dailyChart: some View {
         let peak = max(1, report.days.map(\.tokens).max() ?? 1)
         return VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("每日用量", english: "DAILY")
+            sectionLabel(tr("每日用量"), english: "DAILY")
             HStack(alignment: .bottom, spacing: 16) {
                 ForEach(Array(report.days.enumerated()), id: \.offset) { _, day in
                     VStack(spacing: 8) {

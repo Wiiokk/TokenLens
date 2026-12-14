@@ -58,22 +58,22 @@ struct ClientFilterPicker: View {
     }
 
     private var picker: some View {
-        Picker("工具", selection: $client) {
-            Text("全部工具").tag(Client?.none)
+        Picker(tr("工具"), selection: $client) {
+            Text(tr("全部工具")).tag(Client?.none)
             ForEach(choices, id: \.self) { Text($0.short).tag(Client?.some($0)) }
         }
-        .labelsHidden().accessibilityLabel("筛选工具")
+        .labelsHidden().accessibilityLabel(tr("筛选工具"))
     }
 
     var body: some View {
         if let fixed = store.scope.client ?? (choices.count == 1 && client == nil ? choices.first : nil) {
             Label(fixed.short, systemImage: fixed.symbol).foregroundStyle(.secondary)
         } else if choices.isEmpty {
-            Text("全部工具").foregroundStyle(.secondary)
+            Text(tr("全部工具")).foregroundStyle(.secondary)
         } else {
             ViewThatFits(in: .horizontal) {
-                GlassSegments("筛选工具", selection: $client, values: [nil] + choices.map(Optional.some)) {
-                    $0?.short ?? "全部工具"
+                GlassSegments(tr("筛选工具"), selection: $client, values: [nil] + choices.map(Optional.some)) {
+                    $0?.short ?? tr("全部工具")
                 }.fixedSize()
                 picker.pickerStyle(.menu).fixedSize()
             }

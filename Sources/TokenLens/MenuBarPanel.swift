@@ -33,14 +33,14 @@ struct MenuBarPanel: View {
                                 todayBlock
                                 vendorBar
                             } else {
-                                emptyState("正在读取" + store.scope.label + "今日用量", symbol: "chart.bar")
+                                emptyState(tr("正在读取") + store.scope.label + tr("今日用量"), symbol: "chart.bar")
                             }
                         }
                         panelSection {
                             if pulseMatchesScope {
                                 liveBlock
                             } else {
-                                Text("正在读取 " + store.scope.label + " 实时用量")
+                                Text(tr("正在读取 ") + store.scope.label + tr(" 实时用量"))
                                     .font(.mono(10)).foregroundStyle(.secondary).frame(minHeight: 29)
                             }
                         }
@@ -96,11 +96,11 @@ struct MenuBarPanel: View {
         let sessions = scopedSessions
         if sessions.isEmpty {
             let loading = (store.scope == .all || store.scope == .vendor(.openai)) && store.readingCodexSessions
-            Label(loading ? "正在读取会话" : store.scope.label + " · 暂无活动会话", systemImage: "terminal")
+            Label(loading ? tr("正在读取会话") : store.scope.label + tr(" · 暂无活动会话"), systemImage: "terminal")
                 .font(.mono(10)).foregroundStyle(.secondary)
         } else {
             ConsentList(openSession: openSession, scrollsInternally: false,
-                        title: "运行中的会话 · " + store.scope.label, visibleSessions: sessions)
+                        title: tr("运行中的会话 · ") + store.scope.label, visibleSessions: sessions)
         }
     }
 
@@ -110,15 +110,15 @@ struct MenuBarPanel: View {
         case .chatgpt: codexPlanBlock
         case .claude:
             if store.plan.active { planBlock }
-            else { emptyState("暂无 Claude 套餐额度", symbol: "gauge.with.dots.needle.50percent") }
+            else { emptyState(tr("暂无 Claude 套餐额度"), symbol: "gauge.with.dots.needle.50percent") }
         case .antigravity:
             AntigravityAllowance(showsHistory: false)
         case .deepseek:
             HStack {
-                sectionTitle("DeepSeek 余额", trailing: settings.deepSeekBalanceAt?.formatted(date: .omitted, time: .shortened))
+                sectionTitle(tr("DeepSeek 余额"), trailing: settings.deepSeekBalanceAt?.formatted(date: .omitted, time: .shortened))
                 if settings.hasDeepSeekKey {
                     Button { Task { await settings.refreshDeepSeekBalance() } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.borderless).disabled(settings.refreshingDeepSeekBalance).accessibilityLabel("刷新 DeepSeek 余额")
+                        .buttonStyle(.borderless).disabled(settings.refreshingDeepSeekBalance).accessibilityLabel(tr("刷新 DeepSeek 余额"))
                 }
             }
             if let balance = settings.deepSeekBalance, !balance.balance_infos.isEmpty {
@@ -130,7 +130,7 @@ struct MenuBarPanel: View {
                     }.font(.mono(13))
                 }
             } else if settings.deepSeekError == nil {
-                emptyState(settings.hasDeepSeekKey ? "暂无余额读数" : "可在设置中添加 DeepSeek API Key", symbol: "creditcard")
+                emptyState(settings.hasDeepSeekKey ? tr("暂无余额读数") : tr("可在设置中添加 DeepSeek API Key"), symbol: "creditcard")
             }
             if let error = settings.deepSeekError { emptyState(error, symbol: "exclamationmark.circle") }
         }
@@ -159,21 +159,21 @@ struct MenuBarPanel: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("打开 Token Lens 控制台")
-            .help("打开控制台")
+            .accessibilityLabel(tr("打开 Token Lens 控制台"))
+            .help(tr("打开控制台"))
             if let first = waiting.first {
                 Button {
                     if waiting.count == 1 { openSession(first.destination) }
                     else { showSessions() }
                 } label: {
-                    Label(waiting.count == 1 ? "等你确认" : "\(waiting.count) 个待确认",
+                    Label(waiting.count == 1 ? tr("等你确认") : tr("\(waiting.count) 个待确认"),
                           systemImage: "hand.raised.fill")
                         .font(.mono(10, weight: .semibold))
                         .foregroundStyle(Palette.warning)
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .accessibilityHint("打开待确认的会话")
+                .accessibilityHint(tr("打开待确认的会话"))
             } else {
                 // An explicit timeline may replay its previous entry when the popover reopens.
                 // Schedule the next boundary, but always evaluate the badge against the wall clock.
@@ -195,32 +195,32 @@ struct MenuBarPanel: View {
                 .layoutPriority(-1)
             }
             Menu {
-                Button("打开 Token Lens") { open() }.keyboardShortcut("o")
-                Button(store.scope == .all ? "仅看 " + settings.homeProvider.label : "查看全部来源合计") {
+                Button(tr("打开 Token Lens")) { open() }.keyboardShortcut("o")
+                Button(store.scope == .all ? tr("仅看 ") + settings.homeProvider.label : tr("查看全部来源合计")) {
                     store.selectScope(store.scope == .all ? settings.homeProvider.scope : .all)
                 }
-                Button(store.isLoading ? "正在读取记录…" : "刷新本机记录") { Task { await store.reload() } }
+                Button(store.isLoading ? tr("正在读取记录…") : tr("刷新本机记录")) { Task { await store.reload() } }
                     .keyboardShortcut("r").disabled(store.isLoading)
-                    .help("重新扫描本机日志，不会主动请求新的服务端额度")
+                    .help(tr("重新扫描本机日志，不会主动请求新的服务端额度"))
                 if settings.homeProvider == .chatgpt, settings.codexEnabled {
-                    Button(store.readingAccountLimits ? "正在核对账户额度…" : "核对账户额度") {
+                    Button(store.readingAccountLimits ? tr("正在核对账户额度…") : tr("核对账户额度")) {
                         Task { await store.refreshAccountLimits() }
                     }.disabled(store.readingAccountLimits || store.isDemo)
                 }
-                Button("设置…") {
+                Button(tr("设置…")) {
                     if let onSettings { onSettings() } else { NSApp.activate(); openSettings() }
                 }.keyboardShortcut(",")
-                Button("检查更新…") { SoftwareUpdatePanel.show() }
+                Button(tr("检查更新…")) { SoftwareUpdatePanel.show() }
                 Divider()
-                Button("退出 Token Lens") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                Button(tr("退出 Token Lens")) { NSApp.terminate(nil) }.keyboardShortcut("q")
             } label: {
                 Image(systemName: "ellipsis.circle").font(.system(size: 14))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .accessibilityLabel("菜单栏操作")
-            .help("打开、刷新、设置、检查更新、退出")
+            .accessibilityLabel(tr("菜单栏操作"))
+            .help(tr("打开、刷新、设置、检查更新、退出"))
         }
     }
 
@@ -240,7 +240,7 @@ struct MenuBarPanel: View {
         .padding(2)
         .lensSurface(in: Capsule())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("切换用量来源")
+        .accessibilityLabel(tr("切换用量来源"))
     }
 
     // MARK: Today
@@ -251,7 +251,7 @@ struct MenuBarPanel: View {
         let yesterday = store.lastWeek.dropLast().last?.totals
         return HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("今日 Token · " + store.scope.label).font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
+                Text(tr("今日 Token · ") + store.scope.label).font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     RollingNumber(store.boost.enabled ? Fmt.tokens(t.total) : number, value: Double(t.total), counting: Fmt.compact)
                         .font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
@@ -261,16 +261,16 @@ struct MenuBarPanel: View {
                 }
                 // A whole day vs part of today reads as a drop every morning; show yesterday's total instead.
                 if let y = yesterday, y.total > 0 {
-                    RollingNumber("昨天 " + Fmt.tokens(y.total) + " · " + Fmt.coveredMoney(y))
+                    RollingNumber(tr("昨天 ") + Fmt.tokens(y.total) + " · " + Fmt.coveredMoney(y))
                         .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
             Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 3) {
-                stat("费用", Fmt.coveredMoney(t), t.amount.entirelyUnpriced ? nil : t.cost) { Fmt.coveredMoney(t, value: $0) }
-                stat("请求", "\(t.requests) 次", Double(t.requests)) { String(Int($0.rounded())) + " 次" }
-                stat("命中", Fmt.percent(t.hitRate, digits: 0), t.hitRate) { Fmt.percent($0, digits: 0) }
-                stat("节省", Fmt.coveredMoney(t, value: t.saved), t.amount.entirelyUnpriced ? nil : t.saved) { Fmt.coveredMoney(t, value: $0) }
+                stat(tr("费用"), Fmt.coveredMoney(t), t.amount.entirelyUnpriced ? nil : t.cost) { Fmt.coveredMoney(t, value: $0) }
+                stat(tr("请求"), tr("\(t.requests) 次"), Double(t.requests)) { String(Int($0.rounded())) + tr(" 次") }
+                stat(tr("命中"), Fmt.percent(t.hitRate, digits: 0), t.hitRate) { Fmt.percent($0, digits: 0) }
+                stat(tr("节省"), Fmt.coveredMoney(t, value: t.saved), t.amount.entirelyUnpriced ? nil : t.saved) { Fmt.coveredMoney(t, value: $0) }
             }
         }
     }
@@ -309,7 +309,7 @@ struct MenuBarPanel: View {
         let total = parts.reduce(0) { $0 + $1.1 }
         return VStack(alignment: .leading, spacing: 4) {
             if parts.isEmpty {
-                emptyState("今天还没有来源记录", symbol: "chart.bar")
+                emptyState(tr("今天还没有来源记录"), symbol: "chart.bar")
             } else {
                 sourceMeter(parts, total: total)
                 ForEach(parts, id: \.0) { vendor, tokens in
@@ -345,11 +345,11 @@ struct MenuBarPanel: View {
                                 if report.id == reports.first?.id {
                                     Button { quotaDetails.toggle() } label: {
                                         Image(systemName: quotaDetails ? "chevron.up" : "chevron.down")
-                                    }.buttonStyle(.plain).accessibilityLabel(quotaDetails ? "收起额度详情" : "展开额度详情")
+                                    }.buttonStyle(.plain).accessibilityLabel(quotaDetails ? tr("收起额度详情") : tr("展开额度详情"))
                                 }
                             }
                             if report.snapshot.windows.isEmpty {
-                                Text("未返回有效窗口").font(.mono(10)).foregroundStyle(.secondary)
+                                Text(tr("未返回有效窗口")).font(.mono(10)).foregroundStyle(.secondary)
                             } else {
                                 // Retain every reported window and wrap extra pools inside the popover.
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 154), spacing: 10, alignment: .topLeading)],
@@ -365,7 +365,7 @@ struct MenuBarPanel: View {
                 }
                 .interactionMotion(value: quotaDetails)
             } else {
-                emptyState(settings.codexEnabled ? "暂无 Codex 额度快照" : "Codex 数据源已停用",
+                emptyState(settings.codexEnabled ? tr("暂无 Codex 额度快照") : tr("Codex 数据源已停用"),
                            symbol: "gauge.with.dots.needle.50percent")
             }
         }
@@ -374,12 +374,12 @@ struct MenuBarPanel: View {
     private var planBlock: some View {
         let p = store.plan
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("CLAUDE " + p.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本期 %.1f× 订阅费", p.multiple) : nil, numeric: p.multiple)
+            sectionTitle("CLAUDE " + p.label.uppercased(), trailing: p.multiple >= 1 ? String(format: tr("本期 %.1f× 订阅费"), p.multiple) : nil, numeric: p.multiple)
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 ClaudePaceGroup { session, weekly in
                     HStack(alignment: .top, spacing: 12) {
-                        gauge("5 小时", p.session, pace: session, now: max(.now, context.date))
-                        gauge("本周", p.week, pace: weekly, now: max(.now, context.date))
+                        gauge(tr("5 小时"), p.session, pace: session, now: max(.now, context.date))
+                        gauge(tr("本周"), p.week, pace: weekly, now: max(.now, context.date))
                     }
                 }
             }
@@ -396,20 +396,20 @@ struct MenuBarPanel: View {
                 if let remaining, !expired {
                     RollingNumber(Fmt.quotaPercentage(remaining), value: remaining, counting: Fmt.quotaPercentage)
                         .font(.mono(17, weight: .semibold)).monospacedDigit()
-                    Text(w?.source == .official ? "实测剩余" : "估余").font(.mono(10)).foregroundStyle(.secondary)
+                    Text(w?.source == .official ? tr("实测剩余") : tr("估余")).font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
             if expired {
-                Text("待更新").font(.mono(10)).foregroundStyle(.secondary)
+                Text(tr("待更新")).font(.mono(10)).foregroundStyle(.secondary)
             } else if let remaining {
                 MeterBar(fraction: remaining, color: remaining <= 0.1 ? Palette.critical :
                     (remaining <= 0.3 ? Palette.warning : StatusDot.labelColor), height: 3)
-                let resetLabel = w?.source == .official && store.plan.officialFromDesktop ? "预计重置 " : "重置 "
-                Text(w?.end.map { resetLabel + Fmt.quotaResetText($0) } ?? "重置时间未上报")
+                let resetLabel = w?.source == .official && store.plan.officialFromDesktop ? tr("预计重置 ") : tr("重置 ")
+                Text(w?.end.map { resetLabel + Fmt.quotaResetText($0) } ?? tr("重置时间未上报"))
                     .font(.mono(10)).foregroundStyle(.secondary)
                 if w?.source == .official { ClaudePaceReadout(pace: pace, compact: true) }
             } else {
-                Text(w != nil ? "仅本机记录" : store.plan.officialAt == nil ? "暂无活动" : "未上报")
+                Text(w != nil ? tr("仅本机记录") : store.plan.officialAt == nil ? tr("暂无活动") : tr("未上报"))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
         }
@@ -428,7 +428,7 @@ struct MenuBarPanel: View {
         let reading = LiveReading(last: p.last, boost: store.boost)
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("速率 · " + (store.scope.label)).font(.mono(10)).foregroundStyle(.secondary)
+                Text(tr("速率 · ") + (store.scope.label)).font(.mono(10)).foregroundStyle(.secondary)
                 HStack(spacing: 3) {
                     RollingNumber(Fmt.tokens(p.ratePerMinute) + "/min", value: Double(p.ratePerMinute),
                                   counting: { Fmt.tokens(Int($0.rounded())) + "/min" })
@@ -439,10 +439,10 @@ struct MenuBarPanel: View {
             .fixedSize(horizontal: true, vertical: false)
             Sparkline(values: p.perMinute).frame(height: 24)
             VStack(alignment: .trailing, spacing: 2) {
-                FittingModelName(name: reading.model ?? "暂无请求").font(.mono(10.5, weight: .medium))
+                FittingModelName(name: reading.model ?? tr("暂无请求")).font(.mono(10.5, weight: .medium))
                 TimelineView(.periodic(from: reading.date ?? .now, by: reading.interval)) { _ in
                     let age = reading.date == nil ? "" : reading.age(at: .now) + " · "
-                    Text(age + "\(p.requestsLastHour) 次/时")
+                    Text(age + tr("\(p.requestsLastHour) 次/时"))
                         .font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -455,9 +455,9 @@ struct MenuBarPanel: View {
 
     @ViewBuilder private var trendSummary: some View {
         if pulseMatchesScope { weekBlock }
-        else { emptyState("正在读取" + store.scope.label + "近 7 天用量", symbol: "chart.bar") }
+        else { emptyState(tr("正在读取") + store.scope.label + tr("近 7 天用量"), symbol: "chart.bar") }
         if pulseMatchesScope && store.pricingIsCurrent { monthBlock }
-        else { Text("正在更新本月费用").font(.caption).foregroundStyle(.secondary) }
+        else { Text(tr("正在更新本月费用")).font(.caption).foregroundStyle(.secondary) }
     }
 
     private var weekBlock: some View {
@@ -467,12 +467,12 @@ struct MenuBarPanel: View {
         let weekTokens = store.lastWeek.reduce(0) { $0 + $1.tokens }
         let weekAmount = store.lastWeek.reduce(into: PricedAmount()) { $0.merge($1.totals.amount) }
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("近 7 天 · " + store.scope.label, trailing: Fmt.tokens(weekTokens) + " · " + Fmt.coveredMoney(weekAmount), numeric: Double(weekTokens))
+            sectionTitle(tr("近 7 天 · ") + store.scope.label, trailing: Fmt.tokens(weekTokens) + " · " + Fmt.coveredMoney(weekAmount), numeric: Double(weekTokens))
             Chart(store.lastWeek) { b in
                 ForEach(Vendor.allCases) { v in
                     if let tokens = b.tokensByVendor[v], tokens > 0 {
-                        BarMark(x: .value("日", b.date, unit: .day), y: .value("Token", tokens), width: .ratio(0.55))
-                            .foregroundStyle(by: .value("来源", v.label))
+                        BarMark(x: .value(tr("日"), b.date, unit: .day), y: .value("Token", tokens), width: .ratio(0.55))
+                            .foregroundStyle(by: .value(tr("来源"), v.label))
                             .cornerRadius(2)
                     }
                 }
@@ -496,16 +496,16 @@ struct MenuBarPanel: View {
         let budget = global ? settings.monthlyBudget : 0
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("本月 · " + store.scope.label).font(.mono(10)).foregroundStyle(.secondary)
+                Text(tr("本月 · ") + store.scope.label).font(.mono(10)).foregroundStyle(.secondary)
                 RollingNumber(Fmt.coveredMoney(m.amount), value: m.amount.entirelyUnpriced ? nil : m.spent).font(.mono(12, weight: .semibold)).monospacedDigit()
                 if budget > 0 {
                     RollingNumber("/ " + Fmt.money(budget, digits: 0), value: budget).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let forecast = m.forecast {
-                    RollingNumber("月底预计 " + Fmt.money(forecast), value: forecast).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
+                    RollingNumber(tr("月底预计 ") + Fmt.money(forecast), value: forecast).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 } else if m.amount.unpriced > 0 {
-                    RollingNumber("\(m.amount.unpriced) 条待核", value: Double(m.amount.unpriced)).font(.mono(10)).foregroundStyle(.secondary)
+                    RollingNumber(tr("\(m.amount.unpriced) 条待核"), value: Double(m.amount.unpriced)).font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
             if budget > 0 && !m.amount.entirelyUnpriced {

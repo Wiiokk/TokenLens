@@ -57,13 +57,13 @@ enum GooglePricing {
     static let rules: [PriceRule] = {
         func text(_ id: String, input: Double, output: Double, cached: Double) -> PriceRule {
             PriceRule(pattern: id, vendor: .google, input: input, output: output, cacheRead: cached,
-                      note: "Gemini 标准文本 API 等价 · 不含缓存存储及工具费用")
+                      note: tr("Gemini 标准文本 API 等价 · 不含缓存存储及工具费用"))
         }
         func flash(_ id: String) -> PriceRule {
             var rule = text(id, input: 0.75, output: 3.75, cached: 0.075)
             rule.rateChangeAt = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01 00:00 UTC.
             rule.rateChangeFactor = 2
-            rule.note = "标准文本 API 等价 · 2027-01-01 起输入、输出与缓存读取按两倍计（UTC 日期界线）"
+            rule.note = tr("标准文本 API 等价 · 2027-01-01 起输入、输出与缓存读取按两倍计（UTC 日期界线）")
             return rule
         }
         var pro = text("gemini-3.1-pro-preview", input: 2, output: 12, cached: 0.20)

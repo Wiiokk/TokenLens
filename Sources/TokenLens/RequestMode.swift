@@ -20,7 +20,7 @@ extension UsageEvent {
         default: return
         }
         let disabled = RequestMode.toggle(record["thinking"]) == "disabled" || mapped == "none"
-        mode.setEffort(disabled ? "none" : mapped, source: "DeepSeek API · 请求 " + requested, at: date)
+        mode.setEffort(disabled ? "none" : mapped, source: tr("DeepSeek API · 请求 ") + requested, at: date)
         mode.thinking = disabled ? "disabled" : "enabled"
     }
 }
@@ -54,26 +54,26 @@ struct RequestMode: Hashable, Codable, Sendable {
         var parts: [String] = []
         if let effort { parts.append(Self.effortLabel(effort)) }
         else if let thinking {
-            parts.append(thinking == "disabled" ? "关闭思考" : thinking == "adaptive" ? "自适应" : "思考")
+            parts.append(thinking == "disabled" ? tr("关闭思考") : thinking == "adaptive" ? tr("自适应") : tr("思考"))
         }
         if let speed { parts.append(Self.speedLabel(speed)) }
-        else if let requestedSpeed { parts.append("请求 " + Self.speedLabel(requestedSpeed)) }
-        return parts.isEmpty ? "未记录" : parts.joined(separator: " · ")
+        else if let requestedSpeed { parts.append(tr("请求 ") + Self.speedLabel(requestedSpeed)) }
+        return parts.isEmpty ? tr("未记录") : parts.joined(separator: " · ")
     }
 
     static func effortLabel(_ value: String) -> String {
         switch value {
         case "xhigh": "XHigh"
-        case "none", "off": "关闭思考"
-        case "mixed": "多档"
-        case "unknown": "未记录"
+        case "none", "off": tr("关闭思考")
+        case "mixed": tr("多档")
+        case "unknown": tr("未记录")
         default: value.capitalized
         }
     }
 
     static func speedLabel(_ value: String) -> String {
         switch value {
-        case "default", "standard", "normal": "标准"
+        case "default", "standard", "normal": tr("标准")
         case "priority": "Priority"
         case "ultrafast": "UltraFast"
         default: value.capitalized
@@ -132,7 +132,7 @@ struct RequestMode: Hashable, Codable, Sendable {
         var result = Self()
         let reasoning = record["reasoning"] as? [String: Any]
         if let level = level(record["reasoning_effort"] ?? record["effort"] ?? reasoning?["effort"] ?? usage["reasoning_effort"]) {
-            result.setEffort(level, source: "请求回执", at: date)
+            result.setEffort(level, source: tr("请求回执"), at: date)
         } else if let turn, let level = level(turn.effort) {
             result.setEffort(level, source: "turn_context", at: turn.effortDate)
         }

@@ -9,7 +9,7 @@ final class AppUpdater {
     }
 
     static let shared = AppUpdater()
-    let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版"
+    let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? tr("开发版")
     let currentBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
     let releasesURL = UpdateRelease.releasesURL
     private(set) var phase: Phase = .idle

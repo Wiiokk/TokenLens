@@ -227,6 +227,7 @@ struct TokenLensApp: App {
                 .environment(settings)
                 .background(MenuBarInstaller(controller: menuBar))
                 .defaultAppStorage(AppPreferences.defaults)
+                .environment(\.locale, AppLanguage.current.locale)
                 .environment(\.motionDisabled, AppPreferences.isDemo && CommandLine.arguments.contains("--demo-reduced"))
         }
         .defaultSize(width: 1180, height: 760)
@@ -235,15 +236,20 @@ struct TokenLensApp: App {
         .commands {
             PageCommands(navigation: navigation)
             CommandGroup(after: .appInfo) {
-                Button("检查更新…") { SoftwareUpdatePanel.show() }
+                Button(tr("检查更新…")) { SoftwareUpdatePanel.show() }
+            }
+            CommandGroup(after: .help) {
+                Link(tr("项目主页"), destination: URL(string: "https://github.com/Wiiokk/TokenLens")!)
+                Link(tr("支持 Token Lens"), destination: URL(string: "https://github.com/Wiiokk/TokenLens/blob/main/SUPPORT.md")!)
+                Link(tr("使用条款"), destination: URL(string: "https://github.com/Wiiokk/TokenLens/blob/main/LICENSE")!)
             }
             CommandGroup(after: .windowArrangement) {
-                Button("显示菜单栏用量") { menuBar.toggle() }
+                Button(tr("显示菜单栏用量")) { menuBar.toggle() }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
             }
         }
 
-        WindowGroup("会话详情", for: ConsentSession.self) { $destination in
+        WindowGroup(tr("会话详情"), for: ConsentSession.self) { $destination in
             if let destination {
                 let signal = store.activeAgents.first { $0.destination == destination }
                 SessionTimelineView(sessionID: destination.ledgerID,
@@ -254,6 +260,7 @@ struct TokenLensApp: App {
                     .containerBackground(.clear, for: .window)
                     .environment(store).environment(settings)
                     .defaultAppStorage(AppPreferences.defaults)
+                    .environment(\.locale, AppLanguage.current.locale)
                     .preferredColorScheme(settings.theme.scheme)
             }
         }
@@ -264,6 +271,7 @@ struct TokenLensApp: App {
         Settings {
             SettingsView()
                 .defaultAppStorage(AppPreferences.defaults)
+                .environment(\.locale, AppLanguage.current.locale)
                 .environment(store)
                 .environment(settings)
                 .preferredColorScheme(settings.theme.scheme)
@@ -285,7 +293,7 @@ struct PageCommands: Commands {
     let navigation: PageNavigation
 
     var body: some Commands {
-        CommandMenu("页面") {
+        CommandMenu(tr("页面")) {
             ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
                 if p == .execution {
                     Button(p.title) { navigation.select(p) }.keyboardShortcut("e", modifiers: [.command, .shift])

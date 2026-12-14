@@ -117,15 +117,15 @@ struct CodexPermissionSetupRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label("Codex 输入与审批", systemImage: "hand.raised")
+                Label(tr("Codex 输入与审批"), systemImage: "hand.raised")
                 Spacer()
-                Button(installed ? "移除审批回调" : "接入权限审批") {
+                Button(installed ? tr("移除审批回调") : tr("接入权限审批")) {
                     let hook = CodexPermissionHook(root: settings.codexPath)
                     do { try hook.setEnabled(!installed); installed = try hook.installed(); issue = nil }
                     catch { issue = error.localizedDescription }
                 }.disabled(store.isDemo || !settings.codexEnabled)
             }
-            Text(installed ? "审批回调已接入，可在 Codex 的 /hooks 中审阅。" : "本地输入提醒已接入")
+            Text(installed ? tr("审批回调已接入，可在 Codex 的 /hooks 中审阅。") : tr("本地输入提醒已接入"))
                 .foregroundStyle(.secondary)
             if let issue { Text(issue).foregroundStyle(.secondary) }
         }.font(.mono(10.5)).controlSize(.small)

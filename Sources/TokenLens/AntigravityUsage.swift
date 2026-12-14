@@ -2,14 +2,14 @@ import Darwin
 import Foundation
 
 enum AntigravityFiles {
-    static let names = [("桌面", "antigravity"), ("CLI", "antigravity-cli"), ("IDE", "antigravity-ide")]
+    static let names = [(tr("桌面"), "antigravity"), ("CLI", "antigravity-cli"), ("IDE", "antigravity-ide")]
 
     static func products(_ root: String) -> [(label: String, url: URL)] {
         let url = URL(fileURLWithPath: SourceLocator.resolved(root), isDirectory: true)
         if let product = names.first(where: { $0.1 == url.lastPathComponent }) { return [(product.0, url)] }
         if FileManager.default.fileExists(atPath: url.appending(path: "brain").path)
             || FileManager.default.fileExists(atPath: url.appending(path: "tokenlens-usage").path) {
-            return [("自定义", url)]
+            return [(tr("自定义"), url)]
         }
         return names.map { ($0.0, url.appending(path: $0.1)) }
     }
@@ -152,7 +152,7 @@ enum AntigravityParser {
                 }
                 for child in row.capturedChildren ?? [] where AntigravityFiles.validID(child) {
                     let childID = AntigravityFiles.ledgerSession(child)
-                    if childID != sid { p.execution.threads[childID] = ExecutionThread(id: childID, parentID: sid, client: .antigravity, label: "子代理") }
+                    if childID != sid { p.execution.threads[childID] = ExecutionThread(id: childID, parentID: sid, client: .antigravity, label: tr("子代理")) }
                 }
             } else if row.type == "CHECKPOINT" {
                 p.execution.compactions[key] = ExecutionCompaction(id: key, threadID: sid, turnID: p.antigravityTurnID, date: date)
@@ -167,15 +167,15 @@ enum AntigravityParser {
                                    cacheRead: row.cacheReadTokens ?? 0, fast: false)
             event.turnID = p.antigravityTurnID
             if let level = RequestMode.level(row.thinkingLevel) ?? RequestMode.level(row.reasoningEffort) {
-                event.mode.setEffort(level, source: "步骤思考档", at: date)
+                event.mode.setEffort(level, source: tr("步骤思考档"), at: date)
             } else if let level = RequestMode.level(row.configuredLevel) {
-                event.mode.setEffort(level, source: "CLI 会话设置", at: date)
+                event.mode.setEffort(level, source: tr("CLI 会话设置"), at: date)
             } else if let level = level(in: row.model) {
-                event.mode.setEffort(level, source: "步骤模型 ID", at: date)
+                event.mode.setEffort(level, source: tr("步骤模型 ID"), at: date)
             }
             if let speed = RequestMode.tier(row.speed) ?? RequestMode.tier(row.serviceTier) {
                 event.mode.speed = speed
-                event.mode.speedSource = "步骤回执"
+                event.mode.speedSource = tr("步骤回执")
             }
             if let id = event.turnID, row.type == "PLANNER_RESPONSE" {
                 if model != unknownModel { p.execution.turns[id]?.model = model }
@@ -232,7 +232,7 @@ enum AntigravityParser {
         if event.turnID == nil { event.turnID = capture.turnID }
         if event.model == capture.model || GooglePricing.pricingID(event.model) == GooglePricing.pricingID(capture.model) {
             if event.mode.effort == nil, let level = capture.mode.effort {
-                event.mode.setEffort(level, source: capture.mode.effortSource ?? "CLI 步骤", at: capture.mode.effortDate)
+                event.mode.setEffort(level, source: capture.mode.effortSource ?? tr("CLI 步骤"), at: capture.mode.effortDate)
             }
             if event.mode.speed == nil {
                 event.mode.speed = capture.mode.speed
@@ -395,7 +395,7 @@ enum AntigravityCapture {
                         pending = Data()
                         discardingLine = true
                         if !reportedOversize {
-                            try diagnostics.write(contentsOf: Data("Token Lens：超长单行已透传，未采集该行用量。\n".utf8))
+                            try diagnostics.write(contentsOf: Data(tr("Token Lens：超长单行已透传，未采集该行用量。\n").utf8))
                             reportedOversize = true
                         }
                     }

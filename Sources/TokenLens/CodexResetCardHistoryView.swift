@@ -6,25 +6,25 @@ struct CodexResetCardHistoryView: View {
 
     private var counts: String {
         var parts: [String] = []
-        if let count = history.available { parts.append("可用 \(count) 张") }
+        if let count = history.available { parts.append(tr("可用 \(count) 张")) }
         var uses: [String] = []
-        if history.redeemed > 0 { uses.append("官方已兑换 \(history.redeemed) 张") }
-        if history.inferredRedemptions > 0 { uses.append("疑似用卡 \(history.inferredRedemptions) 张") }
-        if !uses.isEmpty { parts.append("本期" + uses.joined(separator: " · ")) }
+        if history.redeemed > 0 { uses.append(tr("官方已兑换 \(history.redeemed) 张")) }
+        if history.inferredRedemptions > 0 { uses.append(tr("疑似用卡 \(history.inferredRedemptions) 张")) }
+        if !uses.isEmpty { parts.append(tr("本期") + uses.joined(separator: " · ")) }
         return parts.joined(separator: " · ")
     }
 
     var body: some View {
         Button { presented.toggle() } label: {
             HStack(spacing: 8) {
-                Label("重置卡", systemImage: "ticket").fontWeight(.semibold).fixedSize()
+                Label(tr("重置卡"), systemImage: "ticket").fontWeight(.semibold).fixedSize()
                 if !counts.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         Text(counts).fixedSize()
                         VStack(alignment: .leading, spacing: 2) {
-                            if let count = history.available { Text("可用 \(count) 张") }
-                            if history.redeemed > 0 { Text("本期官方已兑换 \(history.redeemed) 张") }
-                            if history.inferredRedemptions > 0 { Text("本期疑似用卡 \(history.inferredRedemptions) 张") }
+                            if let count = history.available { Text(tr("可用 \(count) 张")) }
+                            if history.redeemed > 0 { Text(tr("本期官方已兑换 \(history.redeemed) 张")) }
+                            if history.inferredRedemptions > 0 { Text(tr("本期疑似用卡 \(history.inferredRedemptions) 张")) }
                         }
                     }
                     .monospacedDigit()
@@ -35,27 +35,27 @@ struct CodexResetCardHistoryView: View {
             .font(.callout).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("账户重置卡明细")
+        .accessibilityLabel(tr("账户重置卡明细"))
         .accessibilityValue(counts)
         .popover(isPresented: $presented) { details }
     }
 
     var details: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("账户重置卡与使用点数").font(.headline)
+            Text(tr("账户重置卡与使用点数")).font(.headline)
             if let date = history.inventoryDate, let count = history.available {
                 HStack {
-                    Text("可用 \(count) 张").monospacedDigit()
+                    Text(tr("可用 \(count) 张")).monospacedDigit()
                     Spacer()
                     Text(date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
                 }
             }
             if history.redeemedWithoutDate > 0 {
-                Text("另有 \(history.redeemedWithoutDate) 张官方已兑换，日期未知")
+                Text(tr("另有 \(history.redeemedWithoutDate) 张官方已兑换，日期未知"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if history.events.isEmpty {
-                Text("所选时段未观察到变动").foregroundStyle(.secondary)
+                Text(tr("所选时段未观察到变动")).foregroundStyle(.secondary)
             } else {
                 Divider()
                 ScrollView {
@@ -83,18 +83,18 @@ struct CodexResetCardHistoryView: View {
             }
             switch event.kind {
             case .inferredRedemption:
-                Text("两次账户直读之间，一张未到期的卡消失，Codex 额度提前恢复。")
+                Text(tr("两次账户直读之间，一张未到期的卡消失，Codex 额度提前恢复。"))
             case .redeemed:
                 if let confirmed = event.confirmedAt {
-                    Text("官方回执 " + confirmed.formatted(.dateTime.month().day().hour().minute().second()))
+                    Text(tr("官方回执 ") + confirmed.formatted(.dateTime.month().day().hour().minute().second()))
                 } else {
-                    Text("官方卡状态已标为已兑换。")
+                    Text(tr("官方卡状态已标为已兑换。"))
                 }
             default:
                 EmptyView()
             }
             if let previous = event.previousObservation {
-                Text("观测 " + previous.formatted(.dateTime.month().day().hour().minute().second()) + " → "
+                Text(tr("观测 ") + previous.formatted(.dateTime.month().day().hour().minute().second()) + " → "
                      + event.date.formatted(.dateTime.month().day().hour().minute().second()))
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -104,11 +104,11 @@ struct CodexResetCardHistoryView: View {
 
     private func title(_ kind: CodexResetCardHistory.Event.Kind) -> String {
         switch kind {
-        case .granted: "官方发放重置卡"
-        case .redeemed: "官方已兑换"
-        case .inferredRedemption: "疑似用卡"
-        case let .inventoryChange(from, to): "可用库存 \(from) → \(to) 张 · 原因未披露"
-        case let .balanceIncrease(pool, amount): "\(pool) 点数余额增加 \(amount.formatted())"
+        case .granted: tr("官方发放重置卡")
+        case .redeemed: tr("官方已兑换")
+        case .inferredRedemption: tr("疑似用卡")
+        case let .inventoryChange(from, to): tr("可用库存 \(from) → \(to) 张 · 原因未披露")
+        case let .balanceIncrease(pool, amount): tr("\(pool) 点数余额增加 \(amount.formatted())")
         }
     }
 }

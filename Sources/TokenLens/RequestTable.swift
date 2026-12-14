@@ -93,7 +93,7 @@ struct RequestTable: NSViewRepresentable {
         table.rowHeight = 25
         table.intercellSpacing = NSSize(width: 2, height: 1)
         table.allowsEmptySelection = true
-        table.setAccessibilityLabel("请求明细")
+        table.setAccessibilityLabel(tr("请求明细"))
         coordinator.install(table)
         scroll.documentView = table
         return scroll
@@ -148,8 +148,8 @@ struct RequestTable: NSViewRepresentable {
         }
 
         static let all = [
-            Self("time", "时间", 88, 118, .init(\.date)) { RequestsPage.stamp($0.date) },
-            Self("kind", "类型 / 档位", 52, 75, .init(\.kindName)) {
+            Self("time", tr("时间"), 88, 118, .init(\.date)) { RequestsPage.stamp($0.date) },
+            Self("kind", tr("类型 / 档位"), 52, 75, .init(\.kindName)) {
                 if $0.kind.isHidden { return $0.kindName }
                 guard let mode = $0.event?.mode else { return "—" }
                 let effort = mode.effort.map(RequestMode.effortLabel)
@@ -157,21 +157,21 @@ struct RequestTable: NSViewRepresentable {
                 let label = [effort, fast].compactMap { $0 }.joined(separator: " · ")
                 return label.isEmpty ? "—" : label
             },
-            Self("model", "模型", 90, 108, .init(\.model), text: \.model),
-            Self("client", "工具", 70, 96, .init(\.clientName), hidden: true, text: \.clientName),
-            Self("project", "项目", 80, 116, .init(\.project), text: \.project),
-            tokens("ctx", "上下文", 44, 60, \.prompt),
-            tokens("input", "新输入", 40, 56, \.input, hidden: true),
-            tokens("read", "缓存读", 44, 60, \.cacheRead),
-            tokens("write", "缓存写", 40, 56, \.cacheWrite, hidden: true),
-            tokens("output", "输出", 40, 54, \.output),
-            tokens("thinking", "思考", 40, 54, \.thinking),
-            Self("hit", "命中", 36, 44, .init(\.hitRate), number: { $0.hitRate }) { Fmt.percent($0.hitRate, digits: 0) },
-            Self("latency", "耗时", 40, 52, .init(\.latency), number: { $0.latencyMs.map(Double.init) }) {
+            Self("model", tr("模型"), 90, 108, .init(\.model), text: \.model),
+            Self("client", tr("工具"), 70, 96, .init(\.clientName), hidden: true, text: \.clientName),
+            Self("project", tr("项目"), 80, 116, .init(\.project), text: \.project),
+            tokens("ctx", tr("上下文"), 44, 60, \.prompt),
+            tokens("input", tr("新输入"), 40, 56, \.input, hidden: true),
+            tokens("read", tr("缓存读"), 44, 60, \.cacheRead),
+            tokens("write", tr("缓存写"), 40, 56, \.cacheWrite, hidden: true),
+            tokens("output", tr("输出"), 40, 54, \.output),
+            tokens("thinking", tr("思考"), 40, 54, \.thinking),
+            Self("hit", tr("命中"), 36, 44, .init(\.hitRate), number: { $0.hitRate }) { Fmt.percent($0.hitRate, digits: 0) },
+            Self("latency", tr("耗时"), 40, 52, .init(\.latency), number: { $0.latencyMs.map(Double.init) }) {
                 $0.latencyMs.map { String(format: "%.1fs", Double($0) / 1000) } ?? "—"
             },
-            Self("speed", "速度", 40, 52, .init(\.speed), number: { $0.speed }) { $0.speed > 0 ? "\(Int($0.speed))/s" : "—" },
-            Self("cost", "费用", 50, 70, .init(\.costValue), number: { $0.cost }) { RequestsPage.money($0.charge) }
+            Self("speed", tr("速度"), 40, 52, .init(\.speed), number: { $0.speed }) { $0.speed > 0 ? "\(Int($0.speed))/s" : "—" },
+            Self("cost", tr("费用"), 50, 70, .init(\.costValue), number: { $0.cost }) { RequestsPage.money($0.charge) }
         ]
         static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
     }
@@ -354,10 +354,10 @@ struct RequestTable: NSViewRepresentable {
         private func menu(forRow index: Int) -> NSMenu? {
             guard rows.indices.contains(index) else { return nil }
             let row = rows[index], menu = NSMenu()
-            let copy = menu.addItem(withTitle: "拷贝会话 ID", action: #selector(copyID(_:)), keyEquivalent: "")
+            let copy = menu.addItem(withTitle: tr("拷贝会话 ID"), action: #selector(copyID(_:)), keyEquivalent: "")
             copy.target = self; copy.representedObject = row.sessionId
             if let path = fileForSession?(row.sessionId) {
-                let reveal = menu.addItem(withTitle: "在访达中显示记录文件", action: #selector(revealFile(_:)), keyEquivalent: "")
+                let reveal = menu.addItem(withTitle: tr("在访达中显示记录文件"), action: #selector(revealFile(_:)), keyEquivalent: "")
                 reveal.target = self; reveal.representedObject = path
             }
             return menu

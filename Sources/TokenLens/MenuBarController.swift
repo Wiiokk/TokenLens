@@ -12,8 +12,8 @@ final class MenuBarController: NSObject {
     private let popover = NSPopover()
     private var installed = false
     private let notices: ConsentNotifications?
-    private static let usageIcon = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: "Token Lens 用量")
-    private static let waitingIcon = NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: "会话等你确认")
+    private static let usageIcon = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: tr("Token Lens 用量"))
+    private static let waitingIcon = NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: tr("会话等你确认"))
 
     init(store: UsageStore, settings: AppSettings) {
         self.store = store
@@ -55,7 +55,7 @@ final class MenuBarController: NSObject {
         guard installed, let button = item.button else { return }
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.title = "Token Lens 用量"
+        popover.contentViewController?.view.window?.title = tr("Token Lens 用量")
         popover.contentViewController?.view.window?.makeKey()
     }
 
@@ -72,14 +72,14 @@ final class MenuBarController: NSObject {
             let mode = settings.menuBarMode
             let waiting = store.waitingAgents
             notices?.update(waiting, enabled: settings.consentNotificationsEnabled)
-            let label = waiting.count > 1 ? "等待确认 · " + String(waiting.count) : waiting.first.map {
-                $0.displayName.count <= 12 ? $0.displayName + " 等你确认" : "等你确认"
+            let label = waiting.count > 1 ? tr("等待确认 · ") + String(waiting.count) : waiting.first.map {
+                $0.displayName.count <= 12 ? $0.displayName + tr(" 等你确认") : tr("等你确认")
             }
             let title = mode == .icon ? "" : " " + (label ?? store.menuBarTitle)
             if let button = item.button {
                 Self.updateButton(button, title: title, waiting: !waiting.isEmpty)
-                let tip = waiting.first.map { $0.displayName + " 等你确认 · 点击查看会话" }
-                    ?? "Token Lens · 今日全部来源 · ⌘⇧M 打开用量面板"
+                let tip = waiting.first.map { $0.displayName + tr(" 等你确认 · 点击查看会话") }
+                    ?? tr("Token Lens · 今日全部来源 · ⌘⇧M 打开用量面板")
                 if button.toolTip != tip { button.toolTip = tip }
             }
             let appearance: NSAppearance.Name? = switch settings.theme {

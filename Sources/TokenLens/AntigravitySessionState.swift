@@ -56,9 +56,9 @@ struct AntigravitySessionState: Equatable, Codable, Sendable {
     var summary: String {
         var parts: [String] = []
         if let effort { parts.append(effort) }
-        if let contextPercent { parts.append("上下文 \(contextPercent)%") }
-        if tasks > 0 { parts.append("后台 \(tasks)") }
-        if queued > 0 { parts.append("排队 \(queued)") }
+        if let contextPercent { parts.append(tr("上下文 \(contextPercent)%")) }
+        if tasks > 0 { parts.append(tr("后台 \(tasks)")) }
+        if queued > 0 { parts.append(tr("排队 \(queued)")) }
         if parts.isEmpty, let first = extra.first { return first }
         return parts.joined(separator: " · ")
     }
@@ -66,17 +66,17 @@ struct AntigravitySessionState: Equatable, Codable, Sendable {
     private var extra: [String] {
         var lines: [String] = []
         switch cycleMode {
-        case "accept-edits": lines.append("自动接受编辑")
-        case "auto": lines.append("自动模式")
-        case "plan": lines.append("计划模式")
+        case "accept-edits": lines.append(tr("自动接受编辑"))
+        case "auto": lines.append(tr("自动模式"))
+        case "plan": lines.append(tr("计划模式"))
         default: break
         }
-        if let artifacts { lines.append("产物 \(artifacts) 项") }
-        if let contextSize { lines.append("上下文窗口 " + Fmt.tokens(contextSize) + " tok") }
+        if let artifacts { lines.append(tr("产物 \(artifacts) 项")) }
+        if let contextSize { lines.append(tr("上下文窗口 ") + Fmt.tokens(contextSize) + " tok") }
         if let listPriceUSD {
             func usd(_ value: Double) -> String { value.formatted(.currency(code: "USD").precision(.fractionLength(2...6))) }
-            var cost = "CLI 标价估算 " + usd(listPriceUSD)
-            if let subagentUSD, subagentUSD > 0 { cost += "（含子代理 " + usd(subagentUSD) + "）" }
+            var cost = tr("CLI 标价估算 ") + usd(listPriceUSD)
+            if let subagentUSD, subagentUSD > 0 { cost += tr("（含子代理 ") + usd(subagentUSD) + "）" }
             lines.append(cost)
         }
         return lines

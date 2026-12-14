@@ -78,7 +78,7 @@ struct CodexQuotaOutlook: View {
                 let syncing = preparation.syncing(reading: visible, revision: key.history)
                 let computing = reading.computing
                 let highPrecision = boosted && !reading.ordinary && estimate?.showsFractionalRemaining == true
-                let rawLabel = forecast.atMeasurement && !syncing ? "已与实测同步" :
+                let rawLabel = forecast.atMeasurement && !syncing ? tr("已与实测同步") :
                     forecast.calibrationLabel(at: clock, computing: computing, syncing: syncing)
                 let recovery = slot.display.map { visible.window.usedPercent < $0.reading.window.usedPercent } ?? false
                 let urgent = !visible.isAccountWeekly || recovery || estimate != nil || forecast.waitingReason == .staleMeasurement ||
@@ -130,7 +130,7 @@ struct CodexQuotaOutlook: View {
                     .id(paceWindow)
                     if expanded {
                         if let pending = next.pending {
-                            Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
+                            Text(tr("最新日志剩余 ") + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + tr(" · 正在核对并发回报"))
                                 .font(.mono(10.5)).foregroundStyle(.secondary)
                         } else if let fit = forecast.estimate {
                             Text(calibrationDetail(fit))
@@ -179,9 +179,9 @@ struct CodexQuotaOutlook: View {
     }
 
     private func calibrationDetail(_ fit: CodexQuotaEstimate) -> String {
-        let counts = "校准 \(fit.intervals) 段 · 验证 \(fit.validationIntervals) 段"
+        let counts = tr("校准 \(fit.intervals) 段 · 验证 \(fit.validationIntervals) 段")
         guard let error = fit.validationError else { return counts }
-        return counts + " · 加权偏差 " + error.formatted(.number.precision(.fractionLength(2))) + " 个百分点"
+        return counts + tr(" · 加权偏差 ") + error.formatted(.number.precision(.fractionLength(2))) + tr(" 个百分点")
     }
 
     private func prepare(_ key: Revision, for next: CodexQuotaDisplay, accountSnapshot: CodexQuota?, at asOf: Date) async {
@@ -219,28 +219,28 @@ struct CodexQuotaOutlook: View {
         default: nil
         }
         if projection.outcome == .exhausted {
-            Label("本窗口已用尽", systemImage: "hourglass.bottomhalf.filled").font(.mono(10))
+            Label(tr("本窗口已用尽"), systemImage: "hourglass.bottomhalf.filled").font(.mono(10))
         } else if projection.comparison != nil || scenario != nil {
             pace(scenario, projection, at: now)
         } else if projection.outcome == .steady {
-            Label("近期额度持平", systemImage: "equal").font(.mono(10))
+            Label(tr("近期额度持平"), systemImage: "equal").font(.mono(10))
         }
     }
 
     private func pace(_ scenario: QuotaPaceLine.Scenario?, _ projection: CodexQuotaForecast.Projection,
                       at now: Date) -> some View {
         let allowance = projection.budget.map {
-            let unit = (window.resetsAt?.timeIntervalSince(now) ?? 0) < 3_600 ? "到重置可用 "
-                : projection.budgetUnit >= 86_400 ? "日均可用 " : "每小时可用 "
+            let unit = (window.resetsAt?.timeIntervalSince(now) ?? 0) < 3_600 ? tr("到重置可用 ")
+                : projection.budgetUnit >= 86_400 ? tr("日均可用 ") : tr("每小时可用 ")
             return unit + Fmt.percent($0 / 100, digits: 1)
         }
         let basis: String
         if let rate = projection.rate, let duration = projection.rateDuration {
             let speed = (rate * 3600).formatted(.number.precision(.fractionLength(0...2)))
-            let method = projection.weightedRate ? "加权平均" : "平均"
-            basis = "按近 " + Fmt.duration(duration) + method + "，每小时消耗 " + speed + " 个百分点"
+            let method = projection.weightedRate ? tr("加权平均") : tr("平均")
+            basis = tr("按近 ") + Fmt.duration(duration) + method + tr("，每小时消耗 ") + speed + tr(" 个百分点")
         } else {
-            basis = scenario == nil ? "还没有足够的额度变化来推算用尽时间。" : "按当前估余推算"
+            basis = scenario == nil ? tr("还没有足够的额度变化来推算用尽时间。") : tr("按当前估余推算")
         }
         return VStack(alignment: .leading, spacing: 3) {
             QuotaPaceLine(comparison: projection.comparison, scenario: scenario, now: now, basis: basis,
@@ -453,21 +453,21 @@ extension CodexQuotaForecast {
     /// A fitted estimate can be withheld by validation. Show that decision separately
     /// from a genuinely missing calibration or an in-flight first load.
     func calibrationLabel(at date: Date, computing: Bool, syncing: Bool = false) -> String {
-        if syncing { return "正在同步请求记录" }
-        if computing { return "正在计算估余" }
+        if syncing { return tr("正在同步请求记录") }
+        if computing { return tr("正在计算估余") }
         if let estimate {
-            if date >= estimate.validUntil { return "等待新读数" }
-            return !estimate.beatsBaseline || estimate.workWeight < 0.6 ? "回测偏差较大" : "等待更清晰的变化"
+            if date >= estimate.validUntil { return tr("等待新读数") }
+            return !estimate.beatsBaseline || estimate.workWeight < 0.6 ? tr("回测偏差较大") : tr("等待更清晰的变化")
         }
         switch waitingReason {
-        case .insufficientSteps: return "正在积累额度样本"
-        case .awaitingConfirmedWork: return "暂无已记账的新请求"
-        case .smallChange: return "新增用量尚小"
-        case .unmatchedWork: return "缺少相似请求样本"
-        case .unstableCalibration: return "消耗率波动较大"
-        case .unreliableValidation: return "回测偏差较大"
-        case .staleMeasurement: return "等待新读数"
-        case nil: return "额度样本不足"
+        case .insufficientSteps: return tr("正在积累额度样本")
+        case .awaitingConfirmedWork: return tr("暂无已记账的新请求")
+        case .smallChange: return tr("新增用量尚小")
+        case .unmatchedWork: return tr("缺少相似请求样本")
+        case .unstableCalibration: return tr("消耗率波动较大")
+        case .unreliableValidation: return tr("回测偏差较大")
+        case .staleMeasurement: return tr("等待新读数")
+        case nil: return tr("额度样本不足")
         }
     }
 }

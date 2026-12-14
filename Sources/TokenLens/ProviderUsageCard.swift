@@ -9,7 +9,7 @@ extension Fmt {
 
     static func quotaResetText(_ d: Date) -> String {
         Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
-            : d.formatted(.dateTime.month(.defaultDigits).day().weekday(.abbreviated).hour().minute())
+            : d.formatted(.dateTime.month(.defaultDigits).day().weekday(.abbreviated).hour().minute().locale(AppLanguage.current.locale))
     }
 }
 
@@ -20,10 +20,10 @@ struct ReportedQuota: Identifiable, Sendable, Codable, Equatable {
     let snapshot: CodexQuota
     var direct = false
 
-    var title: String { label.hasSuffix("额度") ? label : label + " 额度" }
+    var title: String { label.hasSuffix(tr("额度")) ? label : label + tr(" 额度") }
 
     func note(at now: Date) -> String {
-        let origin = direct ? "账户直读" : "本机快照"
+        let origin = direct ? tr("账户直读") : tr("本机快照")
         return origin + " · " + LiveStrip.ago(now.timeIntervalSince(snapshot.observedAt))
     }
 }
@@ -37,7 +37,7 @@ struct CodexQuotaGauge: View {
     var showsCalibration = false
     var boostEnabled = false
     var showsHundredths = false
-    var calibrationLabel = "额度样本不足"
+    var calibrationLabel = tr("额度样本不足")
     @ViewState private var showingReading = false
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.motionDisabled) private var motionDisabled
@@ -56,21 +56,21 @@ struct CodexQuotaGauge: View {
     }
 
     private var resetText: String {
-        guard let reset = window.resetsAt else { return "未返回重置时间" }
-        return expired ? "已重置 · 等待新读数" : "重置 " + Fmt.quotaResetText(reset)
+        guard let reset = window.resetsAt else { return tr("未返回重置时间") }
+        return expired ? tr("已重置 · 等待新读数") : tr("重置 ") + Fmt.quotaResetText(reset)
     }
 
     private var title: String {
-        if window.minutes == 10_080 { return "每周剩余" }
-        if window.minutes == nil { return window.label + "剩余" }
-        return window.label.replacingOccurrences(of: "窗口", with: "剩余")
+        if window.minutes == 10_080 { return tr("每周剩余") }
+        if window.minutes == nil { return window.label + tr("剩余") }
+        return window.label.replacingOccurrences(of: tr("窗口"), with: tr("剩余"))
     }
 
     private var readingHelp: String {
-        var lines = ["上次实测 " + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
-        if let estimate { lines.append("≈ 表示本机预估，已计入 " + String(estimate.requests) + " 次请求") }
-        if showsHundredths { lines.append("Boost 显示本地估算到百分位，收到新的官方读数后会重新校准。") }
-        lines.append("点击查看读数依据和可用额度")
+        var lines = [tr("上次实测 ") + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
+        if let estimate { lines.append(tr("≈ 表示本机预估，已计入 ") + String(estimate.requests) + tr(" 次请求")) }
+        if showsHundredths { lines.append(tr("Boost 显示本地估算到百分位，收到新的官方读数后会重新校准。")) }
+        lines.append(tr("点击查看读数依据和可用额度"))
         lines.append(resetText)
         return lines.joined(separator: "\n")
     }
@@ -87,7 +87,7 @@ struct CodexQuotaGauge: View {
                     Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(.secondary)
                     Spacer(minLength: 1)
                     Group {
-                        if expired { Text("待更新").foregroundStyle(.secondary) }
+                        if expired { Text(tr("待更新")).foregroundStyle(.secondary) }
                         else { readout(places: places) }
                     }
                     .font(.mono(compact ? 18 : 23, weight: .semibold)).monospacedDigit()
@@ -99,8 +99,8 @@ struct CodexQuotaGauge: View {
             .buttonStyle(.plain)
             .help(readingHelp)
             .accessibilityLabel(title)
-            .accessibilityValue(expired ? "待更新" : (estimate == nil ? "实测 " : "预估 ") + places.label)
-            .accessibilityHint("查看读数依据和额度分配建议")
+            .accessibilityValue(expired ? tr("待更新") : (estimate == nil ? tr("实测 ") : tr("预估 ")) + places.label)
+            .accessibilityHint(tr("查看读数依据和额度分配建议"))
             .popover(isPresented: $showingReading) {
                 QuotaReadingInfo(window: window, now: now, measuredAt: measuredAt, estimate: estimate,
                                  hundredths: showsHundredths, calibration: showsCalibration ? calibrationLabel : "")
@@ -111,15 +111,15 @@ struct CodexQuotaGauge: View {
             if showDetails, let measuredAt {
                 let timestamp = measuredAt.formatted(.dateTime.hour().minute().second())
                 if let estimate {
-                    Text("上次实测 " + measuredText + " · " + timestamp)
+                    Text(tr("上次实测 ") + measuredText + " · " + timestamp)
                         .font(.mono(9)).foregroundStyle(.secondary)
-                        .help("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard))
+                        .help(tr("校准 ") + estimate.anchor.formatted(date: .abbreviated, time: .standard))
                     if abs(estimate.anchor.timeIntervalSince(measuredAt)) >= 1 {
-                        Text("校准 " + estimate.anchor.formatted(.dateTime.hour().minute().second()))
+                        Text(tr("校准 ") + estimate.anchor.formatted(.dateTime.hour().minute().second()))
                             .font(.mono(9)).foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("实测 " + timestamp).font(.mono(9)).foregroundStyle(.secondary)
+                    Text(tr("实测 ") + timestamp).font(.mono(9)).foregroundStyle(.secondary)
                         .help(measuredAt.formatted(date: .abbreviated, time: .standard))
                 }
             }

@@ -8,19 +8,19 @@ enum ExecutionActivityKind: String, CaseIterable, Sendable, Identifiable, Codabl
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .model: "模型响应"
-        case .command: "命令 / 测试"
-        case .edit: "文件编辑"
-        case .search: "搜索"
-        case .connector: "连接器"
-        case .agent: "子代理"
-        case .compaction: "上下文压缩"
-        case .image: "图像"
-        case .plan: "计划"
-        case .retry: "重试等待"
-        case .question: "用户提问"
-        case .auxiliary: "辅助请求"
-        case .other: "其他工具"
+        case .model: tr("模型响应")
+        case .command: tr("命令 / 测试")
+        case .edit: tr("文件编辑")
+        case .search: tr("搜索")
+        case .connector: tr("连接器")
+        case .agent: tr("子代理")
+        case .compaction: tr("上下文压缩")
+        case .image: tr("图像")
+        case .plan: tr("计划")
+        case .retry: tr("重试等待")
+        case .question: tr("用户提问")
+        case .auxiliary: tr("辅助请求")
+        case .other: tr("其他工具")
         }
     }
     static func parse(_ type: String) -> Self? {
@@ -68,7 +68,7 @@ struct ExecutionThread: Identifiable, Sendable, Codable {
     var forkParentID: String?
     /// Threads saved before multi-client recording belong to Codex.
     var client: Client? = nil
-    var label = "主会话"
+    var label = tr("主会话")
     var model = ""
 }
 
@@ -352,7 +352,7 @@ struct ExecutionSnapshot: Sendable {
             }
             if e.kind == .request, !cost.incomplete { turn.fullyPricedResponses += 1 }
             turn.project = e.project
-            turn.model = (modelsByTurn[key]?.count ?? 0) > 1 ? "多模型" : e.model
+            turn.model = (modelsByTurn[key]?.count ?? 0) > 1 ? tr("多模型") : e.model
             turn.rootTurnID = e.rootTurnID; turn.contextLimit = e.contextWindow
             if e.turnID == nil { turn.status = "unlinked" }
             byTurn[key] = turn
@@ -538,7 +538,7 @@ struct ExecutionSnapshot: Sendable {
                 cursor = threads[next]?.parentID
             }
             nodes[id] = ExecutionAgent(id: id, parentID: parent, forkParentID: raw?.forkParentID,
-                label: raw?.label ?? "未关联会话", model: raw?.model ?? "", directTokens: totals.total,
+                label: raw?.label ?? tr("未关联会话"), model: raw?.model ?? "", directTokens: totals.total,
                 directCost: totals.cost, subtreeTokens: totals.total, subtreeCost: totals.cost,
                 unpriced: totals.unpriced, subtreeUnpriced: totals.unpriced)
         }
@@ -589,7 +589,7 @@ enum ExecutionParser {
             let parent = p["parent_thread_id"] as? String
             let nickname = p["agent_nickname"] as? String
             // Nicknames are short labels; never retain filesystem/agent paths or instructions.
-            let label = nickname.map { String($0.replacingOccurrences(of: "\n", with: " ").prefix(48)) } ?? (parent == nil ? "主会话" : "子代理")
+            let label = nickname.map { String($0.replacingOccurrences(of: "\n", with: " ").prefix(48)) } ?? (parent == nil ? tr("主会话") : tr("子代理"))
             ledger.threads[id] = ExecutionThread(id: id, parentID: parent, forkParentID: p["forked_from_id"] as? String, label: label)
             return
         }

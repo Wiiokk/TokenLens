@@ -33,9 +33,9 @@ struct BoostSwitch: View {
         }
         .buttonStyle(.plain)
         .background(BoostWave(on: on, animated: !reduced && !disabled))
-        .help(on ? "停止本次 Boost 计数" : "开启 Boost，日志写入后立即累计新请求的 Token")
-        .accessibilityLabel("Boost 实时计数")
-        .accessibilityValue(on ? "已开启" : "已关闭")
+        .help(on ? tr("停止本次 Boost 计数") : tr("开启 Boost，日志写入后立即累计新请求的 Token"))
+        .accessibilityLabel(tr("Boost 实时计数"))
+        .accessibilityValue(on ? tr("已开启") : tr("已关闭"))
     }
 }
 
@@ -48,10 +48,10 @@ struct BoostStrip: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text("本次新增")
+                    Text(tr("本次新增"))
                     if let start = boost.started {
                         Text(start, format: .dateTime.hour().minute().second())
-                        Text("起")
+                        Text(tr("起"))
                     }
                 }.font(.mono(9.5)).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -65,25 +65,25 @@ struct BoostStrip: View {
             VStack(alignment: .leading, spacing: 3) {
                 if let last = value.latest {
                     HStack(spacing: 6) {
-                        Text("最近请求")
+                        Text(tr("最近请求"))
                         RollingNumber("+" + Fmt.exact(last.tokens), value: Double(last.tokens), counting: { "+" + Fmt.exact(Int($0.rounded())) }).foregroundStyle(BoostStyle.tint)
                         Text(last.date, format: .dateTime.hour().minute().second())
                     }.font(.mono(10, weight: .medium))
-                    Text(last.project + " · " + Fmt.exact(value.requests) + " 次请求")
+                    Text(last.project + " · " + Fmt.exact(value.requests) + tr(" 次请求"))
                         .font(.mono(10)).foregroundStyle(.secondary).truncationMode(.middle)
                 } else {
-                    Text("等待新请求").font(.mono(11, weight: .medium))
+                    Text(tr("等待新请求")).font(.mono(11, weight: .medium))
                 }
             }
             .lineLimit(1)
             Spacer(minLength: 0)
             if boost.conserving {
-                Image(systemName: "leaf.fill").foregroundStyle(.secondary).help("节能刷新").accessibilityLabel("节能刷新")
+                Image(systemName: "leaf.fill").foregroundStyle(.secondary).help(tr("节能刷新")).accessibilityLabel(tr("节能刷新"))
             }
             BoostProjectMenu(recent: value.latest?.project)
         }
         .environment(\.boostCounting, true)
-        .help("只累计开启以来、当前来源的实测请求。日志写入后更新数字，图表最快每秒同步一次。归档和压缩日志随常规扫描更新。")
+        .help(tr("只累计开启以来、当前来源的实测请求。日志写入后更新数字，图表最快每秒同步一次。归档和压缩日志随常规扫描更新。"))
     }
 }
 
@@ -95,19 +95,19 @@ private struct BoostProjectMenu: View {
     var body: some View {
         let boost = store.boost
         Menu {
-            Picker("跟踪项目", selection: Binding(get: { boost.project }, set: { boost.select($0) })) {
-                Text("全部项目").tag(String?.none)
+            Picker(tr("跟踪项目"), selection: Binding(get: { boost.project }, set: { boost.select($0) })) {
+                Text(tr("全部项目")).tag(String?.none)
                 ForEach(availableProjects, id: \.self) { project in
                     Text(project).tag(Optional(project))
                 }
             }.pickerStyle(.inline)
         } label: {
-            Label(boost.project ?? "全部项目", systemImage: "folder")
+            Label(boost.project ?? tr("全部项目"), systemImage: "folder")
                 .lineLimit(1).truncationMode(.middle)
         }
         .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
         .frame(minWidth: 85, idealWidth: 112, maxWidth: 141)
-        .help("跟踪指定项目，本次计数从开启 Boost 或切换来源时开始")
+        .help(tr("跟踪指定项目，本次计数从开启 Boost 或切换来源时开始"))
     }
 
     private var availableProjects: [String] {

@@ -87,7 +87,7 @@ struct SessionsPage: View {
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $filter.client)
                 if filter.client != nil || !filter.query.isEmpty {
-                    Button("清除筛选") { filter.client = nil; filter.query = "" }.buttonStyle(.link)
+                    Button(tr("清除筛选")) { filter.client = nil; filter.query = "" }.buttonStyle(.link)
                 }
                 Spacer()
             }
@@ -95,16 +95,16 @@ struct SessionsPage: View {
                 // Do not insert an empty NSTableView and replace all rows while
                 // AppKit is still asking its delegate to measure the first batch.
                 if browser.applied == nil {
-                    ProgressView("正在整理会话…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ProgressView(tr("正在整理会话…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     SessionTable(rows: rows, selection: $browser.selection, sortOrder: $filter.sort)
                     .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
                         if let id = ids.first {
-                            Button("查看详情") { browser.selection = id; browser.showInspector = true }
+                            Button(tr("查看详情")) { browser.selection = id; browser.showInspector = true }
                             if let file = store.filePath(for: id) {
-                                Button("在访达中显示记录文件") { NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "") }
+                                Button(tr("在访达中显示记录文件")) { NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "") }
                             }
-                            Button("拷贝会话 ID") {
+                            Button(tr("拷贝会话 ID")) {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(id, forType: .string)
                             }
@@ -115,7 +115,7 @@ struct SessionsPage: View {
                 }
             }
             HStack {
-                PageSearchField(text: $filter.query, prompt: "搜索会话、项目、分支或模型")
+                PageSearchField(text: $filter.query, prompt: tr("搜索会话、项目、分支或模型"))
                     .frame(minWidth: 100, idealWidth: 205, maxWidth: 240)
                 Spacer()
             }
@@ -149,16 +149,16 @@ struct SessionsPage: View {
 
     private func summary(_ result: SessionListResult?) -> [SummaryStrip.Item] {
         guard let result else {
-            return ["会话", "平均请求", "平均费用", "最长会话", "最大会话"].map { .init(label: $0, value: "…") }
+            return [tr("会话"), tr("平均请求"), tr("平均费用"), tr("最长会话"), tr("最大会话")].map { .init(label: $0, value: "…") }
         }
         let n = max(1, result.rows.count)
         return [
-            .init(label: "会话", value: "\(result.rows.count)",
+            .init(label: tr("会话"), value: "\(result.rows.count)",
                   note: Client.allCases.compactMap { c in result.perClient[c].map { "\(c.short) \($0)" } }.joined(separator: " · ")),
-            .init(label: "平均请求", value: "\(result.requests / n)", note: "次/会话"),
-            .init(label: "平均费用", value: result.rows.isEmpty || result.unpriced ? "—" : Fmt.money(result.cost / Double(n)), note: "/会话"),
-            .init(label: "最长会话", value: result.longest.map { Fmt.shortDuration($0.duration) } ?? "—"),
-            .init(label: "最大会话", value: result.biggest.map { Fmt.tokens($0.tokens) } ?? "—", note: result.biggest.map { Fmt.coveredMoney($0.totals) }),
+            .init(label: tr("平均请求"), value: "\(result.requests / n)", note: tr("次/会话")),
+            .init(label: tr("平均费用"), value: result.rows.isEmpty || result.unpriced ? "—" : Fmt.money(result.cost / Double(n)), note: tr("/会话")),
+            .init(label: tr("最长会话"), value: result.longest.map { Fmt.shortDuration($0.duration) } ?? "—"),
+            .init(label: tr("最大会话"), value: result.biggest.map { Fmt.tokens($0.tokens) } ?? "—", note: result.biggest.map { Fmt.coveredMoney($0.totals) }),
         ]
     }
 }
@@ -172,9 +172,9 @@ struct SessionTable: View {
     var body: some View {
         Table(of: SessionRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
             Group {
-                TableColumn("会话", value: \SessionRow.title) { (s: SessionRow) in SessionTitleCell(row: s) }
+                TableColumn(tr("会话"), value: \SessionRow.title) { (s: SessionRow) in SessionTitleCell(row: s) }
                     .width(min: 160, ideal: 260).customizationID("title")
-                TableColumn("项目", value: \SessionRow.project) { (s: SessionRow) in
+                TableColumn(tr("项目"), value: \SessionRow.project) { (s: SessionRow) in
                     HStack(spacing: 4) {
                         Text(s.project).lineLimit(1)
                         if let b = s.branch { TagLabel(text: b) }
@@ -182,22 +182,22 @@ struct SessionTable: View {
                     .help(s.branch.map { s.project + " · " + $0 } ?? s.project)
                 }
                 .width(min: 70, ideal: 140).customizationID("project")
-                TableColumn("最近活跃", value: \SessionRow.end) { (s: SessionRow) in Text(Fmt.stamp(s.end)) }
+                TableColumn(tr("最近活跃"), value: \SessionRow.end) { (s: SessionRow) in Text(Fmt.stamp(s.end)) }
                     .width(min: 76, ideal: 92).customizationID("end")
             }
             Group {
-                TableColumn("活跃", value: \SessionRow.duration) { (s: SessionRow) in
+                TableColumn(tr("活跃"), value: \SessionRow.duration) { (s: SessionRow) in
                     Text(Fmt.shortDuration(s.duration)).foregroundStyle(.secondary)
-                        .help("实际工作时间（超过 30 分钟的间隔不计）；从首次到最后一次响应共 " + Fmt.shortDuration(s.span))
+                        .help(tr("实际工作时间（超过 30 分钟的间隔不计）；从首次到最后一次响应共 ") + Fmt.shortDuration(s.span))
                 }
                 .width(min: 40, ideal: 54).customizationID("duration")
-                TableColumn("请求", value: \SessionRow.requests) { (s: SessionRow) in RollingNumber("\(s.requests)", value: Double(s.requests)) }
+                TableColumn(tr("请求"), value: \SessionRow.requests) { (s: SessionRow) in RollingNumber("\(s.requests)", value: Double(s.requests)) }
                     .width(min: 36, ideal: 44).customizationID("req")
-                TableColumn("平均上下文", value: \SessionRow.avgPrompt) { (s: SessionRow) in RollingNumber(Fmt.tokens(s.avgPrompt), value: Double(s.avgPrompt)) }
+                TableColumn(tr("平均上下文"), value: \SessionRow.avgPrompt) { (s: SessionRow) in RollingNumber(Fmt.tokens(s.avgPrompt), value: Double(s.avgPrompt)) }
                     .width(min: 50, ideal: 64).customizationID("ctx")
                 TableColumn("Token", value: \SessionRow.tokens) { (s: SessionRow) in RollingNumber(Fmt.tokens(s.tokens), value: Double(s.tokens)).fontWeight(.semibold) }
                     .width(min: 50, ideal: 64).customizationID("tokens")
-                TableColumn("费用", value: \SessionRow.cost) { (s: SessionRow) in RollingNumber(Fmt.coveredMoney(s.totals), value: s.cost) }
+                TableColumn(tr("费用"), value: \SessionRow.cost) { (s: SessionRow) in RollingNumber(Fmt.coveredMoney(s.totals), value: s.cost) }
                     .width(min: 50, ideal: 72).customizationID("cost")
             }
         } rows: {
@@ -246,38 +246,38 @@ struct SessionInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(row.vendor.label + " · " + row.client.rawValue, systemImage: row.vendor.symbol)
+                    Label(row.vendor.label + " · " + localizedLabel(row.client.rawValue), systemImage: row.vendor.symbol)
                         .font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
                     Text(row.title).font(.mono(15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-                    Text("\(row.project) · \(row.start.formatted(.dateTime.month().day().hour().minute())) 起 · 活跃 \(Fmt.shortDuration(row.duration))"
-                         + (row.span > row.duration * 1.5 && row.span > 3600 ? "（跨 \(Fmt.shortDuration(row.span))）" : ""))
+                    Text(tr("\(row.project) · \(row.start.formatted(.dateTime.month().day().hour().minute())) 起 · 活跃 \(Fmt.shortDuration(row.duration))")
+                         + (row.span > row.duration * 1.5 && row.span > 3600 ? tr("（跨 \(Fmt.shortDuration(row.span))）") : ""))
                         .font(.mono(11)).foregroundStyle(.secondary)
                 }
 
                 HStack(spacing: 10) {
                     inspectorStat("Token", Fmt.tokens(timeline.totals.total))
-                    inspectorStat("API 等价", Fmt.coveredMoney(timeline.totals))
+                    inspectorStat(tr("API 等价"), Fmt.coveredMoney(timeline.totals))
                     if timeline.estimatedReplies > 0 && timeline.measuredRequests == 0 {
-                        inspectorStat("估算回复", "\(timeline.estimatedReplies)")
+                        inspectorStat(tr("估算回复"), "\(timeline.estimatedReplies)")
                     } else {
-                        inspectorStat("实测请求", "\(timeline.measuredRequests)")
+                        inspectorStat(tr("实测请求"), "\(timeline.measuredRequests)")
                     }
-                    inspectorStat("命中率", Fmt.percent(timeline.totals.hitRate))
+                    inspectorStat(tr("命中率"), Fmt.percent(timeline.totals.hitRate))
                 }
 
                 HStack {
                     Button { showModelComparison = true } label: {
-                        Label("换模型试算", systemImage: "arrow.left.arrow.right")
+                        Label(tr("换模型试算"), systemImage: "arrow.left.arrow.right")
                     }
                     if row.client != .chat {
                         Button { showExecution = true } label: {
-                            Label("执行乐谱与协作", systemImage: "chart.bar.doc.horizontal")
+                            Label(tr("执行乐谱与协作"), systemImage: "chart.bar.doc.horizontal")
                         }
                     }
                 }.buttonStyle(.glass).controlSize(.small)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Token 构成").font(.mono(12, weight: .semibold))
+                    Text(tr("Token 构成")).font(.mono(12, weight: .semibold))
                     GeometryReader { geo in
                         HStack(spacing: 2) {
                             ForEach(TokenKind.allCases) { k in
@@ -301,26 +301,26 @@ struct SessionInspector: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("细节").font(.mono(12, weight: .semibold))
+                    Text(tr("细节")).font(.mono(12, weight: .semibold))
                     let t = timeline.totals
-                    detail("思考", t.thinking > 0 ? Fmt.tokens(t.thinking) + " · 占输出 " + Fmt.percent(t.thinkingShare) : "—")
-                    detail("平均耗时", t.latencyCount > 0 ? String(format: "%.1fs · %d tok/s", t.avgLatency, Int(t.outputSpeed)) : "—")
-                    detail("联网调用", t.webCalls > 0 ? "\(t.webCalls) 次" : "—")
-                    detail("压缩与后台", t.hiddenTokens > 0 ? Fmt.tokens(t.hiddenTokens) + " · " + Fmt.money(t.hiddenCost) : "—")
+                    detail(tr("思考"), t.thinking > 0 ? Fmt.tokens(t.thinking) + tr(" · 占输出 ") + Fmt.percent(t.thinkingShare) : "—")
+                    detail(tr("平均耗时"), t.latencyCount > 0 ? String(format: "%.1fs · %d tok/s", t.avgLatency, Int(t.outputSpeed)) : "—")
+                    detail(tr("联网调用"), t.webCalls > 0 ? tr("\(t.webCalls) 次") : "—")
+                    detail(tr("压缩与后台"), t.hiddenTokens > 0 ? Fmt.tokens(t.hiddenTokens) + " · " + Fmt.money(t.hiddenCost) : "—")
                 }
 
                 let compactions = store.snapshot.compactions.filter { $0.sessionId == row.id }
                 if !compactions.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("会话压缩").font(.mono(12, weight: .semibold))
+                        Text(tr("会话压缩")).font(.mono(12, weight: .semibold))
                         ForEach(compactions, id: \.id) { c in
                             HStack(spacing: 6) {
                                 Text(Fmt.stamp(c.date)).foregroundStyle(.secondary)
-                                Text(c.trigger == "manual" ? "手动" : "自动")
+                                Text(c.trigger == "manual" ? tr("手动") : tr("自动"))
                                 Spacer()
                                 RollingNumber(Fmt.tokens(c.preTokens) + "→" + Fmt.tokens(c.postTokens)).foregroundStyle(.secondary)
                                 RollingNumber(Fmt.coveredMoney(c.amount), value: c.amount.entirelyUnpriced ? nil : c.amount.value)
-                                if c.estimated { TagLabel(text: "估算") }
+                                if c.estimated { TagLabel(text: tr("估算")) }
                             }
                             .font(.mono(11).monospacedDigit())
                         }
@@ -329,19 +329,19 @@ struct SessionInspector: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("请求上下文").font(.mono(12, weight: .semibold))
+                        Text(tr("请求上下文")).font(.mono(12, weight: .semibold))
                         Spacer()
-                        Button("展开时间轴") { showTimeline = true }.controlSize(.small)
+                        Button(tr("展开时间轴")) { showTimeline = true }.controlSize(.small)
                     }
                     if timeline.estimatedReplies > 0 {
-                        Text("Claude 对话估算 \(timeline.estimatedReplies) 条 · " + Fmt.tokens(timeline.estimatedReplyTokens) + " tok")
+                        Text(tr("Claude 对话估算 \(timeline.estimatedReplies) 条 · ") + Fmt.tokens(timeline.estimatedReplyTokens) + " tok")
                             .font(.mono(10)).foregroundStyle(.secondary)
                     }
                     if !requests.isEmpty {
                         Chart(requests.indices, id: \.self) { i in
                             let e = requests[i].event
                             if !e.kind.isHidden {
-                                BarMark(x: .value("时间", e.date), y: .value("上下文", e.promptSize), width: .fixed(3))
+                                BarMark(x: .value(tr("时间"), e.date), y: .value(tr("上下文"), e.promptSize), width: .fixed(3))
                                     .foregroundStyle(e.vendor.color)
                             }
                         }
@@ -358,12 +358,12 @@ struct SessionInspector: View {
                         }
                         .frame(height: 120)
                     } else if loadedScope == scope && timeline.estimatedReplies == 0 {
-                        Text("当前范围没有实测请求").font(.mono(10)).foregroundStyle(.secondary)
+                        Text(tr("当前范围没有实测请求")).font(.mono(10)).foregroundStyle(.secondary)
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("模型").font(.mono(12, weight: .semibold))
+                    Text(tr("模型")).font(.mono(12, weight: .semibold))
                     ForEach(row.models, id: \.self) { m in
                         Text(m).font(.mono(11)).padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -374,12 +374,12 @@ struct SessionInspector: View {
                     if let file = row.file {
                         Button {
                             NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "")
-                        } label: { Label("在访达中显示记录文件", systemImage: "folder") }
+                        } label: { Label(tr("在访达中显示记录文件"), systemImage: "folder") }
                     }
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(row.id, forType: .string)
-                    } label: { Label("拷贝会话 ID", systemImage: "doc.on.doc") }
+                    } label: { Label(tr("拷贝会话 ID"), systemImage: "doc.on.doc") }
                 }
                 .buttonStyle(.glass)
                 .controlSize(.small)

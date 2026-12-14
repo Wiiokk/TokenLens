@@ -8,11 +8,11 @@ struct AgentSignal: Codable, Equatable, Sendable, Identifiable {
         case waiting, working, reviewing, tool, idle
         var label: String {
             switch self {
-            case .waiting: "等你确认"
-            case .working: "工作中"
-            case .reviewing: "审阅中"
-            case .tool: "调用工具"
-            case .idle: "已结束"
+            case .waiting: tr("等你确认")
+            case .working: tr("工作中")
+            case .reviewing: tr("审阅中")
+            case .tool: tr("调用工具")
+            case .idle: tr("已结束")
             }
         }
     }

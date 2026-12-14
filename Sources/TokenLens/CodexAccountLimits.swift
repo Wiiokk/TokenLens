@@ -102,8 +102,8 @@ struct CodexAccountLimits: Sendable, Codable, Equatable {
     static func displayName(_ key: String) -> String {
         switch key {
         case "codex": "Codex"
-        case "chatgpt": "ChatGPT 聊天"
-        case "shared": "共享"
+        case "chatgpt": tr("ChatGPT 聊天")
+        case "shared": tr("共享")
         default: key
         }
     }
@@ -205,11 +205,11 @@ enum LimitReadError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .directory: "所选 Codex 目录不存在"
-        case .missing: "未找到 Codex 客户端"
-        case .invalid: "客户端返回的额度格式无法识别"
-        case .server: "未能读取账户额度，请检查 Codex 登录状态和网络"
-        case .timeout: "读取账户额度超时，可稍后重试"
+        case .directory: tr("所选 Codex 目录不存在")
+        case .missing: tr("未找到 Codex 客户端")
+        case .invalid: tr("客户端返回的额度格式无法识别")
+        case .server: tr("未能读取账户额度，请检查 Codex 登录状态和网络")
+        case .timeout: tr("读取账户额度超时，可稍后重试")
         }
     }
 }

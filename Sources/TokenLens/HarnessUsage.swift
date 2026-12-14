@@ -90,8 +90,8 @@ extension HarnessState {
         } else if vendor == .deepseek, let effort = mode.effort, mode.thinking == nil {
             mode.thinking = ["off", "none"].contains(effort) ? "disabled" : "enabled"
         }
-        if let retryStep, retryStep == Self.stepKey(data) { mode.purpose = "重试后响应" }
-        else if isSubagent { mode.purpose = "子代理" }
+        if let retryStep, retryStep == Self.stepKey(data) { mode.purpose = tr("重试后响应") }
+        else if isSubagent { mode.purpose = tr("子代理") }
         return mode
     }
 

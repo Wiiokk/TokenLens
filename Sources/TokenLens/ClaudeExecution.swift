@@ -48,7 +48,7 @@ struct ClaudeExecution {
             startedAt: date, observedAt: date, status: "recorded")
         if ledger.threads[thread] == nil {
             ledger.threads[thread] = ExecutionThread(id: thread, parentID: agent == nil ? nil : session,
-                                                       client: .claudeCode, label: agent == nil ? "主会话" : "子代理")
+                                                       client: .claudeCode, label: agent == nil ? tr("主会话") : tr("子代理"))
         }
         let latest = date >= turn.observedAt
         turn.observedAt = max(turn.observedAt, date)

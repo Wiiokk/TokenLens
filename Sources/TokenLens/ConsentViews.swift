@@ -64,9 +64,9 @@ struct ConsentHookSetup: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Label("等待确认", systemImage: "hand.raised")
+            Label(tr("等待确认"), systemImage: "hand.raised")
             Spacer()
-            Button(enabled ? "断开提醒" : "接入提问与审批") {
+            Button(enabled ? tr("断开提醒") : tr("接入提问与审批")) {
                 do {
                     try installer.setEnabled(!enabled)
                     enabled = try installer.installed()
@@ -74,7 +74,7 @@ struct ConsentHookSetup: View {
                 } catch { self.error = error.localizedDescription }
             }
             .disabled(store.isDemo || !settings.claudeEnabled)
-            .help("在 Claude Code 中接入提问、审批及 MCP 输入提醒，不替你回答或批准。已有终端可重新启动以加载。")
+            .help(tr("在 Claude Code 中接入提问、审批及 MCP 输入提醒，不替你回答或批准。已有终端可重新启动以加载。"))
         }
         .font(.mono(10.5)).controlSize(.small)
         .onAppear { do { enabled = try installer.installed() } catch { self.error = error.localizedDescription } }
@@ -123,13 +123,13 @@ struct ConsentList: View {
     private var sessions: [AgentSignal] { visibleSessions ?? store.activeAgents }
     let openSession: (ConsentSession) -> Void
     var scrollsInternally = true
-    var title = "运行中的会话"
+    var title = tr("运行中的会话")
     var visibleSessions: [AgentSignal]? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label(title, systemImage: "terminal").font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
-            if sessions.isEmpty { Text("当前没有已接入的活跃会话").font(.caption).foregroundStyle(.secondary) }
+            if sessions.isEmpty { Text(tr("当前没有已接入的活跃会话")).font(.caption).foregroundStyle(.secondary) }
             else if scrollsInternally {
                 ScrollView { rows }
                     .scrollBounceBehavior(.basedOnSize)
@@ -150,13 +150,13 @@ struct ConsentList: View {
                         openSession(agent.destination)
                         return .handled
                     }
-                    .accessibilityHint("打开此会话的记录")
+                    .accessibilityHint(tr("打开此会话的记录"))
                     if agent.client == .codex {
                         if agent.phase == .waiting {
-                            Button("已处理") { store.acknowledgeCodexWait(agent) }
+                            Button(tr("已处理")) { store.acknowledgeCodexWait(agent) }
                                 .controlSize(.small)
-                                .accessibilityLabel("在 Token Lens 收起这次提醒")
-                                .help("收起这次提醒。该会话的新问题会再次显示。")
+                                .accessibilityLabel(tr("在 Token Lens 收起这次提醒"))
+                                .help(tr("收起这次提醒。该会话的新问题会再次显示。"))
                         }
                         CodexThreadButton(destination: agent.destination, compact: true)
                     }
@@ -171,7 +171,7 @@ struct ConsentList: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(agent.displayName).font(.mono(11, weight: .semibold)).lineLimit(2)
                 Text(agent.client.short + " · " + String(agent.session.prefix(8)) +
-                     (agent.agents > 0 ? " · \(agent.agents) 个子代理" : ""))
+                     (agent.agents > 0 ? tr(" · \(agent.agents) 个子代理") : ""))
                     .font(.mono(9)).foregroundStyle(.secondary)
                 if let status = agent.antigravity, !status.summary.isEmpty {
                     Text(status.summary).font(.mono(10)).foregroundStyle(.secondary)
@@ -183,7 +183,7 @@ struct ConsentList: View {
                 Text(agent.phase.label).font(.mono(10)).foregroundStyle(agent.phase == .waiting ? Palette.warning : .secondary)
                 if agent.phase == .waiting {
                     Text(agent.since, style: .relative).font(.mono(9)).foregroundStyle(.secondary)
-                        .help("从收到等待信号起")
+                        .help(tr("从收到等待信号起"))
                 }
             }
             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
@@ -204,7 +204,7 @@ struct ConsentLiveButton: View {
             HStack(spacing: 7) {
                 Circle().fill(Palette.warning).frame(width: 9, height: 9)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(waiting.count > 1 ? "\(waiting.count) 个会话等你确认" : "等你确认").font(.system(size: 12, weight: .semibold))
+                    Text(waiting.count > 1 ? tr("\(waiting.count) 个会话等你确认") : tr("等你确认")).font(.system(size: 12, weight: .semibold))
                     Text(waiting.first?.displayName ?? "").lineLimit(1).truncationMode(.middle)
                         .font(.mono(10)).foregroundStyle(.secondary)
                 }
@@ -231,14 +231,14 @@ struct ConsentHistoryCard: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "clock.arrow.circlepath").foregroundStyle(Palette.accent)
-                    Text("提问与审批记录").font(.mono(12, weight: .semibold))
+                    Text(tr("提问与审批记录")).font(.mono(12, weight: .semibold))
                     Spacer()
-                    Text("已结束 \(spans.count) 段").font(.mono(10)).foregroundStyle(.secondary)
+                    Text(tr("已结束 \(spans.count) 段")).font(.mono(10)).foregroundStyle(.secondary)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
                 }.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint(expanded ? "收起历史记录" : "展开历史记录")
+            .accessibilityHint(expanded ? tr("收起历史记录") : tr("展开历史记录"))
             if expanded {
                 let ordered = spans.sorted { $0.end > $1.end }
                 ForEach(ordered.prefix(limit)) { span in
@@ -259,10 +259,10 @@ struct ConsentHistoryCard: View {
                             Text(duration(span)).font(.mono(10, weight: .semibold))
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityHint("打开会话记录")
+                    }.buttonStyle(.plain).accessibilityHint(tr("打开会话记录"))
                 }
                 if ordered.count > limit {
-                    Button("显示更早记录") { limit += 8 }.controlSize(.small)
+                    Button(tr("显示更早记录")) { limit += 8 }.controlSize(.small)
                 }
             }
         }
@@ -272,7 +272,7 @@ struct ConsentHistoryCard: View {
 
     private func duration(_ span: ConsentSpan) -> String {
         let seconds = span.end.timeIntervalSince(span.signal.since)
-        let value = seconds < 60 ? "\(Int(seconds.rounded())) 秒" : Fmt.shortDuration(seconds)
-        return (span.measured ? "等待 " : "至回报 ") + value
+        let value = seconds < 60 ? tr("\(Int(seconds.rounded())) 秒") : Fmt.shortDuration(seconds)
+        return (span.measured ? tr("等待 ") : tr("至回报 ")) + value
     }
 }

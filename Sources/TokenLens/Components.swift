@@ -349,11 +349,11 @@ struct DeltaChip: View {
                     // Past 10x a percentage stops meaning much; show the multiple instead.
                     RollingNumber(change >= 9 ? String(format: "%.0f×", current / previous)
                          : Fmt.percent(abs(change), digits: abs(change) >= 10 ? 0 : 1), value: change)
-                    Text("vs 上一周期").foregroundStyle(.secondary)
+                    Text(tr("vs 上一周期")).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
             } else if previous != nil {
-                Text("上一周期无数据").foregroundStyle(.secondary)
+                Text(tr("上一周期无数据")).foregroundStyle(.secondary)
             }
         }
         .font(.mono(10.5, weight: .medium))
@@ -459,7 +459,7 @@ struct LegendRow: View {
 }
 
 struct EmptyHint: View {
-    var text = "这个时间段没有用量"
+    var text = tr("这个时间段没有用量")
     var body: some View {
         Text(text)
             .font(.mono(11.5))

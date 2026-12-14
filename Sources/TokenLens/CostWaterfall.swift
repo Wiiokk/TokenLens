@@ -35,18 +35,18 @@ struct WaterfallStep: Identifiable {
             return x == y ? $0 < $1 : x > y
         }
         var cursor = a.totals.cost
-        var steps = [Self(id: .a, name: "A 期", from: 0, to: cursor, projects: [])]
+        var steps = [Self(id: .a, name: tr("A 期"), from: 0, to: cursor, projects: [])]
         for key in keys.prefix(expanded ? keys.count : 6) {
             let end = cursor + delta(key)
-            steps.append(Self(id: .individual(key), name: key.isEmpty ? "未归属项目" : key, from: cursor, to: end, projects: [key]))
+            steps.append(Self(id: .individual(key), name: key.isEmpty ? tr("未归属项目") : key, from: cursor, to: end, projects: [key]))
             cursor = end
         }
         if !expanded, keys.count > 6 {
             let rest = keys.dropFirst(6)
-            steps.append(Self(id: .others, name: "其他 " + String(rest.count), from: cursor,
+            steps.append(Self(id: .others, name: tr("其他 ") + String(rest.count), from: cursor,
                               to: cursor + rest.reduce(0) { $0 + delta($1) }, projects: Set(rest)))
         }
-        steps.append(Self(id: .b, name: "B 期", from: 0, to: b.totals.cost, projects: []))
+        steps.append(Self(id: .b, name: tr("B 期"), from: 0, to: b.totals.cost, projects: []))
         return steps
     }
 }
@@ -64,8 +64,8 @@ struct CostWaterfallView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("已计金额变化").font(.headline)
-                    Text("A 期 " + Fmt.coveredMoney(a) + "   →   B 期 " + Fmt.coveredMoney(b))
+                    Text(tr("已计金额变化")).font(.headline)
+                    Text(tr("A 期 ") + Fmt.coveredMoney(a) + tr("   →   B 期 ") + Fmt.coveredMoney(b))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -74,9 +74,9 @@ struct CostWaterfallView: View {
                 }
             }
             if comparison.records.isEmpty {
-                ContentUnavailableView("两个时段均无记录", systemImage: "calendar")
+                ContentUnavailableView(tr("两个时段均无记录"), systemImage: "calendar")
             } else if a.pricedRecords + b.pricedRecords == 0 {
-                ContentUnavailableView("两个时段的记录均未定价", systemImage: "tag")
+                ContentUnavailableView(tr("两个时段的记录均未定价"), systemImage: "tag")
             } else {
                 GeometryReader { geometry in
                     let width = max(65, geometry.size.width / CGFloat(steps.count))
@@ -91,20 +91,20 @@ struct CostWaterfallView: View {
                                         column(step, maxHeight: maxHeight).frame(width: width)
                                     }.buttonStyle(.plain)
                                         .accessibilityLabel(step.name + "，" + label(step))
-                                        .help(step.name + " · " + label(step) + " · 点击查看费用分项")
+                                        .help(step.name + " · " + label(step) + tr(" · 点击查看费用分项"))
                                 }
                             }
                         }
                     }
                 }.frame(height: 155)
                 if Set(comparison.first.charges.keys).union(comparison.second.charges.keys).count > 6 {
-                    Button(expanded ? "合并其他项目" : "展开其他项目") { expanded.toggle() }.controlSize(.small)
+                    Button(expanded ? tr("合并其他项目") : tr("展开其他项目")) { expanded.toggle() }.controlSize(.small)
                         .interactionMotion(value: expanded)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             Divider()
-            Text("金额待核   A 期 " + String(a.unpriced) + " 条   ·   B 期 " + String(b.unpriced) + " 条")
+            Text(tr("金额待核   A 期 ") + String(a.unpriced) + tr(" 条   ·   B 期 ") + String(b.unpriced) + tr(" 条"))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }.padding(14)
@@ -182,10 +182,10 @@ private struct CostProjectDetail: View {
             HStack {
                 Text(step.name).font(.title3.bold()).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Grid(alignment: .trailing, horizontalSpacing: 24, verticalSpacing: 4) {
-                GridRow { Text("费用分项").gridColumnAlignment(.leading); Text("A 期已计"); Text("B 期已计"); Text("变化") }
+                GridRow { Text(tr("费用分项")).gridColumnAlignment(.leading); Text(tr("A 期已计")); Text(tr("B 期已计")); Text(tr("变化")) }
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(CostCategory.allCases) { c in
                     let a = amount(c, comparison.first), b = amount(c, comparison.second)
@@ -200,15 +200,15 @@ private struct CostProjectDetail: View {
             }.font(.body.monospacedDigit())
             Divider()
             HStack {
-                GlassSegments("记录来源", selection: $showA, values: [true, false]) { $0 ? "A 期" : "B 期" }
+                GlassSegments(tr("记录来源"), selection: $showA, values: [true, false]) { $0 ? tr("A 期") : tr("B 期") }
                     .fixedSize()
                     .interactionMotion(value: showA)
-                Text((category?.label ?? "全部分项") + " · " + String(rows.count) + " 条").font(.caption)
-                if category != nil { Button("清除筛选") { category = nil; page = 0 }.controlSize(.small) }
+                Text((category?.label ?? tr("全部分项")) + " · " + String(rows.count) + tr(" 条")).font(.caption)
+                if category != nil { Button(tr("清除筛选")) { category = nil; page = 0 }.controlSize(.small) }
                 Spacer()
-                Button { page = current-1 } label: { Image(systemName: "chevron.left") }.disabled(current == 0).accessibilityLabel("上一页")
+                Button { page = current-1 } label: { Image(systemName: "chevron.left") }.disabled(current == 0).accessibilityLabel(tr("上一页"))
                 Text("\(current+1)/\(pages)").font(.caption.monospacedDigit())
-                Button { page = current+1 } label: { Image(systemName: "chevron.right") }.disabled(current+1 >= pages).accessibilityLabel("下一页")
+                Button { page = current+1 } label: { Image(systemName: "chevron.right") }.disabled(current+1 >= pages).accessibilityLabel(tr("下一页"))
             }
             List(Array(rows.dropFirst(current*50).prefix(50))) { row in
                 Button { selected = row.record } label: {
@@ -225,7 +225,7 @@ private struct CostProjectDetail: View {
                 if ready != filter { ProgressView().controlSize(.small) }
             }
             let missing = step.projects.reduce(0) { $0 + (side.charges[$1]?.coverage.unpriced ?? 0) }
-            Text("所选项目本期金额待核 " + String(missing) + " 条").font(.caption).foregroundStyle(.secondary)
+            Text(tr("所选项目本期金额待核 ") + String(missing) + tr(" 条")).font(.caption).foregroundStyle(.secondary)
         }.padding(16).frame(width: 650, height: 420)
             .onChange(of: showA) { _, _ in page = 0 }
             .task(id: filter) {
@@ -259,6 +259,6 @@ private struct CostProjectDetail: View {
     private func charge(_ record: AnalysisRecord) -> String {
         guard let category else { return RequestsPage.money(record.charge) }
         if let part = record.parts.first(where: { $0.category == category }) { return Fmt.money(part.amount) }
-        return record.charge.incomplete ? "待核" : Fmt.money(0)
+        return record.charge.incomplete ? tr("待核") : Fmt.money(0)
     }
 }

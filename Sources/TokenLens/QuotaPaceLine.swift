@@ -105,16 +105,16 @@ struct QuotaPaceLine: View {
             switch self {
             case .until(let end):
                 let seconds = end.timeIntervalSince(now)
-                guard seconds > 0 else { return short ? "即将用尽" : "预计接近用尽" }
-                guard seconds >= 60 else { return short ? "不足 1 分钟" : "预计不足 1 分钟" }
+                guard seconds > 0 else { return short ? tr("即将用尽") : tr("预计接近用尽") }
+                guard seconds >= 60 else { return short ? tr("不足 1 分钟") : tr("预计不足 1 分钟") }
                 if short { return "≈ " + Fmt.shortDuration(seconds) }
                 let duration = Fmt.duration(seconds)
-                return "约 " + duration + (duration.hasSuffix("分") ? "钟后用尽" : "后用尽")
+                return tr("约 ") + duration + (duration.hasSuffix(tr("分")) ? tr("钟后用尽") : tr("后用尽"))
             case .throughReset(let remaining):
                 let percent = remaining > 0 && remaining < 0.1 ? "<0.1%" :
                     remaining < 100 && remaining > 99.9 ? ">99.9%" :
                     remaining.formatted(.number.precision(.fractionLength(0...1))) + "%"
-                return (short ? "↻ " : "重置前预计余 ") + percent
+                return (short ? "↻ " : tr("重置前预计余 ")) + percent
             }
         }
     }
@@ -162,26 +162,26 @@ struct QuotaPaceLine: View {
     private var longLabel: Bool {
         horizons == nil ? (comparison?.period ?? 0) > 150 : showingLong
     }
-    private var horizon: String { longLabel ? "长期" : "短期" }
+    private var horizon: String { longLabel ? tr("长期") : tr("短期") }
     private var samplingLabel: String {
         switch placement {
-        case .rotating: "正在积累样本"
-        case .shortOnly: "正在积累短期样本"
-        case .longOnly: "正在积累长期样本"
+        case .rotating: tr("正在积累样本")
+        case .shortOnly: tr("正在积累短期样本")
+        case .longOnly: tr("正在积累长期样本")
         }
     }
 
     /// The two halves of an adaptive window may include fractional minutes.
     static func intervalLabel(_ seconds: TimeInterval) -> String {
         let whole = Int(seconds.rounded())
-        if whole < 60 { return "\(whole) 秒" }
-        if whole % 60 != 0 { return "\(whole / 60) 分 \(whole % 60) 秒" }
+        if whole < 60 { return tr("\(whole) 秒") }
+        if whole % 60 != 0 { return tr("\(whole / 60) 分 \(whole % 60) 秒") }
         return Fmt.duration(Double(whole))
     }
 
     private var animated: Bool { !disabled && !reduced && !ProcessInfo.processInfo.isLowPowerModeEnabled }
     private var local: Bool { (comparison ?? latest)?.unit == .tokens }
-    private var metric: String { local ? "本机 Token 用量" : "额度消耗" }
+    private var metric: String { local ? tr("本机 Token 用量") : tr("额度消耗") }
     private var periodLabel: String {
         guard let comparison else { return "" }
         return Self.intervalLabel(comparison.period)
@@ -200,9 +200,9 @@ struct QuotaPaceLine: View {
 
     private var direction: (icon: String, text: String) {
         switch comparison?.direction {
-        case .faster: ("arrow.up.right", "加快")
-        case .slower: ("arrow.down.right", "放缓")
-        case .steady: ("arrow.right", "平稳")
+        case .faster: ("arrow.up.right", tr("加快"))
+        case .slower: ("arrow.down.right", tr("放缓"))
+        case .steady: ("arrow.right", tr("平稳"))
         case nil: ("hourglass", "")
         }
     }
@@ -215,16 +215,16 @@ struct QuotaPaceLine: View {
     private var summary: String {
         var lines = [metric]
         if let comparison {
-            lines.append(horizon + " · 近 " + Self.intervalLabel(2 * comparison.period))
+            lines.append(horizon + tr(" · 近 ") + Self.intervalLabel(2 * comparison.period))
         }
         if let scenario { lines.append(scenario.label(at: now)) }
-        if let timing { lines.append("预计用尽时间 " + timing) }
-        if comparison?.direction == nil { lines.append(samplingLabel + "，暂不判断消耗快慢") }
+        if let timing { lines.append(tr("预计用尽时间 ") + timing) }
+        if comparison?.direction == nil { lines.append(samplingLabel + tr("，暂不判断消耗快慢")) }
         if let comparison {
             if comparison.unobservedBins > 0 {
-                lines.append("已记录 " + amount(comparison.previous + comparison.recent))
+                lines.append(tr("已记录 ") + amount(comparison.previous + comparison.recent))
             } else {
-                lines.append("\(direction.text) 前 \(periodLabel) \(amount(comparison.previous))，近 \(periodLabel) \(amount(comparison.recent))")
+                lines.append(tr("\(direction.text) 前 \(periodLabel) \(amount(comparison.previous))，近 \(periodLabel) \(amount(comparison.recent))"))
             }
         }
         lines.append(basis)
@@ -263,7 +263,7 @@ struct QuotaPaceLine: View {
                             badge.id(comparison?.direction).transition(.opacity)
                         }
                     }
-                    .frame(width: comparison == nil ? nil : 42)
+                    .frame(width: comparison == nil ? nil : (AppLanguage.current == .english ? 56 : 42))
                     .animation(animated ? .easeInOut(duration: QuotaPaceBars.colorDuration) : nil, value: comparison?.direction)
                 }
                 .quotaSamplingTransition(active: comparison == nil)
@@ -293,9 +293,9 @@ struct QuotaPaceLine: View {
         }
         .buttonStyle(.plain)
         .help(summary)
-        .accessibilityLabel(metric + "趋势")
+        .accessibilityLabel(metric + tr("趋势"))
         .accessibilityValue(summary)
-        .accessibilityHint("查看消耗对比和预计用尽时间")
+        .accessibilityHint(tr("查看消耗对比和预计用尽时间"))
         .popover(isPresented: $presented) { details }
         .onChange(of: input, initial: true) {
             rotation.receive(input, now: now, at: .now)
@@ -322,14 +322,14 @@ struct QuotaPaceLine: View {
 
     private func amount(_ value: Double) -> String {
         if local { return value.formatted(.number.precision(.fractionLength(0))) + " Token" }
-        if value > 0 && value < 0.005 { return "<0.01 个百分点" }
-        return value.formatted(.number.precision(.fractionLength(0...2))) + " 个百分点"
+        if value > 0 && value < 0.005 { return tr("<0.01 个百分点") }
+        return value.formatted(.number.precision(.fractionLength(0...2))) + tr(" 个百分点")
     }
 
     private func delta(_ comparison: QuotaPaceComparison) -> String {
         let change = comparison.recent - comparison.previous
-        if abs(change) < 1e-7 { return "两段消耗相同" }
-        return (change > 0 ? "多用 " : "少用 ") + amount(abs(change))
+        if abs(change) < 1e-7 { return tr("两段消耗相同") }
+        return (change > 0 ? tr("多用 ") : tr("少用 ")) + amount(abs(change))
     }
 
     var details: some View {
@@ -340,28 +340,28 @@ struct QuotaPaceLine: View {
                 if comparison?.direction != nil { badge }
             }
             if comparison?.direction == nil && (comparison?.unobservedBins ?? 0) == 0 {
-                Text("正在积累样本，暂不判断消耗快慢。").foregroundStyle(.secondary)
+                Text(tr("正在积累样本，暂不判断消耗快慢。")).foregroundStyle(.secondary)
             }
             if let comparison {
-                Text(horizon + " · 近 " + Self.intervalLabel(2 * comparison.period))
+                Text(horizon + tr(" · 近 ") + Self.intervalLabel(2 * comparison.period))
                     .font(.system(size: 12, weight: .semibold))
                 let maximum = max(comparison.previous, comparison.recent)
                 if local {
-                    Text("小图统计已确认的本机 Token。额度预测单独使用账户读数。")
+                    Text(tr("小图统计已确认的本机 Token。额度预测单独使用账户读数。"))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else if comparison.interpolatedBars != nil {
-                    Text("读数较疏，柱高按相邻读数间的平均消耗绘制。")
+                    Text(tr("读数较疏，柱高按相邻读数间的平均消耗绘制。"))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if comparison.unobservedBins > 0 {
-                    Text("已记录 " + amount(comparison.previous + comparison.recent)).monospacedDigit()
-                    Text("正在积累两段完整记录。").foregroundStyle(.secondary)
+                    Text(tr("已记录 ") + amount(comparison.previous + comparison.recent)).monospacedDigit()
+                    Text(tr("正在积累两段完整记录。")).foregroundStyle(.secondary)
                 } else {
-                    periodRow("前 " + periodLabel, comparison.previous, maximum, .secondary)
-                    periodRow("近 " + periodLabel, comparison.recent, maximum, color)
+                    periodRow(tr("前 ") + periodLabel, comparison.previous, maximum, .secondary)
+                    periodRow(tr("近 ") + periodLabel, comparison.recent, maximum, color)
                 }
                 HStack {
-                    Text("截至 " + comparison.observed.formatted(.dateTime.hour().minute().second()))
+                    Text(tr("截至 ") + comparison.observed.formatted(.dateTime.hour().minute().second()))
                     Spacer()
                     if comparison.unobservedBins == 0 { Text(delta(comparison)).monospacedDigit() }
                 }.foregroundStyle(.secondary)
@@ -370,7 +370,7 @@ struct QuotaPaceLine: View {
             if let scenario {
                 Text(scenario.label(at: now)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
             }
-            if let timing { Text("预计用尽时间 " + timing).monospacedDigit() }
+            if let timing { Text(tr("预计用尽时间 ") + timing).monospacedDigit() }
             if !basis.isEmpty {
                 Text(basis).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

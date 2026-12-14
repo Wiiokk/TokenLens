@@ -12,22 +12,22 @@ struct WeeklyReadingSummary: Equatable {
 
     static func isSampling(window: CodexQuota.Window, now: Date, calibration: String) -> Bool {
         guard window.remainingPercent > 0, let reset = window.resetsAt, reset > now else { return false }
-        return calibration == "正在积累额度样本" || calibration == "额度样本不足"
+        return calibration == tr("正在积累额度样本") || calibration == tr("额度样本不足")
     }
 
     init(window: CodexQuota.Window, now: Date, estimate: CodexQuotaEstimate?, calibration: String) {
         estimated = estimate != nil
         sampling = estimate == nil && Self.isSampling(window: window, now: now, calibration: calibration)
         if let estimate {
-            title = "预估"
+            title = tr("预估")
             symbol = "waveform.path.ecg"
-            shortDetail = "实测 " + Fmt.quotaPercentage(window.remainingPercent / 100)
-            detail = estimate.intervals > 0 ? shortDetail + " · \(estimate.intervals) 段校准" : shortDetail
+            shortDetail = tr("实测 ") + Fmt.quotaPercentage(window.remainingPercent / 100)
+            detail = estimate.intervals > 0 ? shortDetail + tr(" · \(estimate.intervals) 段校准") : shortDetail
         } else {
-            title = "实测"
+            title = tr("实测")
             let tip = QuotaReadingTip(window: window, now: now, estimate: nil, calibration: calibration)
-            let aligned = calibration == "已与实测同步" || calibration == "暂无已记账的新请求"
-            let pending = calibration.isEmpty || calibration == "正在同步请求记录" || calibration == "正在计算估余"
+            let aligned = calibration == tr("已与实测同步") || calibration == tr("暂无已记账的新请求")
+            let pending = calibration.isEmpty || calibration == tr("正在同步请求记录") || calibration == tr("正在计算估余")
             if window.remainingPercent > 0, let reset = window.resetsAt, reset > now, aligned || pending {
                 let span = reset.timeIntervalSince(now)
                 if span >= 3600 {
@@ -35,10 +35,10 @@ struct WeeklyReadingSummary: Equatable {
                     let points = window.remainingPercent * (daily ? 86_400 : 3600) / span
                     let amount = points < 0.1 ? "<0.1%" : Fmt.percent(points / 100)
                     symbol = daily ? "calendar" : "clock"
-                    detail = (daily ? "日均可用 " : "每小时可用 ") + amount
+                    detail = (daily ? tr("日均可用 ") : tr("每小时可用 ")) + amount
                 } else {
                     symbol = "clock"
-                    detail = "即将重置"
+                    detail = tr("即将重置")
                 }
             } else {
                 symbol = tip.icon
@@ -55,7 +55,7 @@ struct QuotaResetCaption: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "clock.arrow.circlepath").font(.system(size: 10))
-            Text(Fmt.quotaResetText(reset) + " 重置").lineLimit(1).minimumScaleFactor(0.85)
+            Text(Fmt.quotaResetText(reset) + tr(" 重置")).lineLimit(1).minimumScaleFactor(0.85)
         }
         .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
         .foregroundStyle(.secondary)
@@ -138,40 +138,40 @@ struct QuotaReadingTip: Equatable {
     init(window: CodexQuota.Window, now: Date, estimate: CodexQuotaEstimate?, calibration: String) {
         let balance = estimate?.remaining ?? window.remainingPercent
         if window.expired(at: now) {
-            self.init("clock.arrow.circlepath", "等待新周期", "上一轮已结束，收到新读数后更新。")
+            self.init("clock.arrow.circlepath", tr("等待新周期"), tr("上一轮已结束，收到新读数后更新。"))
         } else if window.remainingPercent <= 0 {
-            self.init("hourglass.bottomhalf.filled", "本轮额度已用尽", "账户恢复额度后会重新计算。")
+            self.init("hourglass.bottomhalf.filled", tr("本轮额度已用尽"), tr("账户恢复额度后会重新计算。"))
         } else if balance <= 0 {
-            self.init("gauge.with.dots.needle.0percent", "预计接近用尽", "本机估算已经见底，仍以账户实测为准。")
+            self.init("gauge.with.dots.needle.0percent", tr("预计接近用尽"), tr("本机估算已经见底，仍以账户实测为准。"))
         } else if estimate == nil, !calibration.isEmpty {
             switch calibration {
-            case "回测偏差较大", "消耗率波动较大":
-                self.init("waveform.path.ecg", "近期消耗有波动", "近期估算不够稳定，暂时显示实测值。")
-            case "等待新读数":
-                self.init("clock", "等待新读数", "上一次校准已过期，下一次实测后重新核算。")
-            case "缺少相似请求样本":
-                self.init("square.stack.3d.up", "正在适应新的用法", "相似的模型和缓存用量还不够，暂时显示实测值。")
-            case "新增用量尚小", "等待更清晰的变化":
-                self.init("chart.line.uptrend.xyaxis", "用量变化较小", "目前的变化还不足以可靠地推算小数。")
-            case "暂无已记账的新请求", "已与实测同步":
-                self.init("checkmark.circle", "已与实测对齐", "尚无可计入估算的新用量，无需手动刷新。")
-            case "正在同步请求记录", "正在计算估余":
-                self.init("arrow.triangle.2.circlepath", "核对本机记录", "核对完成前显示最近一次实测值。")
+            case tr("回测偏差较大"), tr("消耗率波动较大"):
+                self.init("waveform.path.ecg", tr("近期消耗有波动"), tr("近期估算不够稳定，暂时显示实测值。"))
+            case tr("等待新读数"):
+                self.init("clock", tr("等待新读数"), tr("上一次校准已过期，下一次实测后重新核算。"))
+            case tr("缺少相似请求样本"):
+                self.init("square.stack.3d.up", tr("正在适应新的用法"), tr("相似的模型和缓存用量还不够，暂时显示实测值。"))
+            case tr("新增用量尚小"), tr("等待更清晰的变化"):
+                self.init("chart.line.uptrend.xyaxis", tr("用量变化较小"), tr("目前的变化还不足以可靠地推算小数。"))
+            case tr("暂无已记账的新请求"), tr("已与实测同步"):
+                self.init("checkmark.circle", tr("已与实测对齐"), tr("尚无可计入估算的新用量，无需手动刷新。"))
+            case tr("正在同步请求记录"), tr("正在计算估余"):
+                self.init("arrow.triangle.2.circlepath", tr("核对本机记录"), tr("核对完成前显示最近一次实测值。"))
             default:
-                self.init("chart.xyaxis.line", "正在积累样本", "还需要同一周期内的额度变化和对应请求，才能估算小数。")
+                self.init("chart.xyaxis.line", tr("正在积累样本"), tr("还需要同一周期内的额度变化和对应请求，才能估算小数。"))
             }
         } else if let reset = window.resetsAt {
             let seconds = reset.timeIntervalSince(now)
             if seconds < 3_600 {
-                self.init("clock", "即将重置", "距离重置不足 1 小时。")
+                self.init("clock", tr("即将重置"), tr("距离重置不足 1 小时。"))
             } else {
                 let daily = seconds >= 86_400
                 let share = balance * (daily ? 86_400 : 3_600) / seconds
-                let amount = share < 0.005 ? "不足 0.01" : "约 " + share.formatted(.number.precision(.fractionLength(0...2)))
-                self.init("calendar", "均匀用到重置", (daily ? "每天" : "每小时") + "可用" + amount + " 个百分点。")
+                let amount = share < 0.005 ? tr("不足 0.01") : tr("约 ") + share.formatted(.number.precision(.fractionLength(0...2)))
+                self.init("calendar", tr("均匀用到重置"), (daily ? tr("每天") : tr("每小时")) + tr("可用") + amount + tr(" 个百分点。"))
             }
         } else {
-            self.init("clock", "重置时间未知", "账户暂未提供这个窗口的重置时间。")
+            self.init("clock", tr("重置时间未知"), tr("账户暂未提供这个窗口的重置时间。"))
         }
     }
 
@@ -200,29 +200,29 @@ struct QuotaReadingInfo: View {
                 Text(window.label).font(.headline)
                 Spacer()
                 if let reset = window.resetsAt, reset > now {
-                    Text(Fmt.quotaResetText(reset) + " 重置").foregroundStyle(.secondary)
+                    Text(Fmt.quotaResetText(reset) + tr(" 重置")).foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 12) {
-                column(window.expired(at: now) ? "上期实测" : "实测剩余", Fmt.quotaPercentage(window.remainingPercent / 100), measuredAt)
+                column(window.expired(at: now) ? tr("上期实测") : tr("实测剩余"), Fmt.quotaPercentage(window.remainingPercent / 100), measuredAt)
                 if let estimate {
                     Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                    column("本机预估", QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate,
+                    column(tr("本机预估"), QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate,
                         locale: locale, boosted: hundredths).label, estimate.lastWork, color: tint)
                 }
             }
             if let estimate {
                 Divider()
-                metric("已计入请求", "\(estimate.requests) 次")
-                metric("校准区间", "\(estimate.intervals) 段")
+                metric(tr("已计入请求"), tr("\(estimate.requests) 次"))
+                metric(tr("校准区间"), tr("\(estimate.intervals) 段"))
                 if estimate.learningChecks >= 2 {
                     let weight = estimate.learningWeight
-                    let result = weight >= 0.005 ? "权重 " + Fmt.percent(weight, digits: 0) : "沿用基准"
-                    metric("个性化学习 · \(estimate.learningChecks) 段对照", result)
+                    let result = weight >= 0.005 ? tr("权重 ") + Fmt.percent(weight, digits: 0) : tr("沿用基准")
+                    metric(tr("个性化学习 · \(estimate.learningChecks) 段对照"), result)
                 }
                 if estimate.validationIntervals > 0, let error = estimate.validationError {
                     let formatted = error.formatted(.number.precision(.fractionLength(2)))
-                    metric("回测偏差 · \(estimate.validationIntervals) 段", "\(formatted) 个百分点")
+                    metric(tr("回测偏差 · \(estimate.validationIntervals) 段"), tr("\(formatted) 个百分点"))
                 }
             }
             HStack(alignment: .top, spacing: 7) {

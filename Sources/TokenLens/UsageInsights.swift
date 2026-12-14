@@ -30,9 +30,9 @@ struct ModeGroup: Hashable, Sendable {
 
     var label: String {
         let level = effort.map(RequestMode.effortLabel) ?? (thinking.map {
-            $0 == "disabled" ? "关闭思考" : ($0 == "adaptive" ? "自适应" : "思考")
-        } ?? "强度未知")
-        return level + " · " + (speed.map(RequestMode.speedLabel) ?? "速度未知")
+            $0 == "disabled" ? tr("关闭思考") : ($0 == "adaptive" ? tr("自适应") : tr("思考"))
+        } ?? tr("强度未知"))
+        return level + " · " + (speed.map(RequestMode.speedLabel) ?? tr("速度未知"))
     }
 }
 

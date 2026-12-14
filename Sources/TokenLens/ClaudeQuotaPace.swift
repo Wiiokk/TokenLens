@@ -209,8 +209,8 @@ struct ClaudePaceReadout: View {
                 ZStack(alignment: .leading) {
                     if let comparison {
                         let basis = pace.comparison.map {
-                            "按 Claude 账户近 " + Fmt.duration($0.period) + " 的额度消耗推算。"
-                        } ?? "竖柱显示 Claude 账户的实测消耗，时间预测还需要更多连续读数。"
+                            tr("按 Claude 账户近 ") + Fmt.duration($0.period) + tr(" 的额度消耗推算。")
+                        } ?? tr("竖柱显示 Claude 账户的实测消耗，时间预测还需要更多连续读数。")
                         QuotaPaceLine(comparison: comparison, scenario: pace.scenario(at: now), now: now,
                                       basis: basis, horizons: horizons, placement: pace.placement(at: now, mode: mode))
                             .id(PaceScope(account: pace.reading.scope, window: pace.reading.windowKey,

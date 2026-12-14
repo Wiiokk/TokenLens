@@ -10,17 +10,17 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .overview: "控制台"
-        case .requests: "请求流"
-        case .trends: "趋势"
-        case .execution: "执行分析"
-        case .flow: "用量流向"
-        case .models: "模型"
-        case .projects: "项目"
-        case .sessions: "会话"
-        case .activity: "活跃时段"
-        case .budget: "预算"
-        case .sources: "数据源"
+        case .overview: tr("控制台")
+        case .requests: tr("请求流")
+        case .trends: tr("趋势")
+        case .execution: tr("执行分析")
+        case .flow: tr("用量流向")
+        case .models: AppLanguage.current == .english ? "Models" : tr("模型")
+        case .projects: AppLanguage.current == .english ? "Projects" : tr("项目")
+        case .sessions: AppLanguage.current == .english ? "Sessions" : tr("会话")
+        case .activity: tr("活跃时段")
+        case .budget: tr("预算")
+        case .sources: tr("数据源")
         }
     }
 
@@ -165,13 +165,13 @@ final class NativeRangeSegments: NSSegmentedControl {
         #if compiler(>=6.4)
         if #available(macOS 27, *) { control.role = .tabs }
         #endif
-        control.setAccessibilityLabel("时间范围")
+        control.setAccessibilityLabel(tr("时间范围"))
         control.controlSize = .extraLarge
         control.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
         // AppKit adds the native segment insets, placing consecutive labels 60 pt apart.
         for (index, range) in TimeRange.allCases.enumerated() {
             control.setWidth(55, forSegment: index)
-            control.setToolTip(range == .custom ? "选择或修改日期范围" : range.longLabel, forSegment: index)
+            control.setToolTip(range == .custom ? tr("选择或修改日期范围") : range.longLabel, forSegment: index)
         }
         return control
     }
@@ -397,7 +397,7 @@ private struct DashboardDocument: View {
 
     private var detailPanel: some View {
         let isRequest = page == .requests
-        let title = isRequest ? "请求详情" : "会话详情"
+        let title = isRequest ? tr("请求详情") : tr("会话详情")
         return VStack(spacing: 0) {
             HStack {
                 Text(title).font(.headline)
@@ -406,8 +406,8 @@ private struct DashboardDocument: View {
                     Button(action: closeDetailPanel) {
                         Image(systemName: "sidebar.trailing")
                     }
-                    .accessibilityLabel("收起" + title)
-                    .help("收起" + title)
+                    .accessibilityLabel(tr("收起") + title)
+                    .help(tr("收起") + title)
                     .keyboardShortcut(.cancelAction)
                     .controlSize(.small)
                 }
@@ -433,8 +433,8 @@ private struct DashboardDocument: View {
                     RequestInspector(item: row, sessionTitle: store.sessionTitle(row.sessionId),
                                      file: store.filePath(for: row.sessionId))
                 } else {
-                    ContentUnavailableView("选择一条请求", systemImage: "sidebar.right",
-                                           description: Text("选中后可查看这次响应调用了哪些工具、为何停止、费用如何构成。"))
+                    ContentUnavailableView(tr("选择一条请求"), systemImage: "sidebar.right",
+                                           description: Text(tr("选中后可查看这次响应调用了哪些工具、为何停止、费用如何构成。")))
                 }
             }
         } else if page == .sessions {
@@ -446,8 +446,8 @@ private struct DashboardDocument: View {
                    let index = sessionBrowser.result.indices[id] {
                     SessionInspector(row: sessionBrowser.result.rows[index]).id(id)
                 } else {
-                    ContentUnavailableView("选择一个会话", systemImage: "sidebar.right",
-                                           description: Text("在列表中选中会话即可查看请求明细。"))
+                    ContentUnavailableView(tr("选择一个会话"), systemImage: "sidebar.right",
+                                           description: Text(tr("在列表中选中会话即可查看请求明细。")))
                 }
             }
         }
@@ -470,9 +470,9 @@ private struct DashboardDocument: View {
                     ConsentLiveButton(sessions: store.scopedActiveAgents, width: 180)
                 }
                 ProgressView().controlSize(.small)
-                Text("正在读取本机用量").font(.headline)
-                Text("首次读取压缩会话可能需要一些时间。").font(.caption).foregroundStyle(.secondary)
-                Button("查看数据源") { navigation.select(.sources) }.controlSize(.small)
+                Text(tr("正在读取本机用量")).font(.headline)
+                Text(tr("首次读取压缩会话可能需要一些时间。")).font(.caption).foregroundStyle(.secondary)
+                Button(tr("查看数据源")) { navigation.select(.sources) }.controlSize(.small)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             pageContent
@@ -485,10 +485,10 @@ private struct DashboardDocument: View {
             let route = page
             FrequentPageHost(page: route) { frequentPage(route) }
         case .flow:
-            if store.flowsGeneration < 0 { ProgressView("正在整理用量流向…") }
+            if store.flowsGeneration < 0 { ProgressView(tr("正在整理用量流向…")) }
             else { FlowPage() }
         case .execution:
-            if store.executionGeneration < 0 { ProgressView("正在整理执行记录…") }
+            if store.executionGeneration < 0 { ProgressView(tr("正在整理执行记录…")) }
             else { ExecutionPage() }
         case .models: ModelsPage(tableCache: modelTable)
         case .projects: ProjectsPage()
@@ -509,7 +509,7 @@ private struct DashboardDocument: View {
                 navigation.select(.requests)
             }
         case .requests:
-            if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
+            if store.recordsGeneration < 0 { ProgressView(tr("正在整理请求…")) }
             else { RequestsPage(query: $requestQuery, result: $requestResult, pendingRequest: $pendingRequest, browser: $requestBrowser, scrollPosition: requestScroll) }
         case .trends: TrendsPage()
         case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
@@ -518,32 +518,32 @@ private struct DashboardDocument: View {
     }
 
     private var compactSubtitle: String {
-        guard store.lastUpdated != nil else { return "正在读取记录" }
-        if store.isCheckingCachedLedger { return "缓存账本 · 正在核对" }
-        return (AppPreferences.isDemo ? "演示 · " : "") + store.scope.label + " · " + Fmt.span(store.snapshot.interval)
+        guard store.lastUpdated != nil else { return tr("正在读取记录") }
+        if store.isCheckingCachedLedger { return tr("缓存账本 · 正在核对") }
+        return (AppPreferences.isDemo ? tr("演示 · ") : "") + store.scope.label + " · " + Fmt.span(store.snapshot.interval)
     }
 
     private var subtitle: String {
-        guard let t = store.lastUpdated else { return "正在读取会话记录…" }
-        if store.isCheckingCachedLedger { return "缓存账本 · 上次扫描 " + t.formatted(date: .abbreviated, time: .shortened) + " · 正在核对" }
+        guard let t = store.lastUpdated else { return tr("正在读取会话记录…") }
+        if store.isCheckingCachedLedger { return tr("缓存账本 · 上次扫描 ") + t.formatted(date: .abbreviated, time: .shortened) + tr(" · 正在核对") }
         let scope = store.scope.label
-        return (AppPreferences.isDemo ? "合成预览 · " : "") + "\(scope) · \(Fmt.span(store.snapshot.interval)) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
+        return (AppPreferences.isDemo ? tr("合成预览 · ") : "") + tr("\(scope) · \(Fmt.span(store.snapshot.interval)) · 更新于 \(t.formatted(date: .omitted, time: .shortened))")
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
             Menu {
-                Picker("来源", selection: Binding(
+                Picker(tr("来源"), selection: Binding(
                     get: { store.scope },
                     set: { store.selectScope($0) }
                 )) {
-                    Label("全部来源", systemImage: "square.stack.3d.up").tag(UsageScope.all)
+                    Label(tr("全部来源"), systemImage: "square.stack.3d.up").tag(UsageScope.all)
                     Divider()
                     ForEach(Vendor.allCases) { v in
                         Label(v.label, systemImage: v.symbol).tag(UsageScope.vendor(v))
                     }
                     Divider()
-                    Label("Antigravity · 客户端", systemImage: Client.antigravity.symbol).tag(UsageScope.antigravity)
+                    Label(tr("Antigravity · 客户端"), systemImage: Client.antigravity.symbol).tag(UsageScope.antigravity)
                 }
                 .pickerStyle(.inline)
             } label: {
@@ -551,17 +551,17 @@ private struct DashboardDocument: View {
                       systemImage: store.scope == .all ? "line.3.horizontal.decrease.circle"
                                                              : "line.3.horizontal.decrease.circle.fill")
             }
-            .help("按来源筛选 · " + store.scope.label)
+            .help(tr("按来源筛选 · ") + store.scope.label)
         }
 
         ToolbarItem(id: "tokenlens.export", placement: .primaryAction) {
             Menu {
-                Button("费用、档位与年度复盘…") { showReview = true }
+                Button(tr("费用、档位与年度复盘…")) { showReview = true }
                     .disabled(store.appliedRevision != store.revision)
-                Button("生成用量周报…") { showWeeklyReport = true }
+                Button(tr("生成用量周报…")) { showWeeklyReport = true }
                 Divider()
                 if exportTask != nil {
-                    Button("取消导出", role: .destructive) { exportTask?.cancel() }
+                    Button(tr("取消导出"), role: .destructive) { exportTask?.cancel() }
                 } else {
                     Group {
                         if page == .requests {
@@ -569,25 +569,25 @@ private struct DashboardDocument: View {
                             let visible = isDefault ? store.exploration.newestRequests : requestResult
                             let ready = store.recordsGeneration == store.analysisGeneration &&
                                 (isDefault || visible.matches(requestQuery, generation: store.recordsGeneration))
-                            Button(ready ? "导出筛选结果（\(visible.count) 条）…" : "正在筛选…") {
-                                export(.filtered(visible), name: "TokenLens-请求")
+                            Button(ready ? tr("导出筛选结果（\(visible.count) 条）…") : tr("正在筛选…")) {
+                                export(.filtered(visible), name: tr("TokenLens-请求"))
                             }.disabled(!ready || visible.count == 0)
                         } else {
-                            Button("导出范围内请求 (CSV)…") { export(store.rangeExport(), name: "TokenLens-请求") }
+                            Button(tr("导出范围内请求 (CSV)…")) { export(store.rangeExport(), name: tr("TokenLens-请求")) }
                         }
-                        Button(page == .sessions ? "导出筛选后的会话 (CSV)…" : "导出范围内会话 (CSV)…") {
-                            export(.sessions(store.snapshot.sessions, page == .sessions ? sessionFilter : SessionLogFilter()), name: "TokenLens-会话")
+                        Button(page == .sessions ? tr("导出筛选后的会话 (CSV)…") : tr("导出范围内会话 (CSV)…")) {
+                            export(.sessions(store.snapshot.sessions, page == .sessions ? sessionFilter : SessionLogFilter()), name: tr("TokenLens-会话"))
                         }
-                        Button("导出按\(store.snapshot.unit == .hour ? "小时" : "天")明细 (CSV)…") {
-                            export(.daily(store.snapshot.buckets, store.snapshot.unit), name: "TokenLens-明细")
+                        Button(tr("导出按\(store.snapshot.unit == .hour ? tr("小时") : tr("天"))明细 (CSV)…")) {
+                            export(.daily(store.snapshot.buckets, store.snapshot.unit), name: tr("TokenLens-明细"))
                         }
                     }.disabled(store.appliedRevision != store.revision || !store.pricingIsCurrent)
                 }
             } label: {
-                Label(exportTask == nil ? "导出" : "正在导出", systemImage: exportTask == nil ? "square.and.arrow.up" : "hourglass")
+                Label(exportTask == nil ? tr("导出") : tr("正在导出"), systemImage: exportTask == nil ? "square.and.arrow.up" : "hourglass")
             }
             .disabled(exportTask == nil && !store.pricingIsCurrent)
-            .help(store.pricingIsCurrent ? "导出 CSV" : "正在更新费用")
+            .help(store.pricingIsCurrent ? tr("导出 CSV") : tr("正在更新费用"))
         }
 
         ToolbarItem(id: "tokenlens.refresh", placement: .primaryAction) {
@@ -595,11 +595,11 @@ private struct DashboardDocument: View {
                 if !suppressMotion { refreshPulse &+= 1 }
                 Task { await store.reload() }
             } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
+                Label(tr("刷新"), systemImage: "arrow.clockwise")
                     .symbolEffect(.rotate, options: .speed(1.5), value: refreshPulse)
             }
             .keyboardShortcut("r")
-            .help("刷新（⌘R）\n" + subtitle)
+            .help(tr("刷新（⌘R）\n") + subtitle)
         }
     }
 
@@ -610,7 +610,7 @@ private struct DashboardDocument: View {
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.message = source.columns(currency: currency).replacingOccurrences(of: ",", with: " · ")
         panel.nameFieldStringValue = "\(name)-\(store.range.label).csv"
-        let checkbox = NSButton(checkboxWithTitle: "包含真实会话、项目、分支（可能含首条提示词）", target: nil, action: nil)
+        let checkbox = NSButton(checkboxWithTitle: tr("包含真实会话、项目、分支（可能含首条提示词）"), target: nil, action: nil)
         checkbox.sizeToFit()
         if case .daily = source {} else { panel.accessoryView = checkbox }
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -633,17 +633,17 @@ struct Sidebar: View {
 
     var body: some View {
         List(selection: Binding(get: { page }, set: { if let p = $0 { page = p } })) {
-            Section("监控") {
+            Section(tr("监控")) {
                 ForEach(Page.monitor) { p in
                     SidebarPageLabel(destination: p, selected: p == page).tag(p)
                 }
             }
-            Section("分析") {
+            Section(tr("分析")) {
                 ForEach(Page.analysis) { p in
                     SidebarPageLabel(destination: p, selected: p == page).tag(p)
                 }
             }
-            Section("管理") {
+            Section(tr("管理")) {
                 ForEach(Page.manage) { p in
                     SidebarPageLabel(destination: p, selected: p == page).tag(p)
                 }
@@ -698,7 +698,7 @@ struct SidebarSummary: View {
                 RollingNumber(Fmt.coveredMoney(t, approximate: true), value: t.cost,
                               counting: { Fmt.coveredMoney(t, value: $0, approximate: true) })
                 Spacer()
-                RollingNumber("\(t.requests) 次", value: Double(t.requests), counting: { String(Int($0.rounded())) + " 次" })
+                RollingNumber(tr("\(t.requests) 次"), value: Double(t.requests), counting: { String(Int($0.rounded())) + tr(" 次") })
             }
             .font(.mono(11).monospacedDigit())
             .foregroundStyle(.secondary)
@@ -716,9 +716,9 @@ enum StackMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .kind: "按类型"
-        case .vendor: "按来源"
-        case .model: "按模型"
+        case .kind: tr("按类型")
+        case .vendor: tr("按来源")
+        case .model: tr("按模型")
         }
     }
 }
@@ -729,9 +729,9 @@ enum TrendMetric: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .tokens: "Token"
-        case .cost: "费用"
-        case .output: "输出"
-        case .requests: "请求"
+        case .cost: tr("费用")
+        case .output: tr("输出")
+        case .requests: tr("请求")
         }
     }
 
@@ -788,7 +788,7 @@ struct StackedTrendChart: View {
                 let label = byLabel[model.name]?.count == 1 ? model.name : model.model
                 return SeriesKey(name: label, color: model.color, modelID: model.model)
             }
-                + (snapshot.models.count > 7 ? [SeriesKey(name: "其他模型", color: Palette.other)] : [])
+                + (snapshot.models.count > 7 ? [SeriesKey(name: tr("其他模型"), color: Palette.other)] : [])
         default: return [SeriesKey(name: metric.label, color: Palette.accent)]
         }
     }
@@ -876,9 +876,9 @@ struct StackedTrendChart: View {
     private func chart(points: [TrendPoint], keys: [SeriesKey], data: TrendSeries, top: Double, ticks: [Double],
                        topModels: Set<String>) -> some View {
         return Chart {
-            RectanglePlot(points, xStart: .value("时段", \.start), xEnd: .value("时段", \.end),
-                          yStart: .value("用量", \.base), yEnd: .value("用量", \.top))
-                .foregroundStyle(by: .value("系列", \.series))
+            RectanglePlot(points, xStart: .value(tr("时段"), \.start), xEnd: .value(tr("时段"), \.end),
+                          yStart: .value(tr("用量"), \.base), yEnd: .value(tr("用量"), \.top))
+                .foregroundStyle(by: .value(tr("系列"), \.series))
                 .cornerRadius(2.5)
         }
         .chartForegroundStyleScale(domain: keys.map(\.chartKey), range: keys.map(\.color))
@@ -918,7 +918,7 @@ struct StackedTrendChart: View {
                                                 : .dateTime.month().day().weekday(.abbreviated)))
                 .font(.mono(11, weight: .semibold))
             if let gap {
-                Text(gap.rawValue).font(.caption).foregroundStyle(.secondary)
+                Text(localizedLabel(gap.rawValue)).font(.caption).foregroundStyle(.secondary)
             } else {
                 if keys.count > 1 {
                     ForEach(keys, id: \.chartKey) { k in
@@ -927,9 +927,9 @@ struct StackedTrendChart: View {
                     }
                     Divider()
                 }
-                TooltipRow(color: nil, label: "合计", value: metric == .cost ? Fmt.coveredMoney(b.totals) : metric.format(scalar(b)))
-                if metric != .cost { TooltipRow(color: nil, label: "费用", value: Fmt.coveredMoney(b.totals)) }
-                if metric != .requests { TooltipRow(color: nil, label: "请求", value: "\(b.requests)") }
+                TooltipRow(color: nil, label: tr("合计"), value: metric == .cost ? Fmt.coveredMoney(b.totals) : metric.format(scalar(b)))
+                if metric != .cost { TooltipRow(color: nil, label: tr("费用"), value: Fmt.coveredMoney(b.totals)) }
+                if metric != .requests { TooltipRow(color: nil, label: tr("请求"), value: "\(b.requests)") }
             }
         }
     }

@@ -14,9 +14,9 @@ struct ClaudeCacheSample: Codable, Equatable {
     let causes: [String]
 
     static let causeNames = [
-        "tools_changed": "工具清单变化", "system_prompt_changed": "系统提示变化",
-        "ttl_expired_5m": "5 分钟缓存过期", "ttl_expired_1h": "1 小时缓存过期",
-        "likely_server_side": "可能与服务端有关", "model_changed": "模型变化"
+        "tools_changed": tr("工具清单变化"), "system_prompt_changed": tr("系统提示变化"),
+        "ttl_expired_5m": tr("5 分钟缓存过期"), "ttl_expired_1h": tr("1 小时缓存过期"),
+        "likely_server_side": tr("可能与服务端有关"), "model_changed": tr("模型变化")
     ]
 
     static func parse(_ data: Data, at now: Date) -> (session: String, sample: Self)? {
@@ -88,12 +88,12 @@ struct ClaudeCacheMark: Identifiable, Equatable {
     let causes: [String]
     let approximateTime: Bool
     var id: String { "\(kind.rawValue)|\(serial)|\(date.timeIntervalSinceReferenceDate)" }
-    var title: String { kind == .miss ? "缓存未命中" : "预期重建" }
+    var title: String { kind == .miss ? tr("缓存未命中") : tr("预期重建") }
     var detail: String {
-        if kind == .expected { return "观测到 \(count) 次重建 · 压缩或清理工具结果后" }
-        var parts = ["\(count) 次未命中", "重写 \(Fmt.exact(tokens ?? 0)) tok"]
+        if kind == .expected { return tr("观测到 \(count) 次重建 · 压缩或清理工具结果后") }
+        var parts = [tr("\(count) 次未命中"), tr("重写 \(Fmt.exact(tokens ?? 0)) tok")]
         let why = causes.compactMap { ClaudeCacheSample.causeNames[$0] }
-        if !why.isEmpty { parts.append("最近一次可能原因：" + why.joined(separator: "、")) }
+        if !why.isEmpty { parts.append(tr("最近一次可能原因：") + why.joined(separator: "、")) }
         return parts.joined(separator: " · ")
     }
 }

@@ -52,8 +52,8 @@ enum ClaudeUserSettings {
         case unreadable, demo
         var errorDescription: String? {
             switch self {
-            case .unreadable: "无法读取 Claude 的设置文件"
-            case .demo: "演示模式使用合成数据"
+            case .unreadable: tr("无法读取 Claude 的设置文件")
+            case .demo: tr("演示模式使用合成数据")
             }
         }
     }

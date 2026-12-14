@@ -83,11 +83,11 @@ enum CostCategory: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .input: "新输入"
-        case .cacheRead: "缓存读取"
-        case .cacheWrite: "缓存写入"
-        case .output: "输出（含思考）"
-        case .search: "联网搜索"
+        case .input: tr("新输入")
+        case .cacheRead: tr("缓存读取")
+        case .cacheWrite: tr("缓存写入")
+        case .output: tr("输出（含思考）")
+        case .search: tr("联网搜索")
         }
     }
     func tokens(_ e: UsageEvent) -> Int {
@@ -391,27 +391,27 @@ struct PriceBook: Sendable {
 
     /// Which pricing conditions applied, e.g. "闲时 5 折", "快速模式 ×2", "长上下文价".
     func conditions(_ e: UsageEvent) -> [String] {
-        guard let r = rule(for: e.model) else { return pendingSearchFee(e) ? ["模型未定价", "搜索费用待确认"] : ["模型未定价"] }
+        guard let r = rule(for: e.model) else { return pendingSearchFee(e) ? [tr("模型未定价"), tr("搜索费用待确认")] : [tr("模型未定价")] }
         var out: [String] = []
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
-        if e.cacheRead > 0 && r.cacheReadRate(long: long) == nil { out.append("未定价：官方未列出此档缓存读取单价") }
+        if e.cacheRead > 0 && r.cacheReadRate(long: long) == nil { out.append(tr("未定价：官方未列出此档缓存读取单价")) }
         if r.vendor == .openai && e.cacheWrite > 0 {
             let retention = e.openAIWrites ?? CacheWriteRetention(total: e.cacheWrite)
-            if retention.unknown > 0 { out.append("缓存写入时长未知") }
+            if retention.unknown > 0 { out.append(tr("缓存写入时长未知")) }
             let input = long ? r.longInput ?? r.input : r.input
             if writeCharge(e, rule: r, long: long, input: input, upperBound: false) == nil {
-                out.append("缓存写入单价不完整")
+                out.append(tr("缓存写入单价不完整"))
             }
         }
-        if pendingSearchFee(e) { out.append("搜索费用待确认") }
-        if r.offPeakFactor != nil { out.append(Self.isDeepSeekPeak(e.date) ? "高峰价" : "闲时 5 折") }
-        if let change = r.rateChangeAt, e.date >= change { out.append("促销结束后标准价") }
+        if pendingSearchFee(e) { out.append(tr("搜索费用待确认")) }
+        if r.offPeakFactor != nil { out.append(Self.isDeepSeekPeak(e.date) ? tr("高峰价") : tr("闲时 5 折")) }
+        if let change = r.rateChangeAt, e.date >= change { out.append(tr("促销结束后标准价")) }
         if let factor = servedFactor(r, e) {
             if factor != 1 { out.append(RequestMode.speedLabel(e.mode.speed ?? "fast") + " ×" + factor.formatted()) }
-        } else { out.append("响应档位价格待核") }
-        if let t = r.longThreshold, e.promptSize > t { out.append("长上下文价（>\(t / 1000)K）") }
+        } else { out.append(tr("响应档位价格待核")) }
+        if let t = r.longThreshold, e.promptSize > t { out.append(tr("长上下文价（>\(t / 1000)K）")) }
         if e.write1h > 0 && r.vendor == .anthropic && (long ? r.longCacheWrite ?? r.cacheWrite : r.cacheWrite) == nil {
-            out.append("1 小时缓存写 ×2")
+            out.append(tr("1 小时缓存写 ×2"))
         }
         return out
     }
@@ -648,11 +648,11 @@ enum Pricing {
     /// "claude-opus-5-5" -> "Opus 5.5", "gpt-6.1-sol" -> "GPT-6.1 Sol", "deepseek-v4-pro" -> "DeepSeek V4 Pro".
     static func displayName(_ model: String) -> String {
         let m = model.lowercased()
-        if m == "unknown" { return "未记录模型" }
-        if m == "antigravity-unknown" { return "未记录模型（Antigravity）" }
-        if m == "deepseek-unknown" { return "未记录模型（DeepSeek）" }
+        if m == "unknown" { return tr("未记录模型") }
+        if m == "antigravity-unknown" { return tr("未记录模型（Antigravity）") }
+        if m == "deepseek-unknown" { return tr("未记录模型（DeepSeek）") }
         if m.contains("gemini") { return GooglePricing.displayName(model) ?? model }
-        if m == "codex-auto-review" { return "Codex 自动审查" }
+        if m == "codex-auto-review" { return tr("Codex 自动审查") }
         if m.hasPrefix("gpt-") {
             var parts = m.dropFirst(4).split(separator: "-").map(String.init)
             guard !parts.isEmpty else { return model }

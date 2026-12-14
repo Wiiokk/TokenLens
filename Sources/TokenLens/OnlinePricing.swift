@@ -10,9 +10,9 @@ enum OnlinePricing {
 
         var errorDescription: String? {
             switch self {
-            case .http(let status): return "OpenAI 价格文档暂时无法读取（HTTP \(status)）。"
-            case .format: return "未能验证官方标准文本价格表的格式。"
-            case .size: return "官方价格文档超出了可读取的大小。"
+            case .http(let status): return tr("OpenAI 价格文档暂时无法读取（HTTP \(status)）。")
+            case .format: return tr("未能验证官方标准文本价格表的格式。")
+            case .size: return tr("官方价格文档超出了可读取的大小。")
             }
         }
     }
@@ -151,7 +151,7 @@ enum OnlinePricing {
             result.longCacheWrite12h = try price("long context 12h write")
         }
         let hasWriteRate = result.cacheWrite != nil || result.longCacheWrite != nil
-        result.note = hasWriteRate ? "OpenAI Standard · 按留存时长计费" : "OpenAI Standard · USD / 百万 Token"
+        result.note = hasWriteRate ? tr("OpenAI Standard · 按留存时长计费") : tr("OpenAI Standard · USD / 百万 Token")
         return result
     }
 }

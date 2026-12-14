@@ -25,12 +25,12 @@ struct QuoteChange: Identifiable, Sendable {
 
     private static func fields(_ rule: PriceRule?) -> [(String, Double?)] {
         let long = rule?.longThreshold != nil
-        return [("输入", rule?.input), ("缓存读取", rule?.cacheReadRate(long: false)), ("输出", rule?.output),
-                ("缓存写入", rule?.cacheWrite), ("12 小时写入", rule?.cacheWrite12h),
-                ("长上下文门槛（Token）", rule?.longThreshold.map(Double.init)),
-                ("长输入", long ? rule?.longInput : nil), ("长缓存读取", long ? rule?.cacheReadRate(long: true) : nil),
-                ("长输出", long ? rule?.longOutput : nil), ("长缓存写入", long ? rule?.longCacheWrite : nil),
-                ("长上下文 12 小时写入", long ? rule?.longCacheWrite12h : nil)]
+        return [(tr("输入"), rule?.input), (tr("缓存读取"), rule?.cacheReadRate(long: false)), (tr("输出"), rule?.output),
+                (tr("缓存写入"), rule?.cacheWrite), (tr("12 小时写入"), rule?.cacheWrite12h),
+                (tr("长上下文门槛（Token）"), rule?.longThreshold.map(Double.init)),
+                (tr("长输入"), long ? rule?.longInput : nil), (tr("长缓存读取"), long ? rule?.cacheReadRate(long: true) : nil),
+                (tr("长输出"), long ? rule?.longOutput : nil), (tr("长缓存写入"), long ? rule?.longCacheWrite : nil),
+                (tr("长上下文 12 小时写入"), long ? rule?.longCacheWrite12h : nil)]
     }
 
     static func compare(_ old: [PriceRule], _ new: [PriceRule]) -> [Self] {
@@ -113,26 +113,26 @@ struct OfficialImpactSheet: View {
                               ledger: store.analysisGeneration, pricing: settings.pricingRevision)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("官方调价影响").font(.title3.bold())
+                Text(tr("官方调价影响")).font(.title3.bold())
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if history.count < 2 {
-                ContentUnavailableView(history.isEmpty ? "尚未获取官方报价" : "已保存第一份报价",
+                ContentUnavailableView(history.isEmpty ? tr("尚未获取官方报价") : tr("已保存第一份报价"),
                     systemImage: "clock.arrow.circlepath",
-                    description: Text(history.last.map { "基准观察时间 " + stamp($0.observed) + "。下次观察到价格变化后，可用同一批请求比较。" } ?? "在价格页点击「在线查价」，建立本机比较基准。"))
+                    description: Text(history.last.map { tr("基准观察时间 ") + stamp($0.observed) + tr("。下次观察到价格变化后，可用同一批请求比较。") } ?? tr("在价格页点击「在线查价」，建立本机比较基准。")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if idx > 0 {
                 let old = history[idx-1], new = history[idx]
-                Picker("观察版本", selection: Binding(get: { new.id }, set: { target = $0; expanded = nil })) {
+                Picker(tr("观察版本"), selection: Binding(get: { new.id }, set: { target = $0; expanded = nil })) {
                     ForEach(Array(history.dropFirst().reversed())) { item in Text(stamp(item.observed)).tag(item.id) }
                 }.fixedSize()
-                Text("首次观察到新报价 " + stamp(new.observed) + " · 上一份 " + stamp(old.observed))
+                Text(tr("首次观察到新报价 ") + stamp(new.observed) + tr(" · 上一份 ") + stamp(old.observed))
                     .font(.caption).foregroundStyle(.secondary)
                 if displayed == key, let impact { readout(impact) }
                 else { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
                 Divider()
-                HStack { Text("型号与费用项").font(.headline); Spacer(); Text("USD / 百万 Token").font(.caption).foregroundStyle(.secondary) }
+                HStack { Text(tr("型号与费用项")).font(.headline); Spacer(); Text(tr("USD / 百万 Token")).font(.caption).foregroundStyle(.secondary) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(QuoteChange.compare(old.rules, new.rules)) { change in
@@ -141,7 +141,7 @@ struct OfficialImpactSheet: View {
                                     Image(systemName: expanded == change.model ? "chevron.down" : "chevron.right").frame(width: 12)
                                     Text(change.model).font(.mono(12)).lineLimit(1)
                                     Spacer()
-                                    Text(change.kind.rawValue).font(.caption.weight(.medium))
+                                    Text(localizedLabel(change.kind.rawValue)).font(.caption.weight(.medium))
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain).padding(.vertical, 3)
                             if expanded == change.model {
@@ -168,18 +168,18 @@ struct OfficialImpactSheet: View {
 
     private func readout(_ r: OfficialImpact) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("最近 30 天 · OpenAI 实测请求 · " + Fmt.span(OfficialImpact.interval(now: now))).font(.caption)
+            Text(tr("最近 30 天 · OpenAI 实测请求 · ") + Fmt.span(OfficialImpact.interval(now: now))).font(.caption)
             if r.comparable > 0 {
                 HStack(alignment: .firstTextBaseline) {
                     RollingNumber(CostWaterfallView.signedMoney(r.current-r.previous), value: r.current-r.previous).font(.mono(24, weight: .semibold))
                     RollingNumber(Fmt.money(r.previous) + " → " + Fmt.money(r.current)).font(.body.monospacedDigit()).foregroundStyle(.secondary)
                 }
-            } else { Text("没有共同可计价请求").font(.headline) }
-            Text("共同可计价 " + String(r.comparable) + " / " + String(r.measured) + " 次   ·   仅旧价 " + String(r.onlyPrevious)
-                 + "   ·   仅新价 " + String(r.onlyCurrent) + "   ·   双方缺价 " + String(r.neither))
+            } else { Text(tr("没有共同可计价请求")).font(.headline) }
+            Text(tr("共同可计价 ") + String(r.comparable) + " / " + String(r.measured) + tr(" 次   ·   仅旧价 ") + String(r.onlyPrevious)
+                 + tr("   ·   仅新价 ") + String(r.onlyCurrent) + tr("   ·   双方缺价 ") + String(r.neither))
                 .font(.caption.monospacedDigit())
             if r.manual > 0 {
-                Text("匹配自定义价格的请求 " + String(r.manual) + " 次 · 本次按官方价试算")
+                Text(tr("匹配自定义价格的请求 ") + String(r.manual) + tr(" 次 · 本次按官方价试算"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)

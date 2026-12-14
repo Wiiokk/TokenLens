@@ -34,25 +34,25 @@ struct ModelSimulationSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("换模型试算").font(.mono(18, weight: .semibold))
+                    Text(tr("换模型试算")).font(.mono(18, weight: .semibold))
                     Text(title).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text(Fmt.span(timeline.interval) + " · " + (store.scope.label))
                 .font(.mono(11)).foregroundStyle(.secondary)
             if models.count < 2 {
-                ContentUnavailableView("需要两个有价格的模型", systemImage: "tag",
-                                       description: Text("在价格设置中添加模型或获取官方报价。"))
+                ContentUnavailableView(tr("需要两个有价格的模型"), systemImage: "tag",
+                                       description: Text(tr("在价格设置中添加模型或获取官方报价。")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 14) {
-                    modelPicker("基准模型", chosen: left, options: models, book: book) { next in
+                    modelPicker(tr("基准模型"), chosen: left, options: models, book: book) { next in
                         if next == right { alternative = left }
                         baseline = next
                     }
-                    modelPicker("对比模型", chosen: right, options: models, book: book) { next in
+                    modelPicker(tr("对比模型"), chosen: right, options: models, book: book) { next in
                         if next == left { baseline = right }
                         alternative = next
                     }
@@ -60,7 +60,7 @@ struct ModelSimulationSheet: View {
                 if isCurrent, calculated == choice, let result {
                     comparison(result, currency: book.display)
                 } else {
-                    ProgressView("正在试算…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ProgressView(tr("正在试算…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -115,17 +115,17 @@ struct ModelSimulationSheet: View {
                 costBar(r.second, maximum: largest)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(delta == 0 ? "两种模型报价相同" : "对比模型" + (delta < 0 ? "少 " : "多 ") + amount(abs(delta), currency))
+                Text(delta == 0 ? tr("两种模型报价相同") : tr("对比模型") + (delta < 0 ? tr("少 ") : tr("多 ")) + amount(abs(delta), currency))
                     .font(.mono(18, weight: .semibold))
-                RollingNumber("共同可计价 " + String(r.comparable) + " / " + String(r.measured) + " 次真实请求", value: Double(r.comparable))
+                RollingNumber(tr("共同可计价 ") + String(r.comparable) + " / " + String(r.measured) + tr(" 次真实请求"), value: Double(r.comparable))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }.padding(.vertical, 3)
             Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 5) {
                 GridRow {
-                    Text("用量构成").gridColumnAlignment(.leading)
+                    Text(tr("用量构成")).gridColumnAlignment(.leading)
                     Text("Token")
-                    Text("基准金额")
-                    Text("对比金额")
+                    Text(tr("基准金额"))
+                    Text(tr("对比金额"))
                 }.foregroundStyle(.secondary)
                 Divider()
                 ForEach(ModelSimulation.categories) { c in
@@ -141,26 +141,26 @@ struct ModelSimulationSheet: View {
                 }
                 Divider()
                 GridRow {
-                    Text("合计")
+                    Text(tr("合计"))
                     RollingNumber(Fmt.exact(r.tokens.values.reduce(0, +)))
                     RollingNumber(amount(r.first.total, currency), value: r.first.total)
                     RollingNumber(amount(r.second.total, currency), value: r.second.total)
                 }.fontWeight(.bold)
             }.font(.mono(11)).monospacedDigit()
             if r.first.longRequests + r.second.longRequests > 0 {
-                Text("长上下文档位 · 基准 " + String(r.first.longRequests) + " 次 · 对比 " + String(r.second.longRequests) + " 次")
+                Text(tr("长上下文档位 · 基准 ") + String(r.first.longRequests) + tr(" 次 · 对比 ") + String(r.second.longRequests) + tr(" 次"))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
         } else {
-            ContentUnavailableView(r.measured == 0 ? "当前范围没有实测请求" : "没有两种模型均可计价的请求", systemImage: "equal.circle")
+            ContentUnavailableView(r.measured == 0 ? tr("当前范围没有实测请求") : tr("没有两种模型均可计价的请求"), systemImage: "equal.circle")
                 .frame(maxWidth: .infinity)
         }
         if r.first.missing + r.second.missing > 0 {
-            Text("缺价请求 · 基准 " + String(r.first.missing) + " 次 · 对比 " + String(r.second.missing) + " 次")
+            Text(tr("缺价请求 · 基准 ") + String(r.first.missing) + tr(" 次 · 对比 ") + String(r.second.missing) + tr(" 次"))
                 .font(.mono(10)).foregroundStyle(Palette.warning)
         }
         if r.estimatedOrHidden > 0 {
-            Text("另有 " + String(r.estimatedOrHidden) + " 条估算或后台记录").font(.mono(10)).foregroundStyle(.secondary)
+            Text(tr("另有 ") + String(r.estimatedOrHidden) + tr(" 条估算或后台记录")).font(.mono(10)).foregroundStyle(.secondary)
         }
         Spacer(minLength: 0)
     }

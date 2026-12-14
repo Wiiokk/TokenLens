@@ -8,9 +8,9 @@ struct QuotaSamplingHint: View {
 
         var messages: [String] {
             switch self {
-            case .codex: ["正在积累样本", "对照请求与实测", "以实测剩余为准", "样本充足后估算"]
-            case .claude: ["正在积累样本", "观察窗口用量", "以实测剩余为准", "等待更多读数"]
-            case .antigravity: ["正在积累样本", "观察本轮消耗", "以实测剩余为准", "等待更多读数"]
+            case .codex: [tr("正在积累样本"), tr("对照请求与实测"), tr("以实测剩余为准"), tr("样本充足后估算")]
+            case .claude: [tr("正在积累样本"), tr("观察窗口用量"), tr("以实测剩余为准"), tr("等待更多读数")]
+            case .antigravity: [tr("正在积累样本"), tr("观察本轮消耗"), tr("以实测剩余为准"), tr("等待更多读数")]
             }
         }
     }

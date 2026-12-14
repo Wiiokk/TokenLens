@@ -28,7 +28,7 @@ struct ModelTable: NSViewRepresentable {
         table.intercellSpacing = NSSize(width: 2, height: 2)
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.allowsEmptySelection = true
-        table.setAccessibilityLabel("模型明细")
+        table.setAccessibilityLabel(tr("模型明细"))
         coordinator.install(table)
         scroll.documentView = table
         return scroll
@@ -144,21 +144,21 @@ extension ModelTable {
             self.comparator = comparator; self.hidden = hidden; self.text = text
         }
         static let all = [
-            Self("name", "模型", 130, 160, .init(\.name), text: \.name),
-            Self("vendor", "来源", 46, 62, .init(\.vendorName), text: \.vendorName),
-            Self("tokens", "总 Token", 60, 78, .init(\.tokens)) { Fmt.tokens($0.tokens) },
-            Self("output", "输出", 46, 58, .init(\.output)) { Fmt.tokens($0.output) },
-            Self("hit", "命中率", 46, 56, .init(\.hitRate)) { Fmt.percent($0.hitRate) },
-            Self("thinking", "思考", 40, 54, .init(\.thinking)) { $0.thinking > 0 ? Fmt.tokens($0.thinking) : "—" },
-            Self("latency", "耗时", 38, 48, .init(\.latency)) { $0.latency > 0 ? String(format: "%.1fs", $0.latency) : "—" },
-            Self("speed", "速度", 38, 50, .init(\.speed)) { $0.speed > 0 ? String(Int($0.speed)) + "/s" : "—" },
-            Self("ctx", "平均上下文", 50, 66, .init(\.avgPrompt)) { Fmt.tokens($0.avgPrompt) },
-            Self("req", "请求", 36, 48, .init(\.requests)) { String($0.requests) },
-            Self("perReq", "每次", 46, 56, .init(\.perRequest)) { Fmt.unitCost($0.totals, per: $0.requests, unit: "") },
-            Self("blended", "单价/M", 46, 58, .init(\.blended), hidden: true) { Fmt.unitCost($0.totals, per: $0.tokens, scale: 1_000_000, unit: "") },
-            Self("hidden", "隐藏用量", 46, 60, .init(\.hidden), hidden: true) { $0.hidden > 0 ? Fmt.tokens($0.hidden) : "—" },
-            Self("cost", "费用", 56, 76, .init(\.cost)) { Fmt.coveredMoney($0.totals) },
-            Self("note", "计价说明", 50, 96, nil, hidden: true) { $0.priceNote ?? ($0.totals.unpriced > 0 ? "查看价格设置" : "已计价") }
+            Self("name", tr("模型"), 130, 160, .init(\.name), text: \.name),
+            Self("vendor", tr("来源"), 46, 62, .init(\.vendorName), text: \.vendorName),
+            Self("tokens", tr("总 Token"), 60, 78, .init(\.tokens)) { Fmt.tokens($0.tokens) },
+            Self("output", tr("输出"), 46, 58, .init(\.output)) { Fmt.tokens($0.output) },
+            Self("hit", tr("命中率"), 46, 56, .init(\.hitRate)) { Fmt.percent($0.hitRate) },
+            Self("thinking", tr("思考"), 40, 54, .init(\.thinking)) { $0.thinking > 0 ? Fmt.tokens($0.thinking) : "—" },
+            Self("latency", tr("耗时"), 38, 48, .init(\.latency)) { $0.latency > 0 ? String(format: "%.1fs", $0.latency) : "—" },
+            Self("speed", tr("速度"), 38, 50, .init(\.speed)) { $0.speed > 0 ? String(Int($0.speed)) + "/s" : "—" },
+            Self("ctx", tr("平均上下文"), 50, 66, .init(\.avgPrompt)) { Fmt.tokens($0.avgPrompt) },
+            Self("req", tr("请求"), 36, 48, .init(\.requests)) { String($0.requests) },
+            Self("perReq", tr("每次"), 46, 56, .init(\.perRequest)) { Fmt.unitCost($0.totals, per: $0.requests, unit: "") },
+            Self("blended", tr("单价/M"), 46, 58, .init(\.blended), hidden: true) { Fmt.unitCost($0.totals, per: $0.tokens, scale: 1_000_000, unit: "") },
+            Self("hidden", tr("隐藏用量"), 46, 60, .init(\.hidden), hidden: true) { $0.hidden > 0 ? Fmt.tokens($0.hidden) : "—" },
+            Self("cost", tr("费用"), 56, 76, .init(\.cost)) { Fmt.coveredMoney($0.totals) },
+            Self("note", tr("计价说明"), 50, 96, nil, hidden: true) { $0.priceNote ?? ($0.totals.unpriced > 0 ? tr("查看价格设置") : tr("已计价")) }
         ]
         static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
         var sortable: Bool { comparator != nil }
@@ -237,7 +237,7 @@ extension ModelTable {
                 title = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: Self.paragraph])
                 subtitle = nil
             }
-            toolTip = field.id == "thinking" ? (row.thinking > 0 ? "占输出 " + Fmt.percent(row.thinkingShare) : "记录中没有思考 token")
+            toolTip = field.id == "thinking" ? (row.thinking > 0 ? tr("占输出 ") + Fmt.percent(row.thinkingShare) : tr("记录中没有思考 token"))
                 : (field.id == "name" ? row.name + "\n" + row.model : nil)
             finish(id: row.id, text: text, number: number, label: field.title, mono: mono, animate: animate)
         }

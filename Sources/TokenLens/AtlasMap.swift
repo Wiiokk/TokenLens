@@ -77,7 +77,7 @@ struct AtlasMap: View {
                 if let near = hits.min(by: { $0.1 < $1.1 }), near.1 <= 6 { onLink?(near.0) }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("项目星图，\(dots.count) 个项目，\(lines.count) 组同日活跃。可从右侧选择项目与连线。")
+            .accessibilityLabel(tr("项目星图，\(dots.count) 个项目，\(lines.count) 组同日活跃。可从右侧选择项目与连线。"))
         }.clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
@@ -87,7 +87,7 @@ struct AtlasMap: View {
         let priority = Set([highlighted, selected?.a, selected?.b].compactMap { $0 })
         let ordered = dots.filter { priority.contains($0.star.id) } + dots.filter { !priority.contains($0.star.id) }
         for dot in ordered {
-            let name = showNames ? dot.star.name : "项目 " + String(dot.index + 1)
+            let name = showNames ? dot.star.name : tr("项目 ") + String(dot.index + 1)
             let weight: Font.Weight = priority.contains(dot.star.id) ? .semibold : .medium
             // Keep as much of the name as fits. Preserve the suffix to distinguish similar names.
             for count in [17, 10, 6] {

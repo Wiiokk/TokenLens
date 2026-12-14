@@ -154,7 +154,7 @@ struct LoadConfig: Sendable, Equatable, Codable {
     var codexArchived: Bool
     var harnessEnabled: Bool
     var harnessPath: String
-    var chatEnabled = true
+    var chatEnabled = false
     var antigravityEnabled = false
     var antigravityPath = SourceLocator.home + "/.gemini"
     var chatScope: String?
@@ -236,10 +236,10 @@ enum SourceLocator {
 
     /// The configured folder, the standard ones, `$CLAUDE_CONFIG_DIR`, then folders the user added.
     static func claudeRoots(_ config: LoadConfig) -> [(label: String, path: String)] {
-        var roots: [(label: String, path: String)] = [("主目录", config.claudePath), ("默认位置", home + "/.claude/projects"),
-                                                      ("XDG 位置", home + "/.config/claude/projects")]
+        var roots: [(label: String, path: String)] = [(tr("主目录"), config.claudePath), (tr("默认位置"), home + "/.claude/projects"),
+                                                      (tr("XDG 位置"), home + "/.config/claude/projects")]
         if let dir = environment["CLAUDE_CONFIG_DIR"] { roots.append(("CLAUDE_CONFIG_DIR", dir + "/projects")) }
-        roots += config.claudeExtra.map { ("自定义", $0) }
+        roots += config.claudeExtra.map { (tr("自定义"), $0) }
         return unique(roots)
     }
 
@@ -379,24 +379,24 @@ enum UsageLoader {
             for root in SourceLocator.claudeRoots(config) {
                 add(&claude, label: root.label, path: root.path, suffixes: [".jsonl"])
             }
-            add(&claude, label: "Cowork 任务", path: SourceLocator.coworkRoot, suffixes: [".jsonl"],
+            add(&claude, label: tr("Cowork 任务"), path: SourceLocator.coworkRoot, suffixes: [".jsonl"],
                 roots: SourceLocator.coworkProjectRoots())
         }
         if config.codexEnabled {
             let suffixes = [".jsonl", ".jsonl.zst", ".jsonl.zstd"]
             for root in codexRoots ?? SourceLocator.codexRoots(config) {
                 codexTitles.merge(CodexParser.threadNames(URL(fileURLWithPath: root + "/session_index.jsonl"))) { a, _ in a }
-                add(&codex, label: "会话", path: root + "/sessions", suffixes: suffixes)
-                add(&codex, label: "归档", path: root + "/archived_sessions", suffixes: suffixes)
+                add(&codex, label: tr("会话"), path: root + "/sessions", suffixes: suffixes)
+                add(&codex, label: tr("归档"), path: root + "/archived_sessions", suffixes: suffixes)
             }
             if codex.locations.contains(where: { $0.skipped > 0 }) {
-                codex.note = config.codexArchived ? "读取压缩会话需要 zstd" : "可在数据源设置中开启压缩会话"
+                codex.note = config.codexArchived ? tr("读取压缩会话需要 zstd") : tr("可在数据源设置中开启压缩会话")
             }
         }
         if config.harnessEnabled {
             let root = SourceLocator.harnessSessions(config)
-            add(&harness, label: "会话", path: root, suffixes: [".jsonl", ".jsonl.zstd", ".jsonl.zst"])
-            if harness.locations.contains(where: { $0.skipped > 0 }) { harness.note = "读取压缩会话需要 zstd" }
+            add(&harness, label: tr("会话"), path: root, suffixes: [".jsonl", ".jsonl.zstd", ".jsonl.zst"])
+            if harness.locations.contains(where: { $0.skipped > 0 }) { harness.note = tr("读取压缩会话需要 zstd") }
         }
         if config.antigravityEnabled {
             for product in AntigravityFiles.products(config.antigravityPath) {
@@ -405,7 +405,7 @@ enum UsageLoader {
             }
         }
         if config.chatEnabled, let chatDirectory {
-            add(&chat, label: "同步账本", path: chatDirectory.path, suffixes: [".jsonl"])
+            add(&chat, label: tr("同步账本"), path: chatDirectory.path, suffixes: [".jsonl"])
         }
 
         // Files are independent: parse them across cores.
@@ -582,13 +582,13 @@ enum UsageLoader {
             }
             if s.client == .antigravity && s.enabled {
                 if s.failed > 0 {
-                    s.note = "部分日志读取失败，用量覆盖不完整"
+                    s.note = tr("部分日志读取失败，用量覆盖不完整")
                 } else if s.events == 0 {
-                    s.note = s.files == 0 ? "未发现可计量日志；可采集 Antigravity CLI 的逐步用量" : "检测到日志，尚无带 Token 计数的已完成步骤"
+                    s.note = s.files == 0 ? tr("未发现可计量日志；可采集 Antigravity CLI 的逐步用量") : tr("检测到日志，尚无带 Token 计数的已完成步骤")
                 }
             }
             if s.locations.contains(where: { unavailable.contains($0.id) }) {
-                s.note = "目录暂不可用或读取不完整，保留上次可读记录，恢复后自动核对"
+                s.note = tr("目录暂不可用或读取不完整，保留上次可读记录，恢复后自动核对")
             }
             sources.append(s)
         }
@@ -1595,7 +1595,7 @@ enum HarnessParser {
                 st.cwd = obj["cwd"] as? String
                 if let id {
                     var thread = ExecutionThread(id: id, parentID: st.isSubagent ? parent : nil,
-                                                 forkParentID: st.isSubagent ? nil : parent, label: st.isSubagent ? "子代理" : "主会话")
+                                                 forkParentID: st.isSubagent ? nil : parent, label: st.isSubagent ? tr("子代理") : tr("主会话"))
                     thread.client = .harness
                     out.execution.threads[id] = thread
                 }
@@ -1640,7 +1640,7 @@ enum HarnessParser {
                                        vendor: Vendor.detect(model: model, hint: hint), client: .harness, input: counts.input,
                                        output: counts.output, write5m: counts.write, write1h: 0, cacheRead: counts.read, fast: false)
                 event.kind = .compaction
-                event.mode.purpose = "压缩摘要"
+                event.mode.purpose = tr("压缩摘要")
                 event.mode.readSpeed(usage, source: "usage")
                 let accounted = event.total
                 event.mode.reconcile(usage, accounted: accounted)

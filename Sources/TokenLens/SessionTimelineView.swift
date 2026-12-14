@@ -95,30 +95,30 @@ struct SessionTimelineView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if !hasCurrentTimeline {
-                ProgressView("正在整理完整会话记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(tr("正在整理完整会话记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !prepared.estimated.isEmpty && (requests.isEmpty || showEstimates) {
                 estimatedReplies
             } else if requests.isEmpty {
-                ContentUnavailableView("此范围没有实测请求", systemImage: "waveform.path",
-                                       description: Text(activitySession != nil ? "客户端尚未写入此会话的请求用量。有新记录后会自动显示。" : "后台用量仍计入摘要；可切换完整会话查看其他时间的请求。"))
+                ContentUnavailableView(tr("此范围没有实测请求"), systemImage: "waveform.path",
+                                       description: Text(activitySession != nil ? tr("客户端尚未写入此会话的请求用量。有新记录后会自动显示。") : tr("后台用量仍计入摘要；可切换完整会话查看其他时间的请求。")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 10) {
-                        chartTitle("请求上下文", note: "淡色区域为缓存读取")
+                        chartTitle(tr("请求上下文"), note: tr("淡色区域为缓存读取"))
                         contextChart.frame(height: prepared.hasClaudeCode ? 133 : 155)
-                            .help("拖选缩放，点击定位，左右键逐请求查看")
+                            .help(tr("拖选缩放，点击定位，左右键逐请求查看"))
                         if prepared.hasClaudeCode { CacheReplayReadout(mark: hoveredCache, isEmpty: cacheMarks.isEmpty) }
-                        chartTitle("输出")
+                        chartTitle(tr("输出"))
                         outputChart.frame(height: 90)
-                        chartTitle("API 等价金额")
+                        chartTitle(tr("API 等价金额"))
                         costChart.frame(height: 90)
                         HStack {
                             Spacer()
                             Button { zoomAroundSelection() } label: { Image(systemName: "plus.magnifyingglass") }
-                                .help("围绕所选请求放大（⌘+）").keyboardShortcut("+", modifiers: .command)
+                                .help(tr("围绕所选请求放大（⌘+）")).keyboardShortcut("+", modifiers: .command)
                                 .controlSize(.small)
-                            if zoom != nil { Button("重置缩放") { zoom = nil }.controlSize(.small) }
+                            if zoom != nil { Button(tr("重置缩放")) { zoom = nil }.controlSize(.small) }
                         }.interactionMotion(value: zoom != nil)
                         eventLegend
                     }.frame(maxWidth: .infinity)
@@ -127,19 +127,19 @@ struct SessionTimelineView: View {
             }
             if hasCurrentTimeline {
                 HStack {
-                    RollingNumber("\(timeline.measuredRequests) 次实测请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
+                    RollingNumber(tr("\(timeline.measuredRequests) 次实测请求 · 后台/压缩 ") + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
                     if timeline.estimatedReplies > 0 {
-                        RollingNumber("估算回复 \(timeline.estimatedReplies) 条 · " + Fmt.tokens(timeline.estimatedReplyTokens) + " tok")
+                        RollingNumber(tr("估算回复 \(timeline.estimatedReplies) 条 · ") + Fmt.tokens(timeline.estimatedReplyTokens) + " tok")
                     }
                     Spacer()
-                    RollingNumber("合计 " + Fmt.tokens(timeline.totals.total) + " tok · API 等价 " + Fmt.coveredMoney(timeline.totals))
+                    RollingNumber(tr("合计 ") + Fmt.tokens(timeline.totals.total) + tr(" tok · API 等价 ") + Fmt.coveredMoney(timeline.totals))
                 }.font(.mono(10)).foregroundStyle(.secondary)
                 if timeline.totals.estimatedTokens > 0 {
-                    RollingNumber("后台/压缩中有 " + Fmt.tokens(timeline.totals.estimatedTokens) + " tok 为估算")
+                    RollingNumber(tr("后台/压缩中有 ") + Fmt.tokens(timeline.totals.estimatedTokens) + tr(" tok 为估算"))
                         .font(.mono(10)).foregroundStyle(Palette.warning)
                 }
                 if timeline.totals.unpriced > 0 {
-                    RollingNumber("\(timeline.totals.unpriced) 条金额待核，已知分项已计入。").font(.mono(10)).foregroundStyle(Palette.warning)
+                    RollingNumber(tr("\(timeline.totals.unpriced) 条金额待核，已知分项已计入。")).font(.mono(10)).foregroundStyle(Palette.warning)
                 }
             }
         }
@@ -193,7 +193,7 @@ struct SessionTimelineView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(activitySession == nil ? "上下文时间轴" : title)
+                    Text(activitySession == nil ? tr("上下文时间轴") : title)
                         .font(.mono(18, weight: .semibold)).lineLimit(2)
                     if activitySession == nil {
                         Text(title).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -201,7 +201,7 @@ struct SessionTimelineView: View {
                 }
                 Spacer()
                 if !requests.isEmpty && !prepared.estimated.isEmpty {
-                    GlassSegments("记录", selection: $showEstimates, values: [false, true]) { $0 ? "估算回复" : "实测请求" }
+                    GlassSegments(tr("记录"), selection: $showEstimates, values: [false, true]) { $0 ? tr("估算回复") : tr("实测请求") }
                         .fixedSize()
                         .interactionMotion(value: showEstimates)
                 }
@@ -212,17 +212,17 @@ struct SessionTimelineView: View {
                             .font(.mono(11)).foregroundStyle(signal.phase == .waiting ? Palette.warning : .secondary)
                     }
                 } else {
-                    GlassSegments("范围", selection: $fullSession, values: [false, true]) { $0 ? "完整会话" : "当前筛选" }
+                    GlassSegments(tr("范围"), selection: $fullSession, values: [false, true]) { $0 ? tr("完整会话") : tr("当前筛选") }
                         .frame(width: 200)
                         .interactionMotion(value: fullSession)
                 }
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let activitySession {
                 Text(activitySession.client.short + " · " + activitySession.session)
                     .font(.mono(10)).foregroundStyle(.secondary).textSelection(.enabled)
             } else if loadedScope == taskID {
-                Text((fullSession ? "完整会话" : store.snapshot.rangeTitle) + " · " + (store.scope.label)
+                Text((fullSession ? tr("完整会话") : store.snapshot.rangeTitle) + " · " + (store.scope.label)
                      + " · " + timeline.interval.start.formatted(.dateTime.month().day().hour().minute())
                      + " — " + timeline.interval.end.formatted(.dateTime.month().day().hour().minute()))
                     .font(.mono(10)).foregroundStyle(.secondary)
@@ -232,7 +232,7 @@ struct SessionTimelineView: View {
 
     private var estimatedReplies: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Claude 对话 · 估算回复").font(.mono(13, weight: .semibold))
+            Text(tr("Claude 对话 · 估算回复")).font(.mono(13, weight: .semibold))
             List(prepared.estimated) { record in
                 Button { detail = record } label: {
                     HStack {
@@ -260,21 +260,21 @@ struct SessionTimelineView: View {
         let points = visible
         return Chart {
             ForEach(points) { r in
-                AreaMark(x: .value("时间", r.event.date), y: .value("缓存读取", r.event.cacheRead))
+                AreaMark(x: .value(tr("时间"), r.event.date), y: .value(tr("缓存读取"), r.event.cacheRead))
                     .foregroundStyle(TokenKind.cacheRead.color.opacity(0.17))
-                LineMark(x: .value("时间", r.event.date), y: .value("上下文", r.event.promptSize))
+                LineMark(x: .value(tr("时间"), r.event.date), y: .value(tr("上下文"), r.event.promptSize))
                     .foregroundStyle(Palette.accent).lineStyle(StrokeStyle(lineWidth: 1.7))
                 if points.count == 1 {
-                    PointMark(x: .value("时间", r.event.date), y: .value("上下文", r.event.promptSize))
+                    PointMark(x: .value(tr("时间"), r.event.date), y: .value(tr("上下文"), r.event.promptSize))
                         .foregroundStyle(Palette.accent)
                 }
             }
             ForEach(timeline.compactions.filter { domain.contains($0.date) }) { c in
-                RuleMark(x: .value("压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
+                RuleMark(x: .value(tr("压缩"), c.date)).foregroundStyle(Palette.warning.opacity(0.8))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
             ForEach(additionalCompactions.filter { domain.contains($0.date) }) { c in
-                RuleMark(x: .value("上下文压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
+                RuleMark(x: .value(tr("上下文压缩"), c.date)).foregroundStyle(Palette.warning.opacity(0.8))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
             CacheReplayTicks(marks: cacheMarks.filter { domain.contains($0.date) }, selectedID: hoveredCache?.id)
@@ -282,13 +282,13 @@ struct SessionTimelineView: View {
         }
         .chartXScale(domain: domain).chartYAxis { yAxis }.chartXAxis { xAxis }
         .chartOverlay { proxy in interaction(proxy, showCache: true) }
-        .accessibilityLabel("请求上下文随时间变化，淡色区域表示缓存读取。使用左右按钮逐请求查看。")
+        .accessibilityLabel(tr("请求上下文随时间变化，淡色区域表示缓存读取。使用左右按钮逐请求查看。"))
     }
 
     private var outputChart: some View {
         Chart {
             ForEach(visible) { r in
-                BarMark(x: .value("时间", r.event.date), y: .value("输出", r.event.output), width: .fixed(3))
+                BarMark(x: .value(tr("时间"), r.event.date), y: .value(tr("输出"), r.event.output), width: .fixed(3))
                     .foregroundStyle(TokenKind.output.color.opacity(0.8))
             }
             cursorMarks
@@ -300,7 +300,7 @@ struct SessionTimelineView: View {
         Chart {
             ForEach(visible) { r in
                 if let cost = r.cost {
-                    BarMark(x: .value("时间", r.event.date), y: .value("API 等价金额", cost), width: .fixed(3))
+                    BarMark(x: .value(tr("时间"), r.event.date), y: .value(tr("API 等价金额"), cost), width: .fixed(3))
                         .foregroundStyle(Palette.series(4).opacity(0.8))
                 }
             }
@@ -313,11 +313,11 @@ struct SessionTimelineView: View {
 
     @ChartContentBuilder private var cursorMarks: some ChartContent {
         if let selected, domain.contains(selected.event.date) {
-            RuleMark(x: .value("所选请求", selected.event.date)).foregroundStyle(Color.primary.opacity(0.55))
+            RuleMark(x: .value(tr("所选请求"), selected.event.date)).foregroundStyle(Color.primary.opacity(0.55))
                 .lineStyle(StrokeStyle(lineWidth: 1))
         }
         if let start = dragStart, let end = dragEnd, start != end {
-            RectangleMark(xStart: .value("选区开始", min(start, end)), xEnd: .value("选区结束", max(start, end)))
+            RectangleMark(xStart: .value(tr("选区开始"), min(start, end)), xEnd: .value(tr("选区结束"), max(start, end)))
                 .foregroundStyle(Palette.accent.opacity(0.12))
         }
     }
@@ -374,12 +374,12 @@ struct SessionTimelineView: View {
     private var selectionPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("所选请求").font(.mono(12, weight: .semibold))
+                Text(tr("所选请求")).font(.mono(12, weight: .semibold))
                 Spacer()
                 Button { move(-1) } label: { Image(systemName: "chevron.left") }
-                    .keyboardShortcut(.leftArrow, modifiers: []).help("上一个请求")
+                    .keyboardShortcut(.leftArrow, modifiers: []).help(tr("上一个请求"))
                 Button { move(1) } label: { Image(systemName: "chevron.right") }
-                    .keyboardShortcut(.rightArrow, modifiers: []).help("下一个请求")
+                    .keyboardShortcut(.rightArrow, modifiers: []).help(tr("下一个请求"))
             }
             if let r = selected {
                 Text(r.event.date.formatted(.dateTime.month().day().hour().minute().second()))
@@ -387,18 +387,18 @@ struct SessionTimelineView: View {
                 Text(Pricing.displayName(r.event.model)).font(.mono(13, weight: .semibold)).lineLimit(2)
                 Text(r.event.project).font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
                 Divider()
-                stat("上下文", Fmt.tokens(r.event.promptSize), Double(r.event.promptSize))
+                stat(tr("上下文"), Fmt.tokens(r.event.promptSize), Double(r.event.promptSize))
                 if let limit = r.event.contextWindow, limit > 0 {
-                    stat("窗口占用", Fmt.percent(Double(r.event.promptSize) / Double(limit)), Double(r.event.promptSize) / Double(limit))
+                    stat(tr("窗口占用"), Fmt.percent(Double(r.event.promptSize) / Double(limit)), Double(r.event.promptSize) / Double(limit))
                     MeterBar(fraction: Double(r.event.promptSize) / Double(limit), color: Palette.accent, height: 3)
-                    stat("记录的窗口上限", Fmt.tokens(limit), Double(limit))
+                    stat(tr("记录的窗口上限"), Fmt.tokens(limit), Double(limit))
                 }
-                stat("缓存占比", r.event.promptSize > 0 ? Fmt.percent(Double(r.event.cacheRead) / Double(r.event.promptSize)) : "—", r.event.promptSize > 0 ? Double(r.event.cacheRead) / Double(r.event.promptSize) : nil)
-                if r.event.client == .claudeCode { stat("缓存写入", Fmt.tokens(r.event.cacheWrite), Double(r.event.cacheWrite)) }
-                stat("输出（含思考）", Fmt.tokens(r.event.output), Double(r.event.output))
-                stat("其中思考", Fmt.tokens(r.event.thinking), Double(r.event.thinking))
-                stat("API 等价", RequestsPage.money(r.charge), r.cost)
-                Button("查看请求详情") { detail = r }.buttonStyle(.glass).controlSize(.small)
+                stat(tr("缓存占比"), r.event.promptSize > 0 ? Fmt.percent(Double(r.event.cacheRead) / Double(r.event.promptSize)) : "—", r.event.promptSize > 0 ? Double(r.event.cacheRead) / Double(r.event.promptSize) : nil)
+                if r.event.client == .claudeCode { stat(tr("缓存写入"), Fmt.tokens(r.event.cacheWrite), Double(r.event.cacheWrite)) }
+                stat(tr("输出（含思考）"), Fmt.tokens(r.event.output), Double(r.event.output))
+                stat(tr("其中思考"), Fmt.tokens(r.event.thinking), Double(r.event.thinking))
+                stat(tr("API 等价"), RequestsPage.money(r.charge), r.cost)
+                Button(tr("查看请求详情")) { detail = r }.buttonStyle(.glass).controlSize(.small)
             }
             Spacer(minLength: 0)
         }.padding(12).lensSurface(in: RoundedRectangle(cornerRadius: 12))
@@ -414,13 +414,13 @@ struct SessionTimelineView: View {
         return ScrollView(.horizontal) {
             LazyHStack(spacing: 12) {
                 ForEach(timeline.compactions) { c in
-                    Text("压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()) + " · "
-                         + (c.preTokens > 0 ? Fmt.tokens(c.preTokens) : "未知") + " → "
-                         + (c.postTokens > 0 ? Fmt.tokens(c.postTokens) : "未知"))
+                    Text(tr("压缩 ") + c.date.formatted(.dateTime.month().day().hour().minute()) + " · "
+                         + (c.preTokens > 0 ? Fmt.tokens(c.preTokens) : tr("未知")) + " → "
+                         + (c.postTokens > 0 ? Fmt.tokens(c.postTokens) : tr("未知")))
                         .foregroundStyle(Palette.warning)
                 }
                 ForEach(additionalCompactions) { c in
-                    Text("上下文压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()))
+                    Text(tr("上下文压缩 ") + c.date.formatted(.dateTime.month().day().hour().minute()))
                         .foregroundStyle(Palette.warning)
                 }
                 ForEach(cacheMarks) { mark in
@@ -435,11 +435,11 @@ struct SessionTimelineView: View {
                 }
                 ForEach(switches) { r in
                     Button { selectedID = r.id; zoom = nil } label: {
-                        Text("切换 " + r.event.date.formatted(.dateTime.month().day().hour().minute()) + " · " + Pricing.displayName(r.event.model))
+                        Text(tr("切换 ") + r.event.date.formatted(.dateTime.month().day().hour().minute()) + " · " + Pricing.displayName(r.event.model))
                     }.buttonStyle(.plain).foregroundStyle(Palette.accent)
                 }
                 if timeline.compactions.isEmpty && execution.compactions.isEmpty && switches.isEmpty && cacheMarks.isEmpty {
-                    Text("此范围没有记录到压缩或模型切换").foregroundStyle(.secondary)
+                    Text(tr("此范围没有记录到压缩或模型切换")).foregroundStyle(.secondary)
                 }
             }.font(.mono(9)).padding(.vertical, 3)
         }.scrollIndicators(.hidden)
@@ -469,12 +469,12 @@ struct CacheReplayReadout: View {
         HStack(spacing: 6) {
             Image(systemName: "circle.dashed").foregroundStyle(Palette.series(4))
             if let mark {
-                Text(mark.date.formatted(.dateTime.hour().minute().second()) + (mark.approximateTime ? " 观测" : ""))
+                Text(mark.date.formatted(.dateTime.hour().minute().second()) + (mark.approximateTime ? tr(" 观测") : ""))
                 Text(mark.detail)
             } else if isEmpty {
-                Text("此范围暂无重建记录").help("在数据源中接入 Claude Code 状态栏，可记录此后的主会话缓存重建。")
+                Text(tr("此范围暂无重建记录")).help(tr("在数据源中接入 Claude Code 状态栏，可记录此后的主会话缓存重建。"))
             } else {
-                Text("缓存重建").help("悬停刻度查看对应的重建记录")
+                Text(tr("缓存重建")).help(tr("悬停刻度查看对应的重建记录"))
             }
             Spacer(minLength: 0)
         }.font(.mono(9)).foregroundStyle(.secondary)
@@ -487,7 +487,7 @@ struct CacheReplayTicks: ChartContent {
     let selectedID: String?
     var body: some ChartContent {
         ForEach(marks) { mark in
-            RuleMark(x: .value("缓存重建", mark.date))
+            RuleMark(x: .value(tr("缓存重建"), mark.date))
                 .foregroundStyle(Palette.series(4).opacity(mark.id == selectedID ? 1 : 0.65))
                 .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
         }

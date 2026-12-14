@@ -8,9 +8,9 @@ enum ThemeMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .system: "跟随系统"
-        case .light: "浅色"
-        case .dark: "深色"
+        case .system: tr("跟随系统")
+        case .light: tr("浅色")
+        case .dark: tr("深色")
         }
     }
     var scheme: ColorScheme? {
@@ -27,10 +27,10 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .tokens: "今日 Token"
-        case .cost: "今日费用"
-        case .both: "Token 与费用"
-        case .icon: "仅图标"
+        case .tokens: tr("今日 Token")
+        case .cost: tr("今日费用")
+        case .both: tr("Token 与费用")
+        case .icon: tr("仅图标")
         }
     }
 }
@@ -167,12 +167,12 @@ final class AppSettings {
         exchangeRate = savedRate.isFinite && savedRate >= 0.0001 ? savedRate : 6.6774
         autoUpdateRate = d.object(forKey: "autoUpdateRate") as? Bool ?? true
         rateUpdatedAt = d.object(forKey: "rateUpdatedAt") as? Date
-        units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? .chinese
+        units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? (AppLanguage.current == .english ? .western : .chinese)
         quotaPaceWindow = QuotaPaceWindow(rawValue: d.string(forKey: "quotaPaceWindow") ?? "") ?? .automatic
         refreshSeconds = d.object(forKey: "refreshSeconds") as? Int ?? 300
         claudeEnabled = d.object(forKey: "claudeEnabled") as? Bool ?? true
         claudeExtraPaths = d.stringArray(forKey: "claudeExtraPaths") ?? []
-        chatEnabled = d.object(forKey: "chatEnabled") as? Bool ?? true
+        chatEnabled = ChatLedger.isEnabled(in: d)
         claudePath = d.string(forKey: "claudePath") ?? Self.home + "/.claude/projects"
         codexEnabled = d.object(forKey: "codexEnabled") as? Bool ?? true
         codexPath = d.string(forKey: "codexPath") ?? Self.home + "/.codex"
@@ -361,14 +361,14 @@ final class AppSettings {
             let (data, _) = try await URLSession.shared.data(from: url)
             let reply = try JSONDecoder().decode(Reply.self, from: data)
             guard reply.result == "success", let cny = reply.rates["CNY"], cny > 0 else {
-                rateError = "汇率服务返回了无效数据"
+                rateError = tr("汇率服务返回了无效数据")
                 return
             }
             rateError = nil
             usdToCny = (cny * 10_000).rounded() / 10_000
             rateUpdatedAt = .now
         } catch {
-            rateError = "更新失败：\(error.localizedDescription)"
+            rateError = tr("更新失败：\(error.localizedDescription)")
         }
     }
 
@@ -402,9 +402,11 @@ final class AppSettings {
     /// Clear account-specific observations only after the keychain accepted the change.
     @discardableResult
     func saveDeepSeekKey(_ key: String) -> String {
-        guard !AppPreferences.isDemo else { return "演示模式仅显示合成数据" }
+        guard !AppPreferences.isDemo else { return tr("演示模式仅显示合成数据") }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.isEmpty || trimmed.hasPrefix("sk-") else { return "格式不对：DeepSeek 的 API Key 以 sk- 开头" }
+        guard trimmed.isEmpty || DeepSeekBalanceClient.acceptsKey(trimmed) else {
+            return tr("格式不对：DeepSeek 的 API Key 以 sk- 开头")
+        }
         let removing = trimmed.isEmpty
         let status = removing ? Keychain.delete("deepseek-api-key") : Keychain.write("deepseek-api-key", trimmed)
         guard status == errSecSuccess || (removing && status == errSecItemNotFound) else { return Keychain.message(status) }
@@ -417,7 +419,7 @@ final class AppSettings {
         deepSeekBalanceAttempt = nil
         deepSeekError = nil
         refreshingDeepSeekBalance = false
-        return removing ? "已清除" : "已保存到钥匙串"
+        return removing ? tr("已清除") : tr("已保存到钥匙串")
     }
 
     func refreshDeepSeekBalance(manual: Bool = true) async {
@@ -435,20 +437,15 @@ final class AppSettings {
             guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
             cachedKey = key
         }
-        guard let key = cachedKey else { deepSeekError = "未能读取钥匙串中的 API Key"; return }
-        var request = URLRequest(url: URL(string: "https://api.deepseek.com/user/balance")!,
-                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let key = cachedKey else { deepSeekError = tr("未能读取钥匙串中的 API Key"); return }
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let result = try await DeepSeekBalanceClient.fetch(key: key)
             guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
-            let result = try DeepSeekBalance.parse(data, status: (response as? HTTPURLResponse)?.statusCode)
             deepSeekBalance = result
             deepSeekBalanceAt = Date()
         } catch {
             guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
-            deepSeekError = error.localizedDescription
+            deepSeekError = error.message
         }
     }
 
@@ -462,8 +459,8 @@ final class AppSettings {
         guard shouldNotifyBudget(spent: spent, monthKey: monthKey) else { return }
         lastAlertMonth = monthKey
         let content = UNMutableNotificationContent()
-        content.title = "Token Lens 预算提醒"
-        content.body = "本月 API 等价费用已达 \(Fmt.money(spent))，为预算 \(Fmt.money(monthlyBudget)) 的 \(Fmt.percent(spent / monthlyBudget, digits: 0))。"
+        content.title = tr("Token Lens 预算提醒")
+        content.body = tr("本月 API 等价费用已达 \(Fmt.money(spent))，为预算 \(Fmt.money(monthlyBudget)) 的 \(Fmt.percent(spent / monthlyBudget, digits: 0))。")
         let request = UNNotificationRequest(identifier: "budget-\(monthKey)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
@@ -512,7 +509,7 @@ enum Keychain {
     }
 
     static func message(_ status: OSStatus) -> String {
-        let text = SecCopyErrorMessageString(status, nil) as String? ?? "未知错误"
+        let text = SecCopyErrorMessageString(status, nil) as String? ?? tr("未知错误")
         return "\(text)（\(status)）"
     }
 

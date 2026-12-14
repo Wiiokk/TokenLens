@@ -54,7 +54,7 @@ struct ClaudeCacheSetup {
         case unsupported
         var errorDescription: String? {
             switch self {
-            case .unsupported: "现有状态栏格式无法自动接入。可从自定义状态栏传入同一份 JSON。"
+            case .unsupported: tr("现有状态栏格式无法自动接入。可从自定义状态栏传入同一份 JSON。")
             }
         }
     }
@@ -67,16 +67,16 @@ struct ClaudeCacheSetupRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label("Claude Code 额度与缓存回放", systemImage: "point.3.connected.trianglepath.dotted")
+                Label(tr("Claude Code 额度与缓存回放"), systemImage: "point.3.connected.trianglepath.dotted")
                 Spacer()
-                Button(installed ? "断开" : "接入状态栏") {
+                Button(installed ? tr("断开") : tr("接入状态栏")) {
                     do {
                         try setup.setEnabled(!installed)
                         installed = try setup.installed()
                         issue = nil
                     } catch { issue = error.localizedDescription }
                 }.controlSize(.small)
-                    .help("订阅额度在 Claude Code 收到服务端回复后读取。缓存回放需要 2.1.251 或更新版本，2.1.260 起支持重建原因。")
+                    .help(tr("订阅额度在 Claude Code 收到服务端回复后读取。缓存回放需要 2.1.251 或更新版本，2.1.260 起支持重建原因。"))
             }.font(.mono(11))
             if let issue {
                 Text(issue).font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

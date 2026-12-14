@@ -19,35 +19,35 @@ struct TrendsPage: View {
 
                 GlassCard(spacing: 12) {
                     HStack {
-                        Text("用量趋势").font(.system(size: 17, weight: .semibold))
+                        Text(tr("用量趋势")).font(.system(size: 17, weight: .semibold))
                         Spacer()
                         Button { comparing = true } label: {
-                            Label("对比时段", systemImage: "rectangle.split.2x1")
+                            Label(tr("对比时段"), systemImage: "rectangle.split.2x1")
                         }.controlSize(.small)
                     }
                     HStack(spacing: 9) {
-                        GlassSegments("指标", selection: $metric, values: TrendMetric.allCases, label: \.label)
+                        GlassSegments(tr("指标"), selection: $metric, values: TrendMetric.allCases, label: \.label)
                             .fixedSize()
                         if metric == .tokens || metric == .cost {
-                            Picker("分组", selection: $stack) {
+                            Picker(tr("分组"), selection: $stack) {
                                 ForEach(StackMode.allCases) { mode in
-                                    Text(metric == .cost && mode == .kind ? "合计" : mode.label).tag(mode)
+                                    Text(metric == .cost && mode == .kind ? tr("合计") : mode.label).tag(mode)
                                 }
                             }.pickerStyle(.menu).labelsHidden().fixedSize()
                                 .interactionMotion(value: stack)
                         }
                         Spacer()
-                        Text(s.unit == .hour ? "按小时" : "按天")
+                        Text(s.unit == .hour ? tr("按小时") : tr("按天"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .interactionMotion(value: metric)
                     if s.totals.pricedRecords + s.totals.unpriced == 0 {
-                        EmptyHint(text: "所选时段没有记录").frame(height: 190)
+                        EmptyHint(text: tr("所选时段没有记录")).frame(height: 190)
                     } else if metric == .cost && s.totals.amount.entirelyUnpriced {
-                        EmptyHint(text: "当前范围的记录均未定价").frame(height: 190)
+                        EmptyHint(text: tr("当前范围的记录均未定价")).frame(height: 190)
                     } else {
                         if metric == .cost && s.totals.unpriced > 0 {
-                            Text("已计费用 · " + String(s.totals.unpriced) + " 条待核")
+                            Text(tr("已计费用 · ") + String(s.totals.unpriced) + tr(" 条待核"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 190, sharedCursor: cursor)
@@ -55,22 +55,22 @@ struct TrendsPage: View {
                 }
 
                 HStack(spacing: 10) {
-                    CumulativeCard(title: "累计 Token", color: Palette.accent, series: TrendSeries(s.buckets, metric: .tokens),
+                    CumulativeCard(title: tr("累计 Token"), color: Palette.accent, series: TrendSeries(s.buckets, metric: .tokens),
                                    hourly: s.unit == .hour, cursor: cursor)
                     if s.totals.amount.entirelyUnpriced {
                         GlassCard {
-                            CardHeader(title: "累计费用", symbol: "sum")
-                            EmptyHint(text: "当前范围的记录均未定价").frame(height: 140)
+                            CardHeader(title: tr("累计费用"), symbol: "sum")
+                            EmptyHint(text: tr("当前范围的记录均未定价")).frame(height: 140)
                         }
                     } else {
-                        CumulativeCard(title: s.totals.unpriced > 0 ? "累计已计费用" : "累计费用", color: Palette.series(6),
+                        CumulativeCard(title: s.totals.unpriced > 0 ? tr("累计已计费用") : tr("累计费用"), color: Palette.series(6),
                                        series: TrendSeries(s.buckets, metric: .cost), hourly: s.unit == .hour, cursor: cursor)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
 
                 GlassCard(spacing: 8) {
-                    CardHeader(title: s.unit == .hour ? "每小时明细" : "每日明细",
+                    CardHeader(title: s.unit == .hour ? tr("每小时明细") : tr("每日明细"),
                                symbol: "tablecells", tag: "detail")
                     BucketTable(buckets: s.buckets.filter { $0.totals.pricedRecords + $0.totals.unpriced > 0 }.reversed(), unit: s.unit)
                         .frame(height: 300)
@@ -95,13 +95,13 @@ struct TrendsPage: View {
             return (c >= 0 ? "+" : "−") + Fmt.percent(abs(c), digits: 0)
         }()
         return [
-            .init(label: s.rangeTitle + "总量", value: Fmt.tokens(t.total), note: "\(t.requests) 次"),
-            .init(label: s.unit == .hour ? "活跃小时均值" : "活跃日均", value: Fmt.tokens(t.total / active),
+            .init(label: s.rangeTitle + tr("总量"), value: Fmt.tokens(t.total), note: tr("\(t.requests) 次")),
+            .init(label: s.unit == .hour ? tr("活跃小时均值") : tr("活跃日均"), value: Fmt.tokens(t.total / active),
                   note: Fmt.unitCost(t, per: active, unit: "")),
-            .init(label: "峰值", value: peak.map { Fmt.tokens($0.tokens) } ?? "—",
+            .init(label: tr("峰值"), value: peak.map { Fmt.tokens($0.tokens) } ?? "—",
                   note: peak.map { $0.date.formatted(s.unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day()) }),
-            .init(label: "费用", value: Fmt.coveredMoney(t), note: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
-            .init(label: "较上一周期", value: delta),
+            .init(label: tr("费用"), value: Fmt.coveredMoney(t), note: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
+            .init(label: tr("较上一周期"), value: delta),
         ]
     }
 }
@@ -123,17 +123,17 @@ struct CumulativeCard: View {
             Chart {
                 ForEach(series.runs, id: \.lowerBound) { run in
                     if run.count > 1 {
-                        AreaPlot(points[run], x: .value("时段", \.0), y: .value("累计", \.1))
+                        AreaPlot(points[run], x: .value(tr("时段"), \.0), y: .value(tr("累计"), \.1))
                             .foregroundStyle(LinearGradient(colors: [color.opacity(0.23), color.opacity(0.015)],
                                                             startPoint: .top, endPoint: .bottom))
                             .interpolationMethod(.stepEnd)
-                        LinePlot(points[run], x: .value("时段", \.0), y: .value("累计", \.1))
+                        LinePlot(points[run], x: .value(tr("时段"), \.0), y: .value(tr("累计"), \.1))
                             .foregroundStyle(color)
                             .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
                             .interpolationMethod(.stepEnd)
                     }
                     let end = points[run.upperBound - 1]
-                    PointMark(x: .value("时段", end.0), y: .value("累计", end.1))
+                    PointMark(x: .value(tr("时段"), end.0), y: .value(tr("累计"), end.1))
                         .foregroundStyle(color).symbolSize(22)
                 }
             }
@@ -188,11 +188,11 @@ private struct TrendReadout: View {
         }
         Group {
             if let selected, let gap = series.gaps[selected] {
-                Text(gap.rawValue).foregroundStyle(.secondary)
+                Text(localizedLabel(gap.rawValue)).foregroundStyle(.secondary)
             } else if let index, !series.runs.isEmpty {
                 Text(series.metric == .cost ? Fmt.money(series.value(index)) : Fmt.compact(series.value(index)))
             } else {
-                Text("无记录").foregroundStyle(.secondary)
+                Text(tr("无记录")).foregroundStyle(.secondary)
             }
         }
         .font(.mono(20, weight: .semibold)).monospacedDigit()
@@ -205,18 +205,18 @@ struct BucketTable: View {
 
     var body: some View {
         Table(buckets) {
-            TableColumn(unit == .hour ? "时间" : "日期") { (b: Bucket) in
+            TableColumn(unit == .hour ? tr("时间") : tr("日期")) { (b: Bucket) in
                 Text(b.date.formatted(unit == .hour ? .dateTime.month(.defaultDigits).day().hour() : .dateTime.month(.defaultDigits).day().weekday()))
             }
             .width(min: 90, ideal: 120)
-            TableColumn("请求") { (b: Bucket) in RollingNumber("\(b.requests)", value: Double(b.requests)).monospacedDigit() }.width(min: 40, ideal: 56)
-            TableColumn("新输入") { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.input), value: Double(b.totals.input)).monospacedDigit() }.width(min: 50, ideal: 70)
-            TableColumn("缓存写入") { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.cacheWrite), value: Double(b.totals.cacheWrite)).monospacedDigit() }.width(min: 50, ideal: 76)
-            TableColumn("缓存读取") { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.cacheRead), value: Double(b.totals.cacheRead)).monospacedDigit() }.width(min: 50, ideal: 76)
-            TableColumn("输出") { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.output), value: Double(b.totals.output)).monospacedDigit() }.width(min: 50, ideal: 70)
-            TableColumn("总 Token") { (b: Bucket) in RollingNumber(Fmt.tokens(b.tokens), value: Double(b.tokens)).monospacedDigit().fontWeight(.semibold) }
+            TableColumn(tr("请求")) { (b: Bucket) in RollingNumber("\(b.requests)", value: Double(b.requests)).monospacedDigit() }.width(min: 40, ideal: 56)
+            TableColumn(tr("新输入")) { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.input), value: Double(b.totals.input)).monospacedDigit() }.width(min: 50, ideal: 70)
+            TableColumn(tr("缓存写入")) { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.cacheWrite), value: Double(b.totals.cacheWrite)).monospacedDigit() }.width(min: 50, ideal: 76)
+            TableColumn(tr("缓存读取")) { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.cacheRead), value: Double(b.totals.cacheRead)).monospacedDigit() }.width(min: 50, ideal: 76)
+            TableColumn(tr("输出")) { (b: Bucket) in RollingNumber(Fmt.tokens(b.totals.output), value: Double(b.totals.output)).monospacedDigit() }.width(min: 50, ideal: 70)
+            TableColumn(tr("总 Token")) { (b: Bucket) in RollingNumber(Fmt.tokens(b.tokens), value: Double(b.tokens)).monospacedDigit().fontWeight(.semibold) }
                 .width(min: 56, ideal: 80)
-            TableColumn("费用") { (b: Bucket) in RollingNumber(Fmt.coveredMoney(b.totals), value: b.cost).monospacedDigit() }.width(min: 56, ideal: 84)
+            TableColumn(tr("费用")) { (b: Bucket) in RollingNumber(Fmt.coveredMoney(b.totals), value: b.cost).monospacedDigit() }.width(min: 56, ideal: 84)
         }
         .font(.mono(11))
         .scrollContentBackground(.hidden)
@@ -244,9 +244,9 @@ struct ModelsPage: View {
 
                 HStack(alignment: .top, spacing: 10) {
                     GlassCard(spacing: 8) {
-                        CardHeader(title: "Token 占比", symbol: "cpu") {
+                        CardHeader(title: tr("Token 占比"), symbol: "cpu") {
                             Button { review = true } label: {
-                                Label("用量复盘", systemImage: "chart.bar.xaxis")
+                                Label(tr("用量复盘"), systemImage: "chart.bar.xaxis")
                             }.controlSize(.small).disabled(store.appliedRevision != store.revision)
                                 .lensSheet(isPresented: $review) { UsageReviewSheet() }
                         }
@@ -259,7 +259,7 @@ struct ModelsPage: View {
                         }
                     }
                     GlassCard(spacing: 8) {
-                        CardHeader(title: "费用占比", subtitle: s.totals.unpriced == 0 ? "全部计价" : "\(s.totals.unpriced) 条待核 · 已计下限", symbol: "yensign.circle", tag: "cost") { OpenPriceSettingsButton() }
+                        CardHeader(title: tr("费用占比"), subtitle: s.totals.unpriced == 0 ? tr("全部计价") : tr("\(s.totals.unpriced) 条待核 · 已计下限"), symbol: "yensign.circle", tag: "cost") { OpenPriceSettingsButton() }
                         if byCost.isEmpty { EmptyHint() } else {
                             RankedBarList(rows: byCost.prefix(8).map { m in
                                 RankedRow(id: m.id, name: m.name, detail: m.vendor.label, color: m.color,
@@ -285,12 +285,12 @@ struct ModelsPage: View {
         let top = s.models.first
         let unpriced = s.models.filter { $0.totals.unpriced > 0 }.count
         return [
-            .init(label: "模型", value: "\(s.models.count)", note: s.vendors.map(\.vendor.label).joined(separator: " · ")),
-            .init(label: "主力模型", value: top?.name ?? "—",
+            .init(label: tr("模型"), value: "\(s.models.count)", note: s.vendors.map(\.vendor.label).joined(separator: " · ")),
+            .init(label: tr("主力模型"), value: top?.name ?? "—",
                   note: top.map { Fmt.percent(Double($0.tokens) / Double(max(1, t.total)), digits: 0) }, isName: true),
-            .init(label: "综合单价", value: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
-            .init(label: "缓存节省", value: Fmt.coveredMoney(t, value: t.saved)),
-            .init(label: "金额待核模型", value: "\(unpriced)", note: unpriced > 0 ? "查看价格设置" : (s.models.isEmpty ? nil : "当前记录均已计价")),
+            .init(label: tr("综合单价"), value: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
+            .init(label: tr("缓存节省"), value: Fmt.coveredMoney(t, value: t.saved)),
+            .init(label: tr("金额待核模型"), value: "\(unpriced)", note: unpriced > 0 ? tr("查看价格设置") : (s.models.isEmpty ? nil : tr("当前记录均已计价"))),
         ]
     }
 }
@@ -312,24 +312,24 @@ struct ProjectsPage: View {
                 SummaryStrip(items: summary(s))
 
                 GlassCard(spacing: 8) {
-                    CardHeader(title: "项目排行", subtitle: "前 12 个", symbol: "folder") {
-                        Menu("项目里程碑") {
+                    CardHeader(title: tr("项目排行"), subtitle: tr("前 12 个"), symbol: "folder") {
+                        Menu(tr("项目里程碑")) {
                             ForEach(store.projectCatalog.groups) { p in
                                 Button(store.projectCatalog.label(p.id)) { story = p }
                             }
                         }.fixedSize().controlSize(.small).disabled(store.projectCatalog.groups.isEmpty)
-                        Button("归并项目") { managing = true }.controlSize(.small)
+                        Button(tr("归并项目")) { managing = true }.controlSize(.small)
                     }
                     if s.projects.isEmpty { EmptyHint() } else {
                         RankedBarList(rows: s.projects.prefix(12).map { p in
                             RankedRow(id: p.id, name: p.name,
-                                      detail: "\(p.sessions) 个会话" + (p.branches.isEmpty ? "" : " · " + p.branches.prefix(3).joined(separator: ", ")),
+                                      detail: tr("\(p.sessions) 个会话") + (p.branches.isEmpty ? "" : " · " + p.branches.prefix(3).joined(separator: ", ")),
                                       color: p.vendors.count == 1 ? p.vendors[0].color : Palette.accent,
                                       fraction: Double(p.tokens) / peak, value: Fmt.tokens(p.tokens),
                                       secondary: Fmt.coveredMoney(p.totals), share: Double(p.tokens) / Double(total))
                         }, nameWidth: 230)
                     }
-                    Text("单一来源 · 来源色　多来源 · 蓝色")
+                    Text(tr("单一来源 · 来源色　多来源 · 蓝色"))
                         .font(.mono(9.5)).foregroundStyle(.tertiary)
                 }
 
@@ -348,11 +348,11 @@ struct ProjectsPage: View {
         let top = s.projects.first
         let loose = s.projects.first { $0.name == "无文件夹会话" }
         return [
-            .init(label: "项目", value: "\(s.projects.count)"),
-            .init(label: "会话", value: "\(s.sessionCount)"),
-            .init(label: "用量最多", value: top?.name ?? "—", note: top.map { Fmt.tokens($0.tokens) }, isName: true),
+            .init(label: tr("项目"), value: "\(s.projects.count)"),
+            .init(label: tr("会话"), value: "\(s.sessionCount)"),
+            .init(label: tr("用量最多"), value: top?.name ?? "—", note: top.map { Fmt.tokens($0.tokens) }, isName: true),
             .init(label: "无文件夹会话", value: loose.map { Fmt.percent(Double($0.tokens) / Double(max(1, s.totals.total)), digits: 0) } ?? "0%",
-                  note: "占总量"),
+                  note: tr("占总量")),
         ]
     }
 }
@@ -366,27 +366,27 @@ struct ProjectTable: View {
 
     var body: some View {
         Table(of: ProjectRow.self, sortOrder: $sortOrder, columnCustomization: $columns) {
-            TableColumn("项目", value: \ProjectRow.name) { (p: ProjectRow) in
+            TableColumn(tr("项目"), value: \ProjectRow.name) { (p: ProjectRow) in
                 Label(p.name, systemImage: p.name == "无文件夹会话" ? "tray" : "folder").fontWeight(.medium)
             }
             .width(min: 140, ideal: 220).customizationID("name")
-            TableColumn("来源") { (p: ProjectRow) in
+            TableColumn(tr("来源")) { (p: ProjectRow) in
                 HStack(spacing: 3) { ForEach(p.vendors) { Swatch(color: $0.color, size: 7).help($0.label) } }
             }
             .width(min: 36, ideal: 48).customizationID("vendor")
-            TableColumn("分支", value: \ProjectRow.branchesText) { (p: ProjectRow) in
+            TableColumn(tr("分支"), value: \ProjectRow.branchesText) { (p: ProjectRow) in
                 Text(p.branchesText.isEmpty ? "—" : p.branchesText).foregroundStyle(.secondary)
             }
             .width(min: 60, ideal: 120).customizationID("branch")
-            TableColumn("会话", value: \ProjectRow.sessions) { (p: ProjectRow) in RollingNumber("\(p.sessions)", value: Double(p.sessions)) }
+            TableColumn(tr("会话"), value: \ProjectRow.sessions) { (p: ProjectRow) in RollingNumber("\(p.sessions)", value: Double(p.sessions)) }
                 .width(min: 36, ideal: 50).customizationID("sessions")
-            TableColumn("请求", value: \ProjectRow.requests) { (p: ProjectRow) in RollingNumber("\(p.requests)", value: Double(p.requests)) }
+            TableColumn(tr("请求"), value: \ProjectRow.requests) { (p: ProjectRow) in RollingNumber("\(p.requests)", value: Double(p.requests)) }
                 .width(min: 40, ideal: 56).customizationID("req")
-            TableColumn("总 Token", value: \ProjectRow.tokens) { (p: ProjectRow) in RollingNumber(Fmt.tokens(p.tokens), value: Double(p.tokens)).fontWeight(.semibold) }
+            TableColumn(tr("总 Token"), value: \ProjectRow.tokens) { (p: ProjectRow) in RollingNumber(Fmt.tokens(p.tokens), value: Double(p.tokens)).fontWeight(.semibold) }
                 .width(min: 56, ideal: 80).customizationID("tokens")
-            TableColumn("费用", value: \ProjectRow.cost) { (p: ProjectRow) in RollingNumber(Fmt.coveredMoney(p.totals), value: p.cost) }
+            TableColumn(tr("费用"), value: \ProjectRow.cost) { (p: ProjectRow) in RollingNumber(Fmt.coveredMoney(p.totals), value: p.cost) }
                 .width(min: 56, ideal: 84).customizationID("cost")
-            TableColumn("最近活跃", value: \ProjectRow.lastActive) { (p: ProjectRow) in
+            TableColumn(tr("最近活跃"), value: \ProjectRow.lastActive) { (p: ProjectRow) in
                 Text(Fmt.stamp(p.lastActive)).foregroundStyle(.secondary)
             }
             .width(min: 80, ideal: 100).customizationID("last")

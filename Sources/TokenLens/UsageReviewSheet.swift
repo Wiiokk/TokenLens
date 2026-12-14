@@ -15,22 +15,22 @@ struct UsageReviewSheet: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                GlassSegments("复盘内容", selection: $tab, values: Section.allCases, label: \.rawValue)
+                GlassSegments(tr("复盘内容"), selection: $tab, values: Section.allCases, label: { localizedLabel($0.rawValue) })
                     .fixedSize()
                 Spacer()
                 if refreshing { ProgressView().controlSize(.small) }
                 Button { refresh += 1 } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22) }
-                    .accessibilityLabel("更新复盘").disabled(refreshing || store.appliedRevision != store.revision)
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(tr("更新复盘")).disabled(refreshing || store.appliedRevision != store.revision)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let data {
                 HStack {
-                    Text(data.scope + " · " + (tab == .year ? "\(data.year.year) 年" : Fmt.span(data.interval)))
+                    Text(data.scope + " · " + (tab == .year ? tr("\(data.year.year) 年") : Fmt.span(data.interval)))
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     if tab == .modes {
-                        Picker("模型", selection: $model) {
-                            Text("全部模型").tag(String?.none)
+                        Picker(tr("模型"), selection: $model) {
+                            Text(tr("全部模型")).tag(String?.none)
                             ForEach(Set(data.modes.keys.map(\.model)).sorted(), id: \.self) {
                                 Text(Pricing.displayName($0)).tag(String?.some($0))
                             }
@@ -47,10 +47,10 @@ struct UsageReviewSheet: View {
                     }.padding(2)
                 }.id(tab).interactionMotion(value: tab)
             } else if refreshing {
-                ProgressView("正在核对用量…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(tr("正在核对用量…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("账本正在更新", systemImage: "arrow.clockwise",
-                                       description: Text("更新完成后可重新生成复盘。"))
+                ContentUnavailableView(tr("账本正在更新"), systemImage: "arrow.clockwise",
+                                       description: Text(tr("更新完成后可重新生成复盘。")))
             }
         }
         .padding(18).frame(width: 704, height: 554)
@@ -70,19 +70,19 @@ struct UsageReviewSheet: View {
         let current = data.current
         let previous = data.previous
         if current.totals.requests == 0 {
-            EmptyHint(text: "这段时间没有用量")
+            EmptyHint(text: tr("这段时间没有用量"))
         } else {
             GlassCard {
-                CardHeader(title: "API 等价金额", symbol: "sum")
+                CardHeader(title: tr("API 等价金额"), symbol: "sum")
                 HStack(alignment: .firstTextBaseline) {
                     Text(Fmt.coveredMoney(current.totals, digits: 2, currency: data.currency))
                         .font(.mono(24, weight: .semibold))
                     Spacer()
                     if data.canCompare {
-                        Text("较上一等长时段 " + delta(current.totals.cost - previous.totals.cost, data.currency))
+                        Text(tr("较上一等长时段 ") + delta(current.totals.cost - previous.totals.cost, data.currency))
                     } else if current.totals.unpriced > 0 || previous.totals.unpriced > 0 {
-                        Text("本期 \(current.totals.unpriced) 条待核 · 上期 \(previous.totals.unpriced) 条待核")
-                    } else { Text("上期无记录") }
+                        Text(tr("本期 \(current.totals.unpriced) 条待核 · 上期 \(previous.totals.unpriced) 条待核"))
+                    } else { Text(tr("上期无记录")) }
                 }.font(.callout).foregroundStyle(.secondary)
                 ForEach(CostCategory.allCases) { category in
                     let amount = current.components[category] ?? 0
@@ -102,32 +102,32 @@ struct UsageReviewSheet: View {
                 }
                 if data.canCompare {
                     Divider()
-                    change("模型", current.byModel, previous.byModel, data.currency, isModel: true)
-                    change("项目", current.byProject, previous.byProject, data.currency)
+                    change(tr("模型"), current.byModel, previous.byModel, data.currency, isModel: true)
+                    change(tr("项目"), current.byProject, previous.byProject, data.currency)
                 }
             }
             GlassCard {
-                CardHeader(title: "用量线索", symbol: "magnifyingglass")
-                LabeledContent("请求记录", value: "\(current.totals.requests) 条")
-                LabeledContent("平均上下文", value: Fmt.tokens(current.totals.avgPrompt))
+                CardHeader(title: tr("用量线索"), symbol: "magnifyingglass")
+                LabeledContent(tr("请求记录"), value: tr("\(current.totals.requests) 条"))
+                LabeledContent(tr("平均上下文"), value: Fmt.tokens(current.totals.avgPrompt))
                 if current.totals.promptSum > 0 {
-                    LabeledContent("缓存读取占输入", value: Fmt.percent(current.totals.hitRate))
+                    LabeledContent(tr("缓存读取占输入"), value: Fmt.percent(current.totals.hitRate))
                 }
-                forExpense("加速档请求", current.accelerated, currency: data.currency)
-                forExpense("子代理请求", current.child, currency: data.currency)
-                if current.retries > 0 { LabeledContent("关联重试", value: "\(current.retries) 次") }
-                if current.blocked > 0 { LabeledContent("本地拦截的联网调用", value: "\(current.blocked) 次") }
+                forExpense(tr("加速档请求"), current.accelerated, currency: data.currency)
+                forExpense(tr("子代理请求"), current.child, currency: data.currency)
+                if current.retries > 0 { LabeledContent(tr("关联重试"), value: tr("\(current.retries) 次")) }
+                if current.blocked > 0 { LabeledContent(tr("本地拦截的联网调用"), value: tr("\(current.blocked) 次")) }
                 ForEach(current.cacheIssues.keys.sorted(), id: \.self) { reason in
-                    LabeledContent("缓存 · " + RequestMode.cacheLabel(reason), value: "\(current.cacheIssues[reason] ?? 0) 次")
+                    LabeledContent(tr("缓存 · ") + RequestMode.cacheLabel(reason), value: tr("\(current.cacheIssues[reason] ?? 0) 次"))
                 }
-                if current.missed > 0 { LabeledContent("估计漏读", value: Fmt.tokens(current.missed) + " tok") }
-                if current.pendingTokens > 0 { LabeledContent("未归因", value: Fmt.tokens(current.pendingTokens) + " tok") }
+                if current.missed > 0 { LabeledContent(tr("估计漏读"), value: Fmt.tokens(current.missed) + " tok") }
+                if current.pendingTokens > 0 { LabeledContent(tr("未归因"), value: Fmt.tokens(current.pendingTokens) + " tok") }
             }.monospacedDigit()
             if data.comparable > 0 {
                 GlassCard {
-                    CardHeader(title: "同批请求比价", subtitle: "按当前汇率 · 有两份完整价格的 \(data.comparable) 条记录", symbol: "clock")
-                    LabeledContent("请求时本机记录的价表", value: Fmt.money(data.historical, currency: data.currency))
-                    LabeledContent("按当前价表回算", value: Fmt.money(data.revalued, currency: data.currency))
+                    CardHeader(title: tr("同批请求比价"), subtitle: tr("按当前汇率 · 有两份完整价格的 \(data.comparable) 条记录"), symbol: "clock")
+                    LabeledContent(tr("请求时本机记录的价表"), value: Fmt.money(data.historical, currency: data.currency))
+                    LabeledContent(tr("按当前价表回算"), value: Fmt.money(data.revalued, currency: data.currency))
                 }
             }
         }
@@ -136,7 +136,7 @@ struct UsageReviewSheet: View {
     @ViewBuilder private func forExpense(_ label: String, _ amount: PricedAmount, currency: Currency) -> some View {
         if amount.pricedRecords > 0 || amount.unpriced > 0 {
             let known = amount.entirelyUnpriced ? "" : Fmt.money(amount.value, currency: currency)
-            LabeledContent(label, value: amount.unpriced == 0 ? known : "\(known)  \(amount.unpriced) 条待核")
+            LabeledContent(label, value: amount.unpriced == 0 ? known : tr("\(known)  \(amount.unpriced) 条待核"))
         }
     }
 
@@ -149,7 +149,7 @@ struct UsageReviewSheet: View {
         let keys = Set(now.keys).union(prior.keys)
         let values = keys.map { ($0, (now[$0] ?? 0) - (prior[$0] ?? 0)) }
         if let best = values.max(by: { abs($0.1) < abs($1.1) }), abs(best.1) > 0.00001 {
-            LabeledContent(label + "变化最大 · " + (isModel ? Pricing.displayName(best.0) : best.0),
+            LabeledContent(label + tr("变化最大 · ") + (isModel ? Pricing.displayName(best.0) : best.0),
                            value: delta(best.1, currency))
         }
     }
@@ -159,7 +159,7 @@ struct UsageReviewSheet: View {
             let a = data.modes[$0]?.totals.requests ?? 0, b = data.modes[$1]?.totals.requests ?? 0
             return a == b ? ($0.model, $0.label, $0.client.short) < ($1.model, $1.label, $1.client.short) : a > b
         }
-        if groups.isEmpty { EmptyHint(text: "暂无响应记录") }
+        if groups.isEmpty { EmptyHint(text: tr("暂无响应记录")) }
         ForEach(groups, id: \.self) { key in
             if let sample = data.modes[key] {
                 let totals = sample.totals
@@ -171,13 +171,13 @@ struct UsageReviewSheet: View {
                         Text(key.label).fontWeight(.medium)
                     }
                     HStack(spacing: 20) {
-                        stat("请求", "\(totals.requests) 次")
-                        stat("平均费用", sample.meanCost.map { Fmt.billingMoney($0, currency: data.currency) } ?? "待核")
-                        stat("缓存命中", totals.promptSum > 0 ? Fmt.percent(totals.hitRate) : "—")
-                        stat("首 Token", sample.turns > 0 ? String(format: "%.2f s", sample.firstTokenMs / Double(sample.turns) / 1000) : "—")
-                            .help("有等待记录的 \(sample.turns) 个回合，每回合只计一次")
-                        stat("输出速度", totals.latencyCount > 0 ? String(format: "%.1f tok/s", totals.outputSpeed) : "—")
-                            .help("含等待和思考，\(totals.latencyCount) 条有耗时记录")
+                        stat(tr("请求"), tr("\(totals.requests) 次"))
+                        stat(tr("平均费用"), sample.meanCost.map { Fmt.billingMoney($0, currency: data.currency) } ?? tr("待核"))
+                        stat(tr("缓存命中"), totals.promptSum > 0 ? Fmt.percent(totals.hitRate) : "—")
+                        stat(tr("首 Token"), sample.turns > 0 ? String(format: "%.2f s", sample.firstTokenMs / Double(sample.turns) / 1000) : "—")
+                            .help(tr("有等待记录的 \(sample.turns) 个回合，每回合只计一次"))
+                        stat(tr("输出速度"), totals.latencyCount > 0 ? String(format: "%.1f tok/s", totals.outputSpeed) : "—")
+                            .help(tr("含等待和思考，\(totals.latencyCount) 条有耗时记录"))
                     }
                 }
             }
@@ -186,32 +186,32 @@ struct UsageReviewSheet: View {
 
     @ViewBuilder private func year(_ y: YearProgress, currency: Currency) -> some View {
         GlassCard {
-            CardHeader(title: "这一年的进展", symbol: "calendar")
+            CardHeader(title: tr("这一年的进展"), symbol: "calendar")
             HStack {
-                stat("活跃天数", "\(y.activeDays) 天")
-                stat("最长连续", "\(y.longestRun) 天")
-                stat("有活动的项目", "\(y.projects.count) 个")
-                stat("项目里程碑", "\(y.milestones.count) 个")
+                stat(tr("活跃天数"), tr("\(y.activeDays) 天"))
+                stat(tr("最长连续"), tr("\(y.longestRun) 天"))
+                stat(tr("有活动的项目"), tr("\(y.projects.count) 个"))
+                stat(tr("项目里程碑"), tr("\(y.milestones.count) 个"))
             }
             if let best = y.bestCacheDay {
                 Divider()
-                LabeledContent("缓存命中最高 · 每天至少 10 次请求", value: best.date.formatted(.dateTime.month().day()) + "  " + Fmt.percent(best.share))
+                LabeledContent(tr("缓存命中最高 · 每天至少 10 次请求"), value: best.date.formatted(.dateTime.month().day()) + "  " + Fmt.percent(best.share))
             }
             if let budget = y.budget, y.closedMonths > 0 {
-                LabeledContent("按当前月预算 " + Fmt.money(budget, currency: currency) + " 回算 · 已结束且可完整计价的月份",
+                LabeledContent(tr("按当前月预算 ") + Fmt.money(budget, currency: currency) + tr(" 回算 · 已结束且可完整计价的月份"),
                                value: "\(y.withinBudget) / \(y.closedMonths)")
             }
         }
         if !y.milestones.isEmpty {
             GlassCard {
-                CardHeader(title: "项目里程碑", symbol: "flag")
+                CardHeader(title: tr("项目里程碑"), symbol: "flag")
                 ForEach(y.milestones) { milestone in
                     HStack {
                         Text(milestone.date.formatted(.dateTime.month().day())).foregroundStyle(.secondary)
                         Text(store.projectCatalog.label(milestone.projectID))
                         Text(milestone.title).fontWeight(.medium).lineLimit(2)
                         Spacer()
-                        Text(milestone.origin.rawValue).font(.callout).foregroundStyle(.secondary)
+                        Text(localizedLabel(milestone.origin.rawValue)).font(.callout).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -229,12 +229,12 @@ struct UsageReviewSheet: View {
 extension RequestMode {
     static func cacheLabel(_ reason: String) -> String {
         switch reason {
-        case "previous_message_not_found": "未找到上一条消息"
-        case "messages_changed": "消息变化"
-        case "tools_changed": "工具清单变化"
-        case "system_changed": "系统指令变化"
-        case "model_changed": "模型变化"
-        default: "原因未识别"
+        case "previous_message_not_found": tr("未找到上一条消息")
+        case "messages_changed": tr("消息变化")
+        case "tools_changed": tr("工具清单变化")
+        case "system_changed": tr("系统指令变化")
+        case "model_changed": tr("模型变化")
+        default: tr("原因未识别")
         }
     }
 }

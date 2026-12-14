@@ -34,14 +34,14 @@ struct ProjectAtlasView: View {
         let query = Scope(month: month, generation: store.analysisGeneration, vendor: store.vendorFilter)
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label("月度项目星图", systemImage: "sparkle.magnifyingglass").font(.title3.bold())
+                Label(tr("月度项目星图"), systemImage: "sparkle.magnifyingglass").font(.title3.bold())
                 Text(scope).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button { changeMonth(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("上个月")
+                Button { changeMonth(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel(tr("上个月"))
                 Text(month.formatted(.dateTime.year().month(.wide))).font(.headline).monospacedDigit()
                 Button { changeMonth(1) } label: { Image(systemName: "chevron.right") }
-                    .accessibilityLabel("下个月").disabled(domain.end > Date.now)
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(tr("下个月")).disabled(domain.end > Date.now)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let data, query == loadedScope {
                 atlas(data)
@@ -67,8 +67,8 @@ struct ProjectAtlasView: View {
         .onChange(of: phase) { _, new in if new != .active { playing = false } }
         .lensSheet(item: $replay) { DayReplayView(day: $0.date) }
         .lensSheet(item: $project) { ProjectStoryView(projectID: $0.id) }
-        .alert("无法保存星图", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
-            Button("好") { exportError = nil }
+        .alert(tr("无法保存星图"), isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button(tr("好")) { exportError = nil }
         } message: { Text(exportError ?? "") }
     }
 
@@ -99,37 +99,37 @@ struct ProjectAtlasView: View {
         HStack(alignment: .top, spacing: 12) {
             ZStack {
                 AtlasMap(stars: visible, slots: keys, highlighted: pinned, selected: shownLink, showNames: true, maxTokens: full.first?.tokens, modelColors: colors, onStar: pick, onLink: pickLink)
-                if stars.isEmpty { Text("截至当天暂无项目用量").foregroundStyle(.white.opacity(0.85)) }
+                if stars.isEmpty { Text(tr("截至当天暂无项目用量")).foregroundStyle(.white.opacity(0.85)) }
             }
             VStack(alignment: .leading, spacing: 8) {
-                Picker("定位项目", selection: Binding(get: { pinned }, set: { pick($0) })) {
-                    Text("全部项目").tag("")
+                Picker(tr("定位项目"), selection: Binding(get: { pinned }, set: { pick($0) })) {
+                    Text(tr("全部项目")).tag("")
                     ForEach(full) { star in Text(star.name).tag(star.id) }
-                }.labelsHidden().accessibilityLabel("定位项目")
+                }.labelsHidden().accessibilityLabel(tr("定位项目"))
                     .interactionMotion(value: pinned)
                 if let shownLink {
-                    Text("共同活跃日期").font(.headline)
+                    Text(tr("共同活跃日期")).font(.headline)
                     Text((monthlyNames[shownLink.a] ?? "") + " × " + (monthlyNames[shownLink.b] ?? ""))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     dateList(shownLink.days)
                 } else if let focus {
                     Text(focus.name).font(.headline).lineLimit(2)
-                    RollingNumber(Fmt.tokens(focus.tokens) + " Token · " + String(focus.days.count) + " 天", value: Double(focus.tokens))
+                    RollingNumber(Fmt.tokens(focus.tokens) + " Token · " + String(focus.days.count) + tr(" 天"), value: Double(focus.tokens))
                         .font(.caption.monospacedDigit())
                     Text(Pricing.displayName(focus.model)).font(.caption).foregroundStyle(.secondary)
-                    Button("查看项目里程碑") { playing = false; project = store.projectCatalog.projects[focus.id] }.controlSize(.small)
+                    Button(tr("查看项目里程碑")) { playing = false; project = store.projectCatalog.projects[focus.id] }.controlSize(.small)
                     if !neighbors.isEmpty {
-                        Menu("共同活跃的项目") {
+                        Menu(tr("共同活跃的项目")) {
                             ForEach(neighbors) { edge in
                                 let other = edge.a == pinned ? edge.b : edge.a
-                                Button((monthlyNames[other] ?? "") + " · " + String(edge.days.count) + " 天") { pickLink(edge) }
+                                Button((monthlyNames[other] ?? "") + " · " + String(edge.days.count) + tr(" 天")) { pickLink(edge) }
                             }
                         }.controlSize(.small)
                     }
                     dateList(focus.days.sorted())
                 } else {
-                    Text("项目").font(.headline)
-                    Text("面积 · Token　颜色 · 主要模型　连线 · 同日活跃").font(.caption).foregroundStyle(.secondary)
+                    Text(tr("项目")).font(.headline)
+                    Text(tr("面积 · Token　颜色 · 主要模型　连线 · 同日活跃")).font(.caption).foregroundStyle(.secondary)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(stars) { star in
@@ -157,20 +157,20 @@ struct ProjectAtlasView: View {
                     .contentTransition(.opacity)
                     .interactionMotion(value: playing)
             }
-                .keyboardShortcut(.space, modifiers: []).accessibilityLabel(playing ? "暂停" : "逐日播放").disabled(maxDay <= 1 || full.isEmpty)
-            Text("截至 " + date.formatted(.dateTime.month().day())).font(.callout.monospacedDigit()).frame(minWidth: 86)
+                .keyboardShortcut(.space, modifiers: []).accessibilityLabel(playing ? tr("暂停") : tr("逐日播放")).disabled(maxDay <= 1 || full.isEmpty)
+            Text(tr("截至 ") + date.formatted(.dateTime.month().day())).font(.callout.monospacedDigit()).frame(minWidth: 86)
             Slider(value: Binding(get: { Double(day) }, set: { day = Int($0); playing = false }),
                    in: 1...Double(max(2, maxDay)), step: 1)
-                .accessibilityLabel("累计到本月第几天")
+                .accessibilityLabel(tr("累计到本月第几天"))
                 .accessibilityValue(date.formatted(.dateTime.month().day()))
                 .disabled(maxDay < 2)
-            RollingNumber("\(visible.count) / \(stars.count) 个项目", value: Double(stars.count)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            RollingNumber(tr("\(visible.count) / \(stars.count) 个项目"), value: Double(stars.count)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         HStack {
-            Toggle("导出项目名", isOn: $exportNames)
-            Toggle("导出手动标记", isOn: $exportNotes)
+            Toggle(tr("导出项目名"), isOn: $exportNames)
+            Toggle(tr("导出手动标记"), isOn: $exportNotes)
             Spacer()
-            Button("保存 PNG…") {
+            Button(tr("保存 PNG…")) {
                 playing = false
                 let poster = AtlasPoster(stars: visible, slots: keys, date: date, scope: scope, showNames: exportNames,
                                          notes: exportNotes ? marks.sorted { $0.date < $1.date }.map(\.title) : [], maxTokens: full.first?.tokens, modelColors: colors)
@@ -209,7 +209,7 @@ struct ProjectAtlasView: View {
                 ForEach(days.reversed(), id: \.self) { d in
                     Button { playing = false; replay = DayCell(date: d) } label: {
                         Label(d.formatted(.dateTime.month().day().weekday()), systemImage: "play.rectangle")
-                    }.buttonStyle(.link).accessibilityLabel("回放 " + d.formatted(date: .complete, time: .omitted))
+                    }.buttonStyle(.link).accessibilityLabel(tr("回放 ") + d.formatted(date: .complete, time: .omitted))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -217,7 +217,7 @@ struct ProjectAtlasView: View {
     private func save(_ poster: AtlasPoster) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "TokenLens-项目星图-" + date.formatted(.iso8601.year().month().day()) + ".png"
+        panel.nameFieldStringValue = tr("TokenLens-项目星图-") + date.formatted(.iso8601.year().month().day()) + ".png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try poster.png().write(to: url, options: .atomic) } catch { exportError = error.localizedDescription }
     }
@@ -237,7 +237,7 @@ struct AtlasPoster: View {
         let colors = modelColors.isEmpty ? AtlasMap.colors(stars.map(\.model)) : modelColors
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("月度项目星图").font(.title.bold())
+                Text(tr("月度项目星图")).font(.title.bold())
                 Spacer()
                 Text(date.formatted(.dateTime.year().month().day()) + " · " + scope).font(.body.monospacedDigit())
             }
@@ -245,9 +245,9 @@ struct AtlasPoster: View {
                 .frame(height: 390)
             AtlasLegend(stars: stars, colors: colors)
             HStack {
-                Text("星点面积 · 累计 Token").font(.caption)
+                Text(tr("星点面积 · 累计 Token")).font(.caption)
                 Spacer()
-                Text("连线 · 同日活跃").font(.caption)
+                Text(tr("连线 · 同日活跃")).font(.caption)
             }.foregroundStyle(.secondary)
             if !notes.isEmpty {
                 Divider()

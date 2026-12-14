@@ -67,7 +67,7 @@ extension AntigravityQuota {
             }
             if let remaining = bucket.amount, remaining.isFinite, remaining >= 0 {
                 counts.append(QuotaCountReading(window: bucket.id, label: bucket.label, date: observed,
-                    remaining: remaining, reset: bucket.reset, source: sourceLabel + (accountKey.map { " · " + $0.prefix(6) } ?? " · 未识别账户")))
+                    remaining: remaining, reset: bucket.reset, source: sourceLabel + (accountKey.map { " · " + $0.prefix(6) } ?? tr(" · 未识别账户"))))
             }
         }
         return (percentages, counts)

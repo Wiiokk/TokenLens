@@ -28,7 +28,7 @@ struct AnalysisRecord: Identifiable, Sendable {
 enum FlowMetric: String, CaseIterable, Identifiable, Sendable {
     case tokens, cost
     var id: String { rawValue }
-    var label: String { self == .tokens ? "Token" : "API 等价金额" }
+    var label: String { self == .tokens ? "Token" : tr("API 等价金额") }
 }
 
 struct FlowFilter: Equatable, Sendable {
@@ -166,22 +166,22 @@ struct FlowGraph: Sendable {
             let ps = pair.project == "p:other" ? otherProjects : Set(route.members.keys.map(\.project))
             let ms = pair.model == "m:other" ? otherModels : Set(route.members.keys.map(\.model))
             add(pair.project, pair.model, route.totals.values.reduce(0, +),
-                FlowFilter(projects: ps, models: ms, label: "项目 → 模型"))
+                FlowFilter(projects: ps, models: ms, label: tr("项目 → 模型")))
             for (category, value) in route.totals {
                 categoryValues[category, default: 0] += value
                 add(pair.model, "c:" + category.rawValue, value,
-                    FlowFilter(models: ms, category: category, label: "模型 → " + category.label))
+                    FlowFilter(models: ms, category: category, label: tr("模型 → ") + category.label))
             }
         }
         for p in projects.prefix(6) {
-            graph.nodes.append(FlowNode(id: projectID(p), column: 0, label: p.isEmpty ? "未归属项目" : p,
+            graph.nodes.append(FlowNode(id: projectID(p), column: 0, label: p.isEmpty ? tr("未归属项目") : p,
                                         value: projectWeights[p]!, filter: FlowFilter(projects: [p], label: p),
                                         category: nil, members: [p]))
         }
         if !otherProjects.isEmpty {
-            graph.nodes.append(FlowNode(id: "p:other", column: 0, label: "其他项目 · \(otherProjects.count)",
+            graph.nodes.append(FlowNode(id: "p:other", column: 0, label: tr("其他项目 · \(otherProjects.count)"),
                 value: otherProjects.reduce(0) { $0 + projectWeights[$1, default: 0] },
-                filter: FlowFilter(projects: otherProjects, label: "其他项目"), category: nil,
+                filter: FlowFilter(projects: otherProjects, label: tr("其他项目")), category: nil,
                 members: otherProjects.sorted()))
         }
         for m in models.prefix(6) {
@@ -190,9 +190,9 @@ struct FlowGraph: Sendable {
                 filter: FlowFilter(models: [m], label: label), category: nil, members: [m]))
         }
         if !otherModels.isEmpty {
-            graph.nodes.append(FlowNode(id: "m:other", column: 1, label: "其他模型 · \(otherModels.count)",
+            graph.nodes.append(FlowNode(id: "m:other", column: 1, label: tr("其他模型 · \(otherModels.count)"),
                 value: otherModels.reduce(0) { $0 + modelWeights[$1, default: 0] },
-                filter: FlowFilter(models: otherModels, label: "其他模型"), category: nil,
+                filter: FlowFilter(models: otherModels, label: tr("其他模型")), category: nil,
                 members: otherModels.sorted()))
         }
         for c in CostCategory.allCases where categoryValues[c, default: 0] > 0 {
@@ -210,7 +210,7 @@ struct ChangeInsight: Sendable {
     let previous: Int
     var delta: Int { current - previous }
     var comparison: String {
-        guard previous > 0 else { return "新增" }
+        guard previous > 0 else { return tr("新增") }
         return String(format: "%@%.1f%%", delta >= 0 ? "+" : "", Double(delta) / Double(previous) * 100)
     }
 }
@@ -218,7 +218,7 @@ struct ChangeInsight: Sendable {
 struct WeeklyReport: Sendable {
     var interval = DateInterval()
     var generatedAt = Date()
-    var scope = "全部来源"
+    var scope = tr("全部来源")
     var currency: Currency = .cny
     var totals = Totals()
     var previous = Totals()
@@ -233,10 +233,10 @@ struct WeeklyReport: Sendable {
     var hasPrevious = false
 
     var comparison: String {
-        if !hasPrevious { return "上一时段暂无记录" }
-        guard previous.total > 0 else { return totals.total > 0 ? "新增用量" : "与上一时段持平" }
+        if !hasPrevious { return tr("上一时段暂无记录") }
+        guard previous.total > 0 else { return totals.total > 0 ? tr("新增用量") : tr("与上一时段持平") }
         let delta = Double(totals.total - previous.total) / Double(previous.total) * 100
-        return String(format: "较上一等长时段 %@%.1f%%", delta >= 0 ? "+" : "", delta)
+        return String(format: tr("较上一等长时段 %@%.1f%%"), delta >= 0 ? "+" : "", delta)
     }
 
     static func build(events: [UsageEvent], costs: [LedgerCharge], metas: [String: SessionMeta],
@@ -245,7 +245,7 @@ struct WeeklyReport: Sendable {
         let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now))!
         report.interval = DateInterval(start: start, end: now)
         report.generatedAt = now
-        report.scope = vendor?.label ?? "全部来源"
+        report.scope = vendor?.label ?? tr("全部来源")
         report.currency = book.display
         let previousStart = start.addingTimeInterval(-report.interval.duration)
         var projects: [String: Int] = [:], models: [String: Int] = [:], sessions: [String: Int] = [:]
@@ -274,7 +274,7 @@ struct WeeklyReport: Sendable {
         report.projects = Array(ranked(projects).prefix(3))
         report.models = Array(ranked(models).prefix(3))
         report.sessions = Array(ranked(sessions).prefix(3)).map {
-            (name: metas[$0.name]?.title ?? "未命名会话", tokens: $0.tokens)
+            (name: metas[$0.name]?.title ?? tr("未命名会话"), tokens: $0.tokens)
         }
         report.days = (0..<7).map {
             let date = calendar.date(byAdding: .day, value: $0, to: start)!
@@ -297,12 +297,12 @@ struct ReportPresentation {
     let privacy: ReportPrivacy
     var projectLines: [String] {
         report.projects.enumerated().map { i, p in
-            "\(privacy.projects ? Self.safeName(p.name) : "项目 \(i + 1)") · \(Fmt.tokens(p.tokens)) tok"
+            "\(privacy.projects ? Self.safeName(p.name) : tr("项目 \(i + 1)")) · \(Fmt.tokens(p.tokens)) tok"
         }
     }
     var sessionLines: [String] {
         report.sessions.enumerated().map { i, s in
-            "\(privacy.sessions ? Self.safeName(s.name) : "会话 \(i + 1)") · \(Fmt.tokens(s.tokens)) tok"
+            "\(privacy.sessions ? Self.safeName(s.name) : tr("会话 \(i + 1)")) · \(Fmt.tokens(s.tokens)) tok"
         }
     }
     var money: String? {
@@ -373,13 +373,13 @@ struct ExplorationSnapshot: Sendable {
         result.tokenFlow = FlowGraph.build(records: result.records, metric: .tokens)
         result.costFlow = FlowGraph.build(records: result.records, metric: .cost)
         result.weekly = WeeklyReport.build(events: events, costs: costs, metas: metas, vendor: vendor, book: book, now: now)
-        if let client { result.weekly.scope = client.rawValue }
+        if let client { result.weekly.scope = localizedLabel(client.rawValue) }
         return result
     }
 
     static func record(_ e: UsageEvent, index: Int, cost: LedgerCharge, metas: [String: SessionMeta], book: PriceBook) -> AnalysisRecord {
         AnalysisRecord(id: e.ledgerID(at: index),
-                       event: e, charge: cost, parts: book.knownComponents(e, charge: cost), title: metas[e.sessionId]?.title ?? "未命名会话")
+                       event: e, charge: cost, parts: book.knownComponents(e, charge: cost), title: metas[e.sessionId]?.title ?? tr("未命名会话"))
     }
 }
 

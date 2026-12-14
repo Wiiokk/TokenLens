@@ -9,11 +9,11 @@ struct SearchReceipt: Codable, Identifiable, Sendable {
     let id: String
     let operation: Operation
     let date: Date
-    var label: String { operation == .search ? "独立搜索" : "独立抓取" }
+    var label: String { operation == .search ? tr("独立搜索") : tr("独立抓取") }
 
     static func candidates(from file: URL) throws -> [SearchReceipt] {
         guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 32 * 1_024 * 1_024 else {
-            throw ReceiptError("请选择小于 32 MB 的 HAR 文件")
+            throw ReceiptError(tr("请选择小于 32 MB 的 HAR 文件"))
         }
         return try candidates(in: Data(contentsOf: file))
     }
@@ -21,7 +21,7 @@ struct SearchReceipt: Codable, Identifiable, Sendable {
     static func candidates(in data: Data) throws -> [SearchReceipt] {
         let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let log = root?["log"] as? [String: Any], let entries = log["entries"] as? [[String: Any]] else {
-            throw ReceiptError("这个文件没有标准 HAR 请求记录")
+            throw ReceiptError(tr("这个文件没有标准 HAR 请求记录"))
         }
         let (frac, plain) = UsageLoader.makeISO()
         var result: [SearchReceipt] = []
@@ -86,7 +86,7 @@ struct SearchReceiptStore {
     func link(_ receipt: SearchReceipt, to recordID: String) throws {
         try updateLinks { rows in
             if let previous = rows[receipt.id], previous.recordID != recordID {
-                throw ReceiptError("这条回执已经关联到另一条记录")
+                throw ReceiptError(tr("这条回执已经关联到另一条记录"))
             }
             rows[receipt.id] = Link(receipt: receipt, recordID: recordID)
         }
@@ -103,9 +103,9 @@ struct SearchReceiptStore {
         let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = Darwin.open(file.path + ".lock", O_RDWR | O_CREAT, 0o600)
-        guard lock >= 0 else { throw ReceiptError("无法打开本地回执文件") }
+        guard lock >= 0 else { throw ReceiptError(tr("无法打开本地回执文件")) }
         defer { close(lock) }
-        guard flock(lock, LOCK_EX) == 0 else { throw ReceiptError("无法保存回执，请重试") }
+        guard flock(lock, LOCK_EX) == 0 else { throw ReceiptError(tr("无法保存回执，请重试")) }
         defer { flock(lock, LOCK_UN) }
         var rows = try links()
         try update(&rows)

@@ -29,8 +29,8 @@ struct QuotaReading: Hashable, Sendable, Codable {
     var windowKey: String { (poolID.map { $0 + "|" } ?? "") + "\(minutes ?? 0)|\(window)" }
     var label: String {
         if let windowLabel { return windowLabel }
-        if window == "seven_day_opus" { return "Opus 每周额度" }
-        if window == "seven_day_sonnet" { return "Sonnet 每周额度" }
+        if window == "seven_day_opus" { return tr("Opus 每周额度") }
+        if window == "seven_day_sonnet" { return tr("Sonnet 每周额度") }
         let label = CodexQuota.Window(id: window, usedPercent: used, minutes: minutes, resetsAt: reset).label
         return (poolID.map { (poolName ?? CodexAccountLimits.displayName($0)) + " · " } ?? "") + label
     }
@@ -39,7 +39,7 @@ struct QuotaReading: Hashable, Sendable, Codable {
         samples.flatMap { sample in
             [(300, sample.fiveHour), (10080, sample.sevenDay)].compactMap { minutes, percent in
                 guard let percent, percent.isFinite, (0...100).contains(percent) else { return nil }
-                return Self(source: "Claude 桌面", account: sample.accountKey, window: String(minutes), minutes: minutes,
+                return Self(source: tr("Claude 桌面"), account: sample.accountKey, window: String(minutes), minutes: minutes,
                             date: sample.date, used: percent, reset: nil)
             }
         }

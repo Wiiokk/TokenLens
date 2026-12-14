@@ -13,14 +13,14 @@ enum AntigravityQuotaError: String, Codable, LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .missing: "未找到 Antigravity CLI。可在 Antigravity 的设置 → Models 查看额度。"
-        case .outdated: "查询额度需要 Antigravity CLI 1.5.22 或更新版本。"
-        case .customDirectory: "当前选择的是其他记录目录。请切回本机默认目录以查询 CLI 登录账户。"
-        case .authentication: "请先在 Antigravity CLI 中登录要查询的 Google 账户。"
-        case .apiKey: "Gemini API Key 的用量可在 Google AI Studio 查看。"
-        case .unavailable: "CLI 暂时无法取得账户额度，请检查网络或在 Antigravity 设置 → Models 查看。"
-        case .invalid: "CLI 返回了无法识别的额度格式。"
-        case .timeout: "查询 Antigravity 额度超时，请稍后重试。"
+        case .missing: tr("未找到 Antigravity CLI。可在 Antigravity 的设置 → Models 查看额度。")
+        case .outdated: tr("查询额度需要 Antigravity CLI 1.5.22 或更新版本。")
+        case .customDirectory: tr("当前选择的是其他记录目录。请切回本机默认目录以查询 CLI 登录账户。")
+        case .authentication: tr("请先在 Antigravity CLI 中登录要查询的 Google 账户。")
+        case .apiKey: tr("Gemini API Key 的用量可在 Google AI Studio 查看。")
+        case .unavailable: tr("CLI 暂时无法取得账户额度，请检查网络或在 Antigravity 设置 → Models 查看。")
+        case .invalid: tr("CLI 返回了无法识别的额度格式。")
+        case .timeout: tr("查询 Antigravity 额度超时，请稍后重试。")
         }
     }
 

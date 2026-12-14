@@ -3,11 +3,11 @@ import SwiftUI
 private extension ExecutionActivityKind {
     var axisLabel: String {
         switch self {
-        case .command: "命令"
-        case .edit: "编辑"
-        case .connector: "连接器"
-        case .agent: "代理"
-        case .other: "其他"
+        case .command: tr("命令")
+        case .edit: tr("编辑")
+        case .connector: tr("连接器")
+        case .agent: tr("代理")
+        case .other: tr("其他")
         default: label
         }
     }
@@ -24,19 +24,19 @@ struct ToolPartnersCard: View {
         let peak = cells.values.map(\.count).max() ?? 0
         GlassCard(padding: 14, spacing: 12) {
             HStack {
-                Label("工具搭档", systemImage: "square.grid.3x3")
+                Label(tr("工具搭档"), systemImage: "square.grid.3x3")
                     .font(.headline)
                 Spacer()
-                GlassSegments("统计方式", selection: $parallel, values: [false, true]) { $0 ? "同时执行" : "同一轮次" }
+                GlassSegments(tr("统计方式"), selection: $parallel, values: [false, true]) { $0 ? tr("同时执行") : tr("同一轮次") }
                     .frame(width: 174)
                     .interactionMotion(value: parallel)
             }
             if partners.kinds.count < 2 {
-                EmptyHint(text: "当前范围的轮次缺少两种工具类别")
+                EmptyHint(text: tr("当前范围的轮次缺少两种工具类别"))
             } else {
                 Grid(horizontalSpacing: 4, verticalSpacing: 4) {
                     GridRow {
-                        Text("轮数").foregroundStyle(.secondary).gridColumnAlignment(.leading)
+                        Text(tr("轮数")).foregroundStyle(.secondary).gridColumnAlignment(.leading)
                         ForEach(partners.kinds) { kind in
                             Text(kind.axisLabel).frame(maxWidth: .infinity).lineLimit(1).help(kind.label)
                         }
@@ -56,8 +56,8 @@ struct ToolPartnersCard: View {
                     }
                 }
                 RollingNumber(parallel
-                     ? "可比较起止时间的轮次 " + Fmt.exact(partners.timedTurns)
-                     : "含工具的轮次 " + Fmt.exact(partners.toolTurns))
+                     ? tr("可比较起止时间的轮次 ") + Fmt.exact(partners.timedTurns)
+                     : tr("含工具的轮次 ") + Fmt.exact(partners.toolTurns))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -69,7 +69,7 @@ struct ToolPartnersCard: View {
 
     private func cell(_ pair: ToolPair, count: Int, peak: Int) -> some View {
         let strength = sqrt(Double(count) / Double(max(1, peak)))
-        let label = pair.first.label + " × " + pair.second.label + "，" + String(count) + " 轮"
+        let label = pair.first.label + " × " + pair.second.label + "，" + String(count) + tr(" 轮")
         return Button { selected = pair } label: {
             RollingNumber(count > 0 ? Fmt.exact(count) : "0", value: Double(count))
                 .font(.mono(11, weight: count > 0 ? .semibold : .regular)).monospacedDigit()
@@ -97,25 +97,25 @@ private struct ToolPairTurnsSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if inspecting != nil {
-                    Button { inspecting = nil } label: { Label("轮次列表", systemImage: "chevron.left") }
+                    Button { inspecting = nil } label: { Label(tr("轮次列表"), systemImage: "chevron.left") }
                 }
                 Text(pair.first.label + " × " + pair.second.label).font(.headline)
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let id = inspecting, let turn = snapshot.turns.first(where: { $0.id == id }) {
                 ScrollView { ExecutionScoreCard(turn: turn) }
             } else {
                 HStack {
-                    RollingNumber((parallel ? "同时执行" : "同一轮次") + " · " + Fmt.exact(matches.count) + " 轮", value: Double(matches.count))
+                    RollingNumber((parallel ? tr("同时执行") : tr("同一轮次")) + " · " + Fmt.exact(matches.count) + tr(" 轮"), value: Double(matches.count))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     if pageCount > 1 {
                         Button { page = currentPage - 1 } label: { Image(systemName: "chevron.left") }
-                            .disabled(currentPage == 0).accessibilityLabel("上一页")
+                            .disabled(currentPage == 0).accessibilityLabel(tr("上一页"))
                         RollingNumber("\(currentPage + 1) / \(pageCount)", value: Double(currentPage + 1)).monospacedDigit()
                         Button { page = currentPage + 1 } label: { Image(systemName: "chevron.right") }
-                            .disabled(currentPage + 1 >= pageCount).accessibilityLabel("下一页")
+                            .disabled(currentPage + 1 >= pageCount).accessibilityLabel(tr("下一页"))
                     }
                 }.controlSize(.small)
                 Divider()
@@ -127,9 +127,9 @@ private struct ToolPairTurnsSheet: View {
                                 HStack(spacing: 12) {
                                     Text(turn.date.formatted(.dateTime.year().month().day().hour().minute().second()))
                                         .monospacedDigit()
-                                    Text(turn.project.isEmpty ? "未归属项目" : turn.project).lineLimit(1)
+                                    Text(turn.project.isEmpty ? tr("未归属项目") : turn.project).lineLimit(1)
                                     Spacer()
-                                    Text(turn.model.isEmpty ? "模型未记录" : Pricing.displayName(turn.model))
+                                    Text(turn.model.isEmpty ? tr("模型未记录") : Pricing.displayName(turn.model))
                                         .lineLimit(1).foregroundStyle(.secondary)
                                     Image(systemName: "chevron.right").font(.caption)
                                 }.padding(.vertical, 8).contentShape(Rectangle())

@@ -51,8 +51,8 @@ struct QuotaFlapFace: View {
             let paper = dark ? Color(white: 0.30) : Color(white: 0.87)
             for index in 0...1 {
                 let t = Self.phase(progress, trailing: index == 1)
-                let before = index == 1 ? "期" : long ? "短" : "长"
-                let after = index == 1 ? "期" : long ? "长" : "短"
+                let before = index == 1 ? tr("期") : long ? tr("短") : tr("长")
+                let after = index == 1 ? tr("期") : long ? tr("长") : tr("短")
                 var cell = context
                 cell.translateBy(x: CGFloat(index) * (width + 1), y: 0)
                 cell.clip(to: plate)

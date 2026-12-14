@@ -16,15 +16,15 @@ struct UpdateTransferView: View {
     }
 
     private var status: String {
-        if case .verifying = transfer { return "正在校验签名和安装包" }
-        if progress.received == 0 { return "正在连接 GitHub…" }
-        if progress.received == total { return "正在准备验证…" }
-        if progress.bytesPerSecond == 0 { return "等待网络传输…" }
-        guard let seconds = progress.remainingSeconds else { return "正在估算剩余时间…" }
-        if seconds < 60 { return "还需约 \(seconds) 秒" }
-        if seconds >= 600 { return "还需约 \(Fmt.duration(Double(seconds)))" }
+        if case .verifying = transfer { return tr("正在校验签名和安装包") }
+        if progress.received == 0 { return tr("正在连接 GitHub…") }
+        if progress.received == total { return tr("正在准备验证…") }
+        if progress.bytesPerSecond == 0 { return tr("等待网络传输…") }
+        guard let seconds = progress.remainingSeconds else { return tr("正在估算剩余时间…") }
+        if seconds < 60 { return tr("还需约 \(seconds) 秒") }
+        if seconds >= 600 { return tr("还需约 \(Fmt.duration(Double(seconds)))") }
         let rounded = ((seconds + 2) / 5) * 5
-        return rounded % 60 == 0 ? "还需约 \(rounded / 60) 分钟" : "还需约 \(rounded / 60) 分 \(rounded % 60) 秒"
+        return rounded % 60 == 0 ? tr("还需约 \(rounded / 60) 分钟") : tr("还需约 \(rounded / 60) 分 \(rounded % 60) 秒")
     }
 
     static func bytes(_ value: Double, speed: Bool = false) -> String {
@@ -44,7 +44,7 @@ struct UpdateTransferView: View {
                     .font(.system(size: 22, weight: .semibold, design: .rounded))
                 Spacer()
                 if sample.received == total {
-                    Label("下载完成", systemImage: "checkmark.circle.fill")
+                    Label(tr("下载完成"), systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 4) {
@@ -57,15 +57,15 @@ struct UpdateTransferView: View {
                     .padding(.horizontal, 9).frame(height: 23)
                     .background(.tint.opacity(0.10), in: Capsule())
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("下载速度")
-                    .accessibilityValue(sample.bytesPerSecond.map { Self.bytes($0, speed: true) + "/s" } ?? "等待传输")
+                    .accessibilityLabel(tr("下载速度"))
+                    .accessibilityValue(sample.bytesPerSecond.map { Self.bytes($0, speed: true) + "/s" } ?? tr("等待传输"))
                 }
             }
             .frame(height: 28)
             ProgressView(value: sample.fraction)
                 .progressViewStyle(TransferBar())
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.32), value: sample.fraction)
-                .accessibilityLabel("下载进度")
+                .accessibilityLabel(tr("下载进度"))
                 .accessibilityValue("\(percent)%")
             HStack {
                 Text(Self.bytes(Double(sample.received)) + " / " + Self.bytes(Double(total)))

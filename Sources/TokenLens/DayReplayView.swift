@@ -27,25 +27,25 @@ struct DayReplayView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
                 Image(systemName: "play.rectangle").foregroundStyle(Palette.accent)
-                Text(projectID == nil ? "回放我的一天" : "项目日回放").font(.mono(16, weight: .semibold))
+                Text(projectID == nil ? tr("回放我的一天") : tr("项目日回放")).font(.mono(16, weight: .semibold))
                 Spacer()
-                DatePicker("回放日期", selection: $day, in: ...Date.now, displayedComponents: .date)
-                    .labelsHidden().accessibilityLabel("回放日期").disabled(projectID != nil)
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                DatePicker(tr("回放日期"), selection: $day, in: ...Date.now, displayedComponents: .date)
+                    .labelsHidden().accessibilityLabel(tr("回放日期")).disabled(projectID != nil)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let replay {
-                RollingNumber((store.scope.label) + " · " + String(replay.requests) + " 次请求 · " + String(replay.lanes.count) + " 条项目轨道", value: Double(replay.requests))
+                RollingNumber((store.scope.label) + " · " + String(replay.requests) + tr(" 次请求 · ") + String(replay.lanes.count) + tr(" 条项目轨道"), value: Double(replay.requests))
                     .font(.mono(11)).foregroundStyle(.secondary)
                 if replay.marks.isEmpty {
-                    ContentUnavailableView("当天没有可回放的记录", systemImage: "calendar",
-                        description: Text("选择其他日期，或在活跃时段切换来源。"))
+                    ContentUnavailableView(tr("当天没有可回放的记录"), systemImage: "calendar",
+                        description: Text(tr("选择其他日期，或在活跃时段切换来源。")))
                 } else {
                     player(replay)
                     tracks(replay)
                     eventPanel(replay)
                 }
             } else {
-                ProgressView("正在整理当天记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(tr("正在整理当天记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .padding(18).frame(width: 800, height: 540)
@@ -104,21 +104,21 @@ struct DayReplayView: View {
                 playing.toggle()
             } label: { Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 17) }
                 .buttonStyle(.glassProminent).keyboardShortcut(.space, modifiers: [])
-                .accessibilityLabel(playing ? "暂停" : "按事件播放").help("逐条播放，跳过没有记录的时段")
+                .accessibilityLabel(playing ? tr("暂停") : tr("按事件播放")).help(tr("逐条播放，跳过没有记录的时段"))
             Button {
                 playing = false; select((index ?? 0) - 1, in: replay)
             } label: { Image(systemName: "backward.end.fill") }.disabled((index ?? 0) < 1)
-                .accessibilityLabel("上一条").keyboardShortcut(.leftArrow, modifiers: [])
+                .accessibilityLabel(tr("上一条")).keyboardShortcut(.leftArrow, modifiers: [])
             Button {
                 if let next = nextIndex(in: replay) { playing = false; select(next, in: replay) }
             } label: { Image(systemName: "forward.end.fill") }.disabled(nextIndex(in: replay) == nil)
-                .accessibilityLabel("下一条").keyboardShortcut(.rightArrow, modifiers: [])
+                .accessibilityLabel(tr("下一条")).keyboardShortcut(.rightArrow, modifiers: [])
             Text(cursor.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)))
                 .font(.mono(13, weight: .semibold)).monospacedDigit().frame(minWidth: 63)
             Slider(value: Binding(get: { max(0, cursor.timeIntervalSince(replay.interval.start)) }, set: {
                 seek(replay.interval.start.addingTimeInterval($0), in: replay)
             }), in: 0...max(1, replay.interval.duration - 0.001))
-                .accessibilityLabel("当天回放位置")
+                .accessibilityLabel(tr("当天回放位置"))
                 .accessibilityValue(cursor.formatted(.dateTime.hour().minute().second()))
         }.controlSize(.small)
     }
@@ -127,7 +127,7 @@ struct DayReplayView: View {
         let domain = hourScale ? Calendar.current.dateInterval(of: .hour, for: cursor) ?? replay.interval : replay.interval
         return GlassCard(padding: 12, spacing: 8) {
             HStack {
-                Text("项目").font(.mono(11, weight: .semibold)).frame(width: labelWidth, alignment: .leading)
+                Text(tr("项目")).font(.mono(11, weight: .semibold)).frame(width: labelWidth, alignment: .leading)
                 HStack {
                     ForEach(0..<5) { i in
                         if i > 0 { Spacer() }
@@ -154,12 +154,12 @@ struct DayReplayView: View {
                 }
             }.frame(maxHeight: .infinity)
             HStack(spacing: 13) {
-                legend("circle.fill", "请求", Palette.accent)
-                legend("minus", "工具起止", Palette.series(2))
-                legend("diamond.fill", "压缩", Palette.warning)
-                legend("circle", "模型切换", Palette.series(6))
+                legend("circle.fill", tr("请求"), Palette.accent)
+                legend("minus", tr("工具起止"), Palette.series(2))
+                legend("diamond.fill", tr("压缩"), Palette.warning)
+                legend("circle", tr("模型切换"), Palette.series(6))
                 Spacer()
-                GlassSegments("轨道刻度", selection: $hourScale, values: [false, true]) { $0 ? "当前小时" : "全天" }
+                GlassSegments(tr("轨道刻度"), selection: $hourScale, values: [false, true]) { $0 ? tr("当前小时") : tr("全天") }
                     .controlSize(.small).fixedSize()
             }
         }
@@ -174,9 +174,9 @@ struct DayReplayView: View {
         let active = replay.activeTools(at: cursor)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
-                Label("此刻工具活动", systemImage: "clock").font(.mono(10, weight: .medium))
+                Label(tr("此刻工具活动"), systemImage: "clock").font(.mono(10, weight: .medium))
                 if active.isEmpty {
-                    Text("暂无已记录的活动区间").font(.mono(10)).foregroundStyle(.secondary)
+                    Text(tr("暂无已记录的活动区间")).font(.mono(10)).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal) {
                         HStack(spacing: 5) {
@@ -200,22 +200,22 @@ struct DayReplayView: View {
             if let index, replay.marks.indices.contains(index) {
                 let mark = replay.marks[index]
                 HStack(spacing: 8) {
-                    Text(mark.kind.rawValue).font(.mono(11, weight: .semibold)).foregroundStyle(Palette.accent)
+                    Text(localizedLabel(mark.kind.rawValue)).font(.mono(11, weight: .semibold)).foregroundStyle(Palette.accent)
                     Text(mark.detail).font(.mono(12, weight: .medium)).lineLimit(1)
                     Spacer()
-                    Button("查看会话") { playing = false; opened = mark }
+                    Button(tr("查看会话")) { playing = false; opened = mark }
                         .controlSize(.small)
                 }
                 HStack(spacing: 8) {
                     let start = mark.date.formatted(.dateTime.hour().minute().second())
                     Text(start + (mark.end.map { "–" + $0.formatted(.dateTime.hour().minute().second()) } ?? ""))
-                    Text(mark.project.isEmpty ? "未归属项目" : mark.project).lineLimit(1)
+                    Text(mark.project.isEmpty ? tr("未归属项目") : mark.project).lineLimit(1)
                     Text(store.sessionTitle(mark.session)).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     RollingNumber("\(index + 1) / \(replay.marks.count)", value: Double(index)).monospacedDigit()
                 }.font(.mono(10)).foregroundStyle(.secondary)
             } else {
-                Text("此刻之前尚无记录").font(.mono(12)).foregroundStyle(.secondary)
+                Text(tr("此刻之前尚无记录")).font(.mono(12)).foregroundStyle(.secondary)
             }
         }.frame(minHeight: 43, alignment: .leading)
     }
@@ -276,7 +276,7 @@ private struct ReplayTrack: View {
                 select(date, picked.flatMap { distance($0, to: p, width: geo.size.width) <= 8 ? $0 : nil })
             }
         }.frame(height: 24)
-        .accessibilityElement(children: .ignore).accessibilityLabel(lane.label + "，" + String(lane.marks.count) + " 条事件")
+        .accessibilityElement(children: .ignore).accessibilityLabel(lane.label + "，" + String(lane.marks.count) + tr(" 条事件"))
     }
 
     private func visible(_ mark: ReplayMark) -> Bool {

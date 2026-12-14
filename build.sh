@@ -10,6 +10,7 @@ SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 MIN_MACOS="$(swift package dump-package | /usr/bin/plutil -extract platforms.0.version raw -o - -)"
 swift build -c release --sdk "$SDK_PATH" \
+  -Xswiftc -file-prefix-map -Xswiftc "$PWD=." \
   -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$SDK_VERSION"
 BIN=".build/release/TokenLens"
 APP="build/Token Lens.app"
@@ -18,6 +19,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/TokenLens"
 cp -R "Sources/TokenLens/ProviderMarks" "$APP/Contents/Resources/"
+cp -R Sources/TokenLens/Translations/*.lproj "$APP/Contents/Resources/"
 # Drop local symbols only from the shipping copy. SwiftPM retains the matching binary and dSYM.
 xcrun strip -x "$APP/Contents/MacOS/TokenLens"
 
@@ -37,9 +39,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>local.tokenlens.app</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.23.1</string>
-    <key>CFBundleVersion</key><string>64</string>
-    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleShortVersionString</key><string>0.24.0</string>
+    <key>CFBundleVersion</key><string>65</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>

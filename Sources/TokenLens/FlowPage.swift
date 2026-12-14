@@ -59,11 +59,11 @@ struct FlowPage: View {
                     }
                     Divider()
                     if metric == .cost && graph.unpriced > 0 {
-                        Label("\(graph.unpriced) 条记录金额待核，流向显示已核分项", systemImage: "info.circle")
+                        Label(tr("\(graph.unpriced) 条记录金额待核，流向显示已核分项"), systemImage: "info.circle")
                             .font(.mono(11)).foregroundStyle(Palette.warning)
                     }
                     if graph.total <= 0 {
-                        ContentUnavailableView(metric == .cost && graph.unpriced > 0 ? "缺少可计价用量" : "当前范围暂无流量",
+                        ContentUnavailableView(metric == .cost && graph.unpriced > 0 ? tr("缺少可计价用量") : tr("当前范围暂无流量"),
                                                systemImage: "arrow.triangle.branch")
                             .frame(maxWidth: .infinity)
                             .frame(height: 260)
@@ -84,14 +84,14 @@ struct FlowPage: View {
                             Label(filter.label, systemImage: "line.3.horizontal.decrease.circle.fill")
                                 .font(.mono(12, weight: .semibold))
                             Spacer()
-                            Button("清除筛选") { select(nil) }.controlSize(.small).keyboardShortcut(.cancelAction)
+                            Button(tr("清除筛选")) { select(nil) }.controlSize(.small).keyboardShortcut(.cancelAction)
                         }
                         if let projects = filter.projects {
-                            Text("项目：" + projects.sorted().map { $0.isEmpty ? "未归属项目" : $0 }.joined(separator: "、"))
+                            Text(tr("项目：") + projects.sorted().map { $0.isEmpty ? tr("未归属项目") : $0 }.joined(separator: "、"))
                                 .font(.mono(10)).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         if let models = filter.models {
-                            Text("模型：" + models.sorted().map { String($0.split(separator: "|").last ?? "") }.joined(separator: "、"))
+                            Text(tr("模型：") + models.sorted().map { String($0.split(separator: "|").last ?? "") }.joined(separator: "、"))
                                 .font(.mono(10)).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }.padding(12).background(Palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
@@ -101,7 +101,7 @@ struct FlowPage: View {
                 } else if let filtered, filtered.query == request {
                     recordsSection(filtered.index)
                 } else {
-                    ProgressView("正在筛选关联记录…").controlSize(.small).padding(14)
+                    ProgressView(tr("正在筛选关联记录…")).controlSize(.small).padding(14)
                         .frame(maxWidth: .infinity)
                 }
             }.padding(16)
@@ -143,24 +143,24 @@ struct FlowPage: View {
 
     private var totals: some View {
         HStack(alignment: .lastTextBaseline, spacing: 7) {
-            Text(metric == .tokens ? "Token 总量" : "API 等价金额")
+            Text(metric == .tokens ? tr("Token 总量") : tr("API 等价金额"))
                 .font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
             RollingNumber(metric == .tokens ? Fmt.tokens(Int(graph.total)) : FlowStyle.value(graph.total, metric: metric),
                           value: graph.total)
                 .font(.mono(24, weight: .semibold))
             RollingNumber(graph.recordCount.formatted(), value: Double(graph.recordCount))
                 .font(.mono(13, weight: .semibold)).padding(.leading, 7)
-            Text("条记录").font(.mono(10)).foregroundStyle(.secondary)
+            Text(tr("条记录")).font(.mono(10)).foregroundStyle(.secondary)
         }.monospacedDigit()
     }
 
     private var controls: some View {
         HStack(spacing: 8) {
-            GlassSegments("度量", selection: $metric, values: FlowMetric.allCases, label: \.label)
+            GlassSegments(tr("度量"), selection: $metric, values: FlowMetric.allCases, label: \.label)
                 .interactionMotion(value: metric)
-            Toggle(isOn: $table) { Label("流向明细", systemImage: "tablecells").labelStyle(.iconOnly) }
+            Toggle(isOn: $table) { Label(tr("流向明细"), systemImage: "tablecells").labelStyle(.iconOnly) }
                 .toggleStyle(.button).keyboardShortcut("t", modifiers: [.command, .option])
-                .help("切换流向图与明细（⌥⌘T）")
+                .help(tr("切换流向图与明细（⌥⌘T）"))
                 .interactionMotion(value: table)
         }.fixedSize()
     }
@@ -170,15 +170,15 @@ struct FlowPage: View {
         let labels = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.label) })
         return VStack(spacing: 0) {
             HStack {
-                Text(focus == nil ? "全部流向" : "已锁定")
+                Text(focus == nil ? tr("全部流向") : tr("已锁定"))
                 Text(FlowStyle.value(focus?.total ?? graph.total, metric: metric))
                 Spacer()
                 Text(metric.label)
-                Text(focus == nil ? "占总量" : "占所选").frame(width: 55, alignment: .trailing)
+                Text(focus == nil ? tr("占总量") : tr("占所选")).frame(width: 55, alignment: .trailing)
             }.font(.mono(10, weight: .semibold)).foregroundStyle(.secondary).padding(.vertical, 5)
             Divider()
             ForEach(graph.nodes) { node in
-                let title = ["项目", "模型", "构成"][node.column] + " · " + node.label
+                let title = [tr("项目"), tr("模型"), tr("构成")][node.column] + " · " + node.label
                 flowRow(title, filter: node.filter, share: graph.contribution(of: node, in: focus))
             }
             ForEach(graph.links) { link in
@@ -202,7 +202,7 @@ struct FlowPage: View {
         }
         .buttonStyle(.plain)
         .background(selected ? Palette.accent.opacity(0.1) : .clear)
-        .accessibilityHint(selected ? "清除筛选" : "锁定流向")
+        .accessibilityHint(selected ? tr("清除筛选") : tr("锁定流向"))
         Divider()
     }
 
@@ -210,26 +210,26 @@ struct FlowPage: View {
         let page = rows.page(offset: offset, limit: pageSize)
         return GlassCard(padding: 14) {
             HStack {
-                Text("关联记录").font(.mono(13, weight: .semibold))
-                    .help("列表显示整条记录的用量，流带显示所选构成的用量")
-                RollingNumber("\(rows.count) 条 · " + Fmt.tokens(rows.totalTokens) + " tok", value: Double(rows.totalTokens))
+                Text(tr("关联记录")).font(.mono(13, weight: .semibold))
+                    .help(tr("列表显示整条记录的用量，流带显示所选构成的用量"))
+                RollingNumber(tr("\(rows.count) 条 · ") + Fmt.tokens(rows.totalTokens) + " tok", value: Double(rows.totalTokens))
                     .font(.mono(10)).foregroundStyle(.secondary)
                 Spacer()
                 Button { offset = max(0, offset - pageSize) } label: { Image(systemName: "chevron.left") }
-                    .disabled(offset == 0).help("上一页")
+                    .disabled(offset == 0).help(tr("上一页"))
                 RollingNumber(rows.count == 0 ? "0 / 0" : "\(offset / pageSize + 1) / \((rows.count + pageSize - 1) / pageSize)", value: Double(offset))
                     .font(.mono(10)).monospacedDigit()
                 Button { offset += pageSize } label: { Image(systemName: "chevron.right") }
-                    .disabled(offset + pageSize >= rows.count).help("下一页")
+                    .disabled(offset + pageSize >= rows.count).help(tr("下一页"))
             }
-            if rows.count == 0 { Text("没有符合条件的记录").font(.mono(12)).foregroundStyle(.secondary).padding(.vertical, 16) }
+            if rows.count == 0 { Text(tr("没有符合条件的记录")).font(.mono(12)).foregroundStyle(.secondary).padding(.vertical, 16) }
             LazyVStack(spacing: 0) {
                 ForEach(page) { row in
                     Button { selectedRecord = row } label: {
                         HStack(spacing: 12) {
                             Text(row.event.date.formatted(.dateTime.month().day().hour().minute())).frame(width: 110, alignment: .leading)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(row.event.project.isEmpty ? "未归属项目" : row.event.project).lineLimit(1)
+                                Text(row.event.project.isEmpty ? tr("未归属项目") : row.event.project).lineLimit(1)
                                 Text(Pricing.displayName(row.event.model) + " · " + row.event.kind.label)
                                     .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                             }
@@ -253,9 +253,9 @@ struct RecordDetailSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("请求详情").font(.mono(14, weight: .semibold))
+                Text(tr("请求详情")).font(.mono(14, weight: .semibold))
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Divider()
             RequestInspector(item: record.feed, sessionTitle: record.title, file: store.filePath(for: record.event.sessionId))
@@ -556,7 +556,7 @@ private struct FlowPlot: View {
                 guard !Task.isCancelled else { return }
                 hover = hover.expiring(ticket)
             }
-            .help("悬停或用 ↑ ↓ 浏览，点击或按回车锁定，Esc 清除")
+            .help(tr("悬停或用 ↑ ↓ 浏览，点击或按回车锁定，Esc 清除"))
             .onChange(of: hasFocus) { _, focused in
                 if !focused { hover = FlowHoverState() }
             }
@@ -570,8 +570,8 @@ private struct FlowPlot: View {
                 if let active, let focus {
                     Image(systemName: active == selection ? "pin.fill" : "cursorarrow")
                     Text(name(for: active)).fontWeight(.semibold).truncationMode(.middle)
-                    Text("所选 " + FlowStyle.value(focus.total, metric: metric)
-                         + " / 总量 " + FlowStyle.value(graph.total, metric: metric)
+                    Text(tr("所选 ") + FlowStyle.value(focus.total, metric: metric)
+                         + tr(" / 总量 ") + FlowStyle.value(graph.total, metric: metric)
                          + " · " + Fmt.percent(focus.total / graph.total))
                         .monospacedDigit().fixedSize()
                     Spacer(minLength: 0)
@@ -620,7 +620,7 @@ private struct FlowPlot: View {
     }
 
     private func columnHeader(_ column: Int, labelWidth: CGFloat, width: CGFloat, selected: Bool) -> some View {
-        let title = ["项目", "模型", "用量构成"][column]
+        let title = [tr("项目"), tr("模型"), tr("用量构成")][column]
         let x: CGFloat = column == 0 ? labelWidth / 2 : column == 1 ? width / 2 : width - labelWidth / 2
         let count = layout.columnCounts[column]
         return HStack(spacing: 5) {
@@ -628,7 +628,7 @@ private struct FlowPlot: View {
             Text(title).foregroundStyle(.primary)
             RollingNumber(String(count), value: Double(count)).monospacedDigit().foregroundStyle(.secondary)
             Spacer(minLength: 0)
-            Text(selected ? "占所选" : "占总量").font(.mono(9)).foregroundStyle(.secondary)
+            Text(selected ? tr("占所选") : tr("占总量")).font(.mono(9)).foregroundStyle(.secondary)
         }
         .font(.mono(11, weight: .semibold))
         .lineLimit(1).minimumScaleFactor(0.82)
@@ -650,7 +650,7 @@ private struct FlowPlot: View {
         let ratio = share.fraction ?? 0
         let formatted = FlowStyle.value(value, metric: metric)
         let percent = share.fraction == nil ? "—" : Fmt.percent(ratio)
-        let basis = focus == nil ? "总量" : "所选"
+        let basis = focus == nil ? tr("总量") : tr("所选")
         let description = "\(node.label) · \(formatted) / \(basis) \(FlowStyle.value(share.denominator, metric: metric)) · \(percent)"
         return Button { onSelect(node.filter) } label: {
             FlowNodeLabel(node: node, formatted: formatted, percent: percent, value: value, ratio: ratio,

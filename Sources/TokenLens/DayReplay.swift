@@ -19,7 +19,7 @@ struct ReplayLane: Identifiable, Sendable {
     let project: String
     let marks: [ReplayMark]
     var id: String { project }
-    var label: String { project.isEmpty ? "未归属项目" : project }
+    var label: String { project.isEmpty ? tr("未归属项目") : project }
 }
 
 struct DayReplay: Sendable {
@@ -116,13 +116,13 @@ struct DayReplay: Sendable {
             let model = mark.turnID.flatMap { ledger.turns[$0]?.model } ?? ledger.threads[mark.threadID]?.model
             if let lane = project(session: mark.threadID, turn: mark.turnID, model: model) {
                 marks.append(ReplayMark(id: "c|" + mark.id, session: mark.threadID, project: lane,
-                    date: mark.date, kind: .compaction, detail: "上下文压缩"))
+                    date: mark.date, kind: .compaction, detail: tr("上下文压缩")))
             }
         }
         for mark in compactions where inside(mark.date) {
             if let lane = project(session: mark.sessionId, turn: nil, model: mark.model) {
                 marks.append(ReplayMark(id: "cc|" + mark.id, session: mark.sessionId, project: lane,
-                    date: mark.date, kind: .compaction, detail: mark.trigger == "manual" ? "手动压缩" : "会话压缩"))
+                    date: mark.date, kind: .compaction, detail: mark.trigger == "manual" ? tr("手动压缩") : tr("会话压缩")))
             }
         }
         marks.sort { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }

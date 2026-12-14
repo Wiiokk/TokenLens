@@ -32,7 +32,7 @@ enum CustomPeriod: Equatable, Sendable {
 
     var label: String {
         switch self {
-        case .recent(let days): return "近 \(days) 天"
+        case .recent(let days): return tr("近 \(days) 天")
         case .dates(let days): return Fmt.span(days.interval())
         }
     }
@@ -74,11 +74,11 @@ private struct DayRangeFields: View {
     @Binding var days: DayRange
     var body: some View {
         HStack(spacing: 7) {
-            DatePicker("开始日期", selection: Binding(get: { days.first }, set: {
+            DatePicker(tr("开始日期"), selection: Binding(get: { days.first }, set: {
                 days = DayRange(first: $0, last: max(days.last, $0))
             }), in: ...Date.now, displayedComponents: .date).labelsHidden()
-            Text("至").foregroundStyle(.secondary)
-            DatePicker("结束日期", selection: Binding(get: { days.last }, set: {
+            Text(tr("至")).foregroundStyle(.secondary)
+            DatePicker(tr("结束日期"), selection: Binding(get: { days.last }, set: {
                 days = DayRange(first: min(days.first, $0), last: $0)
             }), in: ...Date.now, displayedComponents: .date).labelsHidden()
         }.fixedSize()
@@ -105,7 +105,7 @@ struct CustomPeriodEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            GlassSegments("范围类型", selection: $fixed, values: [false, true]) { $0 ? "指定日期" : "最近天数" }
+            GlassSegments(tr("范围类型"), selection: $fixed, values: [false, true]) { $0 ? tr("指定日期") : tr("最近天数") }
                 .interactionMotion(value: fixed)
             if fixed {
                 DayRangeFields(days: $days)
@@ -116,14 +116,14 @@ struct CustomPeriodEditor: View {
                     }
                 }
                 HStack {
-                    Text("最近")
-                    TextField("天数", value: $count, format: .number).frame(width: 65)
-                    Stepper("天", value: $count, in: 1...3650)
+                    Text(tr("最近"))
+                    TextField(tr("天数"), value: $count, format: .number).frame(width: 65)
+                    Stepper(tr("天"), value: $count, in: 1...3650)
                 }
             }
             HStack {
                 Spacer()
-                Button("应用") {
+                Button(tr("应用")) {
                     store.setCustomPeriod(fixed ? .dates(days) : .recent(min(max(1, count), 3650)))
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
@@ -197,10 +197,10 @@ struct PeriodComparisonSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("时段对比", systemImage: "rectangle.split.2x1").font(.title3.weight(.semibold))
+                Label(tr("时段对比"), systemImage: "rectangle.split.2x1").font(.title3.weight(.semibold))
                 Text(store.scope.label).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             HStack {
                 Text("A").foregroundStyle(.secondary)
@@ -209,7 +209,7 @@ struct PeriodComparisonSheet: View {
                 Text("B").foregroundStyle(.secondary)
                 DayRangeFields(days: $b)
             }
-            GlassSegments("比较内容", selection: $money, values: [false, true]) { $0 ? "费用瀑布图" : "用量变化" }
+            GlassSegments(tr("比较内容"), selection: $money, values: [false, true]) { $0 ? tr("费用瀑布图") : tr("用量变化") }
                 .frame(width: 215)
                 .interactionMotion(value: money)
             if let result, money {
@@ -218,21 +218,21 @@ struct PeriodComparisonSheet: View {
                 let x = result.first.totals, y = result.second.totals
                 Grid(alignment: .trailing, horizontalSpacing: 22, verticalSpacing: 8) {
                     GridRow {
-                        Text("指标").gridColumnAlignment(.leading)
-                        Text("A"); Text("B"); Text("变化 B − A")
+                        Text(tr("指标")).gridColumnAlignment(.leading)
+                        Text("A"); Text("B"); Text(tr("变化 B − A"))
                     }.font(.caption).foregroundStyle(.secondary)
                     entry("Token", Fmt.tokens(x.total), Fmt.tokens(y.total), signed(y.total - x.total))
-                    entry("请求", Fmt.exact(x.requests), Fmt.exact(y.requests), signed(y.requests - x.requests))
-                    entry("缓存命中率", hitRate(x), hitRate(y),
-                          hasInput(x) && hasInput(y) ? String(format: "%+.1f 个百分点", (y.hitRate - x.hitRate) * 100) : "—")
-                    entry("API 等价", Fmt.coveredMoney(x), Fmt.coveredMoney(y),
-                          x.unpriced + y.unpriced > 0 ? "价格不全" : (y.cost >= x.cost ? "+" : "−") + Fmt.money(abs(y.cost - x.cost)))
+                    entry(tr("请求"), Fmt.exact(x.requests), Fmt.exact(y.requests), signed(y.requests - x.requests))
+                    entry(tr("缓存命中率"), hitRate(x), hitRate(y),
+                          hasInput(x) && hasInput(y) ? String(format: tr("%+.1f 个百分点"), (y.hitRate - x.hitRate) * 100) : "—")
+                    entry(tr("API 等价"), Fmt.coveredMoney(x), Fmt.coveredMoney(y),
+                          x.unpriced + y.unpriced > 0 ? tr("价格不全") : (y.cost >= x.cost ? "+" : "−") + Fmt.money(abs(y.cost - x.cost)))
                 }.font(.body.monospacedDigit())
                 Divider()
                 HStack {
-                    Text("Token 变化").font(.headline)
+                    Text(tr("Token 变化")).font(.headline)
                     Spacer()
-                    GlassSegments("分组", selection: $byModel, values: [false, true]) { $0 ? "模型" : "项目" }
+                    GlassSegments(tr("分组"), selection: $byModel, values: [false, true]) { $0 ? tr("模型") : tr("项目") }
                         .frame(width: 140)
                         .interactionMotion(value: byModel)
                 }
@@ -244,14 +244,14 @@ struct PeriodComparisonSheet: View {
                     return l == r ? $0 < $1 : l > r
                 }
                 let largest = rows.first.map { abs(right[$0, default: 0] - left[$0, default: 0]) } ?? 0
-                if rows.isEmpty { ContentUnavailableView("两个时段均无记录", systemImage: "calendar") }
+                if rows.isEmpty { ContentUnavailableView(tr("两个时段均无记录"), systemImage: "calendar") }
                 else {
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(rows, id: \.self) { key in
                                 let delta = right[key, default: 0] - left[key, default: 0]
                                 HStack {
-                                    Text(byModel ? Pricing.displayName(key) : (key.isEmpty ? "未归属项目" : key))
+                                    Text(byModel ? Pricing.displayName(key) : (key.isEmpty ? tr("未归属项目") : key))
                                         .lineLimit(1).help(key)
                                     Spacer()
                                     RollingNumber(Fmt.tokens(left[key, default: 0]) + " → " + Fmt.tokens(right[key, default: 0]))

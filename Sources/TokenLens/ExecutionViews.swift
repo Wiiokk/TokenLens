@@ -24,28 +24,28 @@ private enum ExecutionFormat {
     }
     static func status(_ status: String) -> String {
         switch status.lowercased() {
-        case "completed", "complete", "succeeded", "success": "完成"
-        case "failed", "error": "失败"
-        case "requested": "已发起"
-        case "blocked": "本地拦截"
-        case "retried": "已重试"
-        case "pending": "待回复"
-        case "answered": "已回复"
-        case "titlesent": "标题请求已发出"
-        case "searchsent": "搜索请求已发出"
-        case "unlinked": "独立请求"
-        case "recorded": "已记录"
-        case "branched": "多分支"
-        case "interrupted", "aborted", "cancelled", "canceled": "已中止"
-        case "inprogress", "in_progress", "running", "started": "进行中"
-        default: "状态未记录"
+        case "completed", "complete", "succeeded", "success": tr("完成")
+        case "failed", "error": tr("失败")
+        case "requested": tr("已发起")
+        case "blocked": tr("本地拦截")
+        case "retried": tr("已重试")
+        case "pending": tr("待回复")
+        case "answered": tr("已回复")
+        case "titlesent": tr("标题请求已发出")
+        case "searchsent": tr("搜索请求已发出")
+        case "unlinked": tr("独立请求")
+        case "recorded": tr("已记录")
+        case "branched": tr("多分支")
+        case "interrupted", "aborted", "cancelled", "canceled": tr("已中止")
+        case "inprogress", "in_progress", "running", "started": tr("进行中")
+        default: tr("状态未记录")
         }
     }
     static func model(_ value: String) -> String {
-        value.isEmpty || value == "unknown" || value == "gpt-unknown" ? "模型未记录" : Pricing.displayName(value)
+        value.isEmpty || value == "unknown" || value == "gpt-unknown" ? tr("模型未记录") : Pricing.displayName(value)
     }
     static func effort(_ value: String) -> String {
-        value.isEmpty || value == "unknown" ? "强度未记录" : RequestMode.effortLabel(value)
+        value.isEmpty || value == "unknown" ? tr("强度未记录") : RequestMode.effortLabel(value)
     }
     static func tokens(_ totals: Totals) -> String { totals.requests > 0 ? Fmt.tokens(totals.total) : "—" }
     static func money(_ totals: Totals) -> String {
@@ -77,17 +77,17 @@ struct ExecutionSessionView: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("会话执行").font(.mono(14, weight: .semibold))
+                    Text(tr("会话执行")).font(.mono(14, weight: .semibold))
                     Text(store.sessionTitle(sessionID)).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(14)
             Divider()
             if loading {
-                ProgressView("正在整理执行记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(tr("正在整理执行记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ExecutionWorkspace(snapshot: snapshot, scope: "当前筛选 · " + store.snapshot.rangeTitle, sessionID: sessionID)
+                ExecutionWorkspace(snapshot: snapshot, scope: tr("当前筛选 · ") + store.snapshot.rangeTitle, sessionID: sessionID)
             }
         }
         .frame(width: 900, height: 640)
@@ -118,8 +118,8 @@ private struct ExecutionWorkspace: View {
         ScrollView {
             VStack(spacing: 10) {
                 GlassCard(padding: 10) {
-                    CardHeader(title: "执行分析", subtitle: scope, symbol: "waveform.path", tag: "execution") {
-                        GlassSegments("分析内容", selection: $section, values: ExecutionSection.allCases, label: \.rawValue)
+                    CardHeader(title: tr("执行分析"), subtitle: scope, symbol: "waveform.path", tag: "execution") {
+                        GlassSegments(tr("分析内容"), selection: $section, values: ExecutionSection.allCases, label: { localizedLabel($0.rawValue) })
                             .frame(width: 250)
                             .interactionMotion(value: section)
                     }
@@ -129,8 +129,8 @@ private struct ExecutionWorkspace: View {
                 if snapshot.turns.isEmpty && snapshot.activities.isEmpty {
                     if waits.isEmpty || section != .turns {
                         GlassCard {
-                            EmptyHint(text: "当前筛选暂无此类执行事件")
-                            Text("选定时间内暂无执行记录。客户端记录的请求、工具活动和等待区间会显示在这里。")
+                            EmptyHint(text: tr("当前筛选暂无此类执行事件"))
+                            Text(tr("选定时间内暂无执行记录。客户端记录的请求、工具活动和等待区间会显示在这里。"))
                                 .font(.mono(10)).foregroundStyle(.secondary)
                         }.fixedSize(horizontal: false, vertical: true)
                     }
@@ -178,11 +178,11 @@ private struct ExecutionTurnsCard: View {
                 ExecutionHealthCard(snapshot: snapshot, sessionID: selected.threadID, turnID: selected.id)
             }
             GlassCard(padding: 12, spacing: 8) {
-                CardHeader(title: "任务轮次", symbol: "list.bullet.rectangle", tag: "turns") {
+                CardHeader(title: tr("任务轮次"), symbol: "list.bullet.rectangle", tag: "turns") {
                     pagination
                 }
                 if snapshot.coverage.unpriced > 0 {
-                    Text("部分响应未定价").font(.mono(9)).foregroundStyle(Palette.warning)
+                    Text(tr("部分响应未定价")).font(.mono(9)).foregroundStyle(Palette.warning)
                 }
                 ForEach(Array(turns.dropFirst(page * pageSize).prefix(pageSize))) { turn in
                     turnRow(turn, selected: current?.id == turn.id)
@@ -200,12 +200,12 @@ private struct ExecutionTurnsCard: View {
 
     private var pagination: some View {
         HStack(spacing: 8) {
-            RollingNumber("\(turns.count) 轮", value: Double(turns.count)).font(.mono(10)).foregroundStyle(.secondary)
+            RollingNumber(tr("\(turns.count) 轮"), value: Double(turns.count)).font(.mono(10)).foregroundStyle(.secondary)
             Button { page = max(0, page - 1) } label: { Image(systemName: "chevron.left") }
-                .disabled(page == 0).help("上一页轮次")
+                .disabled(page == 0).help(tr("上一页轮次"))
             RollingNumber(turns.isEmpty ? "0/0" : "\(page + 1)/\((turns.count + pageSize - 1) / pageSize)", value: Double(page + 1)).font(.mono(10))
             Button { page += 1 } label: { Image(systemName: "chevron.right") }
-                .disabled((page + 1) * pageSize >= turns.count).help("下一页轮次")
+                .disabled((page + 1) * pageSize >= turns.count).help(tr("下一页轮次"))
         }.controlSize(.small)
     }
 
@@ -215,7 +215,7 @@ private struct ExecutionTurnsCard: View {
                 Circle().fill(selected ? Palette.accent : Color.secondary.opacity(0.3)).frame(width: 5, height: 5)
                 Text(ExecutionFormat.time(turn.date)).frame(width: 104, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(turn.project.isEmpty ? "未归属项目" : turn.project).lineLimit(1).truncationMode(.middle)
+                    Text(turn.project.isEmpty ? tr("未归属项目") : turn.project).lineLimit(1).truncationMode(.middle)
                     Text(ExecutionFormat.model(turn.model) + " · " + ExecutionFormat.effort(turn.effort))
                         .font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -243,9 +243,9 @@ struct ExecutionScoreCard: View {
 
     var body: some View {
         GlassCard(padding: 12, spacing: 10) {
-            CardHeader(title: "执行乐谱", subtitle: ExecutionFormat.time(turn.date) + " · " + ExecutionFormat.model(turn.model),
+            CardHeader(title: tr("执行乐谱"), subtitle: ExecutionFormat.time(turn.date) + " · " + ExecutionFormat.model(turn.model),
                        symbol: "chart.bar.xaxis", tag: "score") {
-                TagLabel(text: turn.isPartial ? "部分轮次" : ExecutionFormat.status(turn.status))
+                TagLabel(text: turn.isPartial ? tr("部分轮次") : ExecutionFormat.status(turn.status))
             }
             readouts
             if turn.activities.contains(where: { $0.kind == .retry || $0.kind == .auxiliary || $0.status == "blocked" }) {
@@ -253,31 +253,31 @@ struct ExecutionScoreCard: View {
                     let counts = Dictionary(grouping: turn.activities, by: \.status)
                     ForEach(["retried", "blocked", "titleSent", "searchSent"], id: \.self) { kind in
                         if let rows = counts[kind] {
-                            RollingNumber(ExecutionFormat.status(kind) + " \(rows.count) 次")
+                            RollingNumber(ExecutionFormat.status(kind) + tr(" \(rows.count) 次"))
                         }
                     }
                 }.font(.mono(10)).foregroundStyle(.secondary)
-                    .help("辅助请求仅有发送记录时，不补算 Token 或费用。")
+                    .help(tr("辅助请求仅有发送记录时，不补算 Token 或费用。"))
             }
             if turn.measuredThinkingMs != nil || !turn.actualSpeeds.isEmpty {
                 HStack(spacing: 12) {
                     if let ms = turn.measuredThinkingMs {
-                        RollingNumber("思考累计 " + ExecutionFormat.duration(ms) + " · \(turn.measuredThinkingCount) 条有记录")
+                        RollingNumber(tr("思考累计 ") + ExecutionFormat.duration(ms) + tr(" · \(turn.measuredThinkingCount) 条有记录"))
                     }
                     if !turn.actualSpeeds.isEmpty {
-                        Text("响应速度 " + turn.actualSpeeds.sorted().map(RequestMode.speedLabel).joined(separator: " / "))
+                        Text(tr("响应速度 ") + turn.actualSpeeds.sorted().map(RequestMode.speedLabel).joined(separator: " / "))
                     }
                 }.font(.mono(10)).foregroundStyle(.secondary)
             }
             ExecutionScore(layout: layout, selectedID: $selectedActivityID)
-                .help("点击时间片段查看活动类型、耗时和状态")
+                .help(tr("点击时间片段查看活动类型、耗时和状态"))
             activityDetail
             if turn.isPartial {
-                Text("此轮部分响应在筛选范围外，完整耗时未计入汇总。")
+                Text(tr("此轮部分响应在筛选范围外，完整耗时未计入汇总。"))
                     .font(.mono(9.5)).foregroundStyle(.secondary)
             }
             if turn.totals.unpriced > 0 {
-                RollingNumber("\(turn.totals.unpriced) 条记录金额待核，已知分项已计入。")
+                RollingNumber(tr("\(turn.totals.unpriced) 条记录金额待核，已知分项已计入。"))
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
         }
@@ -287,12 +287,12 @@ struct ExecutionScoreCard: View {
 
     private var readouts: some View {
         HStack(spacing: 18) {
-            readout("总耗时", ExecutionFormat.duration(turn.durationMs), turn.durationMs)
-            readout("首 Token 等待", ExecutionFormat.duration(turn.firstTokenMs), turn.firstTokenMs)
-            readout("工具时间覆盖", ExecutionFormat.duration(turn.toolBusyMs), turn.toolBusyMs)
-            readout("未归因", ExecutionFormat.duration(turn.unassignedMs), turn.unassignedMs)
+            readout(tr("总耗时"), ExecutionFormat.duration(turn.durationMs), turn.durationMs)
+            readout(tr("首 Token 等待"), ExecutionFormat.duration(turn.firstTokenMs), turn.firstTokenMs)
+            readout(tr("工具时间覆盖"), ExecutionFormat.duration(turn.toolBusyMs), turn.toolBusyMs)
+            readout(tr("未归因"), ExecutionFormat.duration(turn.unassignedMs), turn.unassignedMs)
             Spacer(minLength: 0)
-            readout("Token / API 等价", ExecutionFormat.tokens(turn.totals) + " · " + ExecutionFormat.money(turn.totals), nil)
+            readout(tr("Token / API 等价"), ExecutionFormat.tokens(turn.totals) + " · " + ExecutionFormat.money(turn.totals), nil)
         }
     }
     private func readout(_ label: String, _ value: String, _ numeric: Double?) -> some View {
@@ -305,13 +305,13 @@ struct ExecutionScoreCard: View {
         if let activity = selectedActivity {
             HStack(spacing: 10) {
                 TagLabel(text: activity.kind.label)
-                if activity.isPartial { TagLabel(text: "区间内片段") }
+                if activity.isPartial { TagLabel(text: tr("区间内片段")) }
                 Text(ExecutionFormat.status(activity.status))
                 RollingNumber(ExecutionFormat.duration(activity.durationMs), value: activity.durationMs)
-                if let code = activity.exitCode { RollingNumber("退出码 \(code)", value: Double(code)) }
-                if activity.fileChanges > 0 { RollingNumber("\(activity.fileChanges) 个文件操作", value: Double(activity.fileChanges)) }
+                if let code = activity.exitCode { RollingNumber(tr("退出码 \(code)"), value: Double(code)) }
+                if activity.fileChanges > 0 { RollingNumber(tr("\(activity.fileChanges) 个文件操作"), value: Double(activity.fileChanges)) }
                 Spacer()
-                Button("清除") { selectedActivityID = nil }.controlSize(.small)
+                Button(tr("清除")) { selectedActivityID = nil }.controlSize(.small)
             }.font(.mono(10)).foregroundStyle(.secondary)
         }
     }
@@ -404,21 +404,21 @@ struct ExecutionScore: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if layout.timedCount == 0 {
-                Text("此轮没有同时记录起止时间的工具活动").font(.mono(10)).foregroundStyle(.secondary)
+                Text(tr("此轮没有同时记录起止时间的工具活动")).font(.mono(10)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 48)
             } else {
                 // Both hosts scroll the entire card. An inner viewport used to cut
                 // through track nine and separate the time axis from the last row.
                 laneRows
                 HStack {
-                    Text("活动时段 · " + axisTime(layout.start))
+                    Text(tr("活动时段 · ") + axisTime(layout.start))
                     Spacer()
                     if layout.end != layout.start { Text(axisTime(layout.end)) }
                 }.font(.mono(9.5)).foregroundStyle(.secondary).padding(.leading, labelWidth + 10)
             }
             let missing = layout.missing
             if missing > 0 {
-                RollingNumber("\(missing) 项缺少起止时间")
+                RollingNumber(tr("\(missing) 项缺少起止时间"))
                     .font(.mono(9)).foregroundStyle(.secondary)
             }
         }
@@ -541,10 +541,10 @@ private struct DenseScoreTrack: View {
             .onKeyPress(.leftArrow) { move(-1); return .handled }
             .onKeyPress(.rightArrow) { move(1); return .handled }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(lane.label + "，\(lane.activities.count) 项活动")
+            .accessibilityLabel(lane.label + tr("，\(lane.activities.count) 项活动"))
             .accessibilityValue(selected.flatMap { id in lane.activities.first { $0.id == id } }.map {
                 ExecutionFormat.time($0.endedAt) + "，" + ExecutionFormat.duration($0.durationMs)
-            } ?? "未选择")
+            } ?? tr("未选择"))
             .accessibilityAdjustableAction { direction in
                 if direction == .increment { move(1) }
                 if direction == .decrement { move(-1) }
@@ -595,15 +595,15 @@ struct ExecutionHealthCard: View {
 
     var body: some View {
         GlassCard(padding: 12, spacing: 9) {
-            CardHeader(title: "上下文健康", subtitle: "本会话 · \(series.points.count) 次请求", symbol: "waveform.path", tag: "context") {
+            CardHeader(title: tr("上下文健康"), subtitle: tr("本会话 · \(series.points.count) 次请求"), symbol: "waveform.path", tag: "context") {
                 if staticPreview {
-                    TagLabel(text: usesTokens ? "上下文 Token" : "窗口占用")
+                    TagLabel(text: usesTokens ? tr("上下文 Token") : tr("窗口占用"))
                 } else if series.occupancy.count > 0 {
-                    GlassSegments("上下文纵轴", selection: $showTokens, values: [false, true]) { $0 ? "Token" : "窗口占用" }.controlSize(.small)
+                    GlassSegments(tr("上下文纵轴"), selection: $showTokens, values: [false, true]) { $0 ? "Token" : tr("窗口占用") }.controlSize(.small)
                         .frame(width: 152)
                         .interactionMotion(value: showTokens)
                 } else if !series.points.isEmpty {
-                    TagLabel(text: "Token · 上限未知")
+                    TagLabel(text: tr("Token · 上限未知"))
                 }
             }
             if let point = selected {
@@ -617,26 +617,26 @@ struct ExecutionHealthCard: View {
                             ForEach(0..<3, id: \.self) { _ in Rectangle().fill(Self.amber).frame(width: 2, height: 3) }
                         }.accessibilityHidden(true)
                     }
-                    Text("实录压缩 \(series.marks.count) 次")
-                        .help("只标记当前会话的压缩事件，未根据上下文下降推断。密集事件在图中合并显示。")
+                    Text(tr("实录压缩 \(series.marks.count) 次"))
+                        .help(tr("只标记当前会话的压缩事件，未根据上下文下降推断。密集事件在图中合并显示。"))
                 }.font(.mono(10)).foregroundStyle(.secondary)
             } else {
-                Text("当前范围没有可关联的请求上下文 · 实录压缩 \(series.marks.count) 次")
+                Text(tr("当前范围没有可关联的请求上下文 · 实录压缩 \(series.marks.count) 次"))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
         .lensSheet(item: $detail) { RecordDetailSheet(record: $0) }
-        .alert("当前筛选下找不到这条请求", isPresented: $detailUnavailable) { Button("好") {} }
+        .alert(tr("当前筛选下找不到这条请求"), isPresented: $detailUnavailable) { Button(tr("好")) {} }
         .onChange(of: series.threadID) { pinned = nil }
         .onChange(of: turnID) { pinned = nil }
     }
 
     private var coverageNote: String {
         let known = series.occupancy.count
-        guard known > 0 else { return "未记录窗口上限，仅展示请求上下文 Token。" }
-        var note = "上限覆盖 \(known)/\(series.points.count)"
-        if !usesTokens, known < series.points.count { note += " · 未知占用留空" }
-        if plot.count > plot.samples.count { note += " · 图已抽样，读数保留全部请求" }
+        guard known > 0 else { return tr("未记录窗口上限，仅展示请求上下文 Token。") }
+        var note = tr("上限覆盖 \(known)/\(series.points.count)")
+        if !usesTokens, known < series.points.count { note += tr(" · 未知占用留空") }
+        if plot.count > plot.samples.count { note += tr(" · 图已抽样，读数保留全部请求") }
         return note
     }
 
@@ -645,15 +645,15 @@ struct ExecutionHealthCard: View {
         let limit = point.occupancy == nil ? "—" : point.contextLimit.map(Fmt.tokens) ?? "—"
         let context = Fmt.tokens(point.promptTokens)
         let timestamp = point.date.formatted(.dateTime.month(.defaultDigits).day().hour().minute().second())
-        let source = point.id == pinned?.id ? "选中" : (turnPoint == nil ? "最新" : "本轮末次")
+        let source = point.id == pinned?.id ? tr("选中") : (turnPoint == nil ? tr("最新") : tr("本轮末次"))
         return HStack(spacing: 16) {
-            reading(usesTokens ? "上下文 Token" : "窗口占用", usesTokens ? context : occupancy, primary: true)
+            reading(usesTokens ? tr("上下文 Token") : tr("窗口占用"), usesTokens ? context : occupancy, primary: true)
             Divider().frame(height: 28)
-            reading(usesTokens ? "占用 / 上限" : "上下文 / 上限", (usesTokens ? occupancy : context) + " / " + limit)
-                .help("请求上下文 " + Fmt.exact(point.promptTokens) + " Token · 窗口上限 " +
-                      (point.occupancy == nil ? "未知" : point.contextLimit.map(Fmt.exact) ?? "未知"))
-            reading("缓存占比", point.promptTokens > 0 ? Fmt.percent(point.cacheShare) : "—")
-            reading("会话峰值", usesTokens ? Fmt.compact(plot.peak) : Fmt.percent(plot.peak))
+            reading(usesTokens ? tr("占用 / 上限") : tr("上下文 / 上限"), (usesTokens ? occupancy : context) + " / " + limit)
+                .help(tr("请求上下文 ") + Fmt.exact(point.promptTokens) + tr(" Token · 窗口上限 ") +
+                      (point.occupancy == nil ? tr("未知") : point.contextLimit.map(Fmt.exact) ?? tr("未知")))
+            reading(tr("缓存占比"), point.promptTokens > 0 ? Fmt.percent(point.cacheShare) : "—")
+            reading(tr("会话峰值"), usesTokens ? Fmt.compact(plot.peak) : Fmt.percent(plot.peak))
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 4) {
                 Text(source + " · " + timestamp).font(.mono(9.5)).foregroundStyle(.secondary)
@@ -665,9 +665,9 @@ struct ExecutionHealthCard: View {
     private func detailButtons(for point: ExecutionHealthPoint) -> some View {
         HStack(spacing: 6) {
             if point.id == pinned?.id {
-                Button(turnPoint == nil ? "回到最新" : "回到本轮") { pinned = nil }
+                Button(turnPoint == nil ? tr("回到最新") : tr("回到本轮")) { pinned = nil }
             }
-            Button("请求详情") {
+            Button(tr("请求详情")) {
                 Task {
                     detail = await store.analysisRecord(id: point.id)
                     detailUnavailable = detail == nil
@@ -687,26 +687,26 @@ struct ExecutionHealthCard: View {
     private func healthChart(_ selected: ExecutionHealthPoint) -> some View {
         let plot = self.plot
         let value = usesTokens ? Double(selected.promptTokens) : selected.occupancy
-        let title = usesTokens ? "请求上下文 Token" : "窗口占用"
+        let title = usesTokens ? tr("请求上下文 Token") : tr("窗口占用")
         let fill = LinearGradient(colors: [tint.opacity(0.22), tint.opacity(0.02)], startPoint: .top, endPoint: .bottom)
         return Chart {
             ForEach(plot.samples) { sample in
-                AreaMark(x: .value("时间", sample.date), y: .value(title, sample.value),
-                         series: .value("连续区段", sample.segment), stacking: .unstacked)
+                AreaMark(x: .value(tr("时间"), sample.date), y: .value(title, sample.value),
+                         series: .value(tr("连续区段"), sample.segment), stacking: .unstacked)
                     .foregroundStyle(fill)
-                LineMark(x: .value("时间", sample.date), y: .value(title, sample.value),
-                         series: .value("连续区段", sample.segment))
+                LineMark(x: .value(tr("时间"), sample.date), y: .value(title, sample.value),
+                         series: .value(tr("连续区段"), sample.segment))
                     .foregroundStyle(tint).lineStyle(StrokeStyle(lineWidth: 1.6, lineJoin: .round))
                     .symbol(.circle).symbolSize(plot.samples.count < 70 ? 14 : 7)
             }
             ForEach(series.tickMarks) { mark in
-                RuleMark(x: .value("实录压缩", mark.date)).foregroundStyle(Self.amber)
+                RuleMark(x: .value(tr("实录压缩"), mark.date)).foregroundStyle(Self.amber)
                     .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
             }
-            RuleMark(x: .value("当前请求", selected.date)).foregroundStyle(Color.primary.opacity(0.42))
+            RuleMark(x: .value(tr("当前请求"), selected.date)).foregroundStyle(Color.primary.opacity(0.42))
                 .lineStyle(StrokeStyle(lineWidth: 1))
             if let value {
-                PointMark(x: .value("当前请求", selected.date), y: .value(title, value))
+                PointMark(x: .value(tr("当前请求"), selected.date), y: .value(title, value))
                     .foregroundStyle(tint).symbolSize(48)
             }
         }
@@ -731,7 +731,7 @@ struct ExecutionHealthCard: View {
                 }
             }
         } }
-        .accessibilityLabel("本会话\(title)随时间变化，金色虚线代表实录压缩事件")
+        .accessibilityLabel(tr("本会话\(title)随时间变化，金色虚线代表实录压缩事件"))
     }
 
     private func selectionOverlay(_ proxy: ChartProxy) -> some View {
@@ -817,19 +817,19 @@ private struct ExecutionAgentsCard: View {
 
     var body: some View {
         GlassCard(padding: 12, spacing: 8) {
-            CardHeader(title: "代理协作树", symbol: "point.3.connected.trianglepath.dotted", tag: "agents") {
-                Button(collapsed.isEmpty ? "折叠分支" : "展开全部") {
+            CardHeader(title: tr("代理协作树"), symbol: "point.3.connected.trianglepath.dotted", tag: "agents") {
+                Button(collapsed.isEmpty ? tr("折叠分支") : tr("展开全部")) {
                     collapsed = collapsed.isEmpty ? Set(snapshot.agents.filter { !$0.childrenIDs.isEmpty }.map(\.id)) : []
                 }.controlSize(.small)
             }
             if snapshot.agents.contains(where: { $0.unpriced > 0 }) {
-                Text("部分响应未定价")
+                Text(tr("部分响应未定价"))
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
             HStack {
-                Text("会话 / 代理").frame(maxWidth: .infinity, alignment: .leading)
-                Text("自身用量").frame(width: 140, alignment: .trailing)
-                Text("含子级合计").frame(width: 140, alignment: .trailing)
+                Text(tr("会话 / 代理")).frame(maxWidth: .infinity, alignment: .leading)
+                Text(tr("自身用量")).frame(width: 140, alignment: .trailing)
+                Text(tr("含子级合计")).frame(width: 140, alignment: .trailing)
             }.font(.mono(9.5)).foregroundStyle(.secondary)
             LazyVStack(spacing: 0) {
                 ForEach(nodes) { node in
@@ -851,17 +851,17 @@ private struct ExecutionAgentsCard: View {
                     .interactionMotion(value: collapsed.contains(node.id))
             }
                 .buttonStyle(.plain).disabled(node.childrenIDs.isEmpty).opacity(node.childrenIDs.isEmpty ? 0.25 : 1)
-                .accessibilityLabel(collapsed.contains(node.id) ? "展开子代理" : "折叠子代理")
+                .accessibilityLabel(collapsed.contains(node.id) ? tr("展开子代理") : tr("折叠子代理"))
             Button { openSession(node.id) } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(node.label).font(.mono(11, weight: .medium)).lineLimit(1).truncationMode(.middle)
                     HStack(spacing: 6) {
                         Text(ExecutionFormat.model(node.model)).lineLimit(1)
-                        if node.forkParentID != nil { Text("分叉") }
-                        if node.parentID == nil { Text("根节点") }
+                        if node.forkParentID != nil { Text(tr("分叉")) }
+                        if node.parentID == nil { Text(tr("根节点")) }
                     }.font(.mono(9)).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).help("打开该会话的执行记录")
+            }.buttonStyle(.plain).help(tr("打开该会话的执行记录"))
             amount(tokens: node.directTokens, cost: node.directCost, unpriced: node.unpriced)
             amount(tokens: node.subtreeTokens, cost: node.subtreeCost, unpriced: node.subtreeUnpriced)
         }.padding(.vertical, 8)
@@ -869,7 +869,7 @@ private struct ExecutionAgentsCard: View {
     private func amount(tokens: Int, cost: Double, unpriced: Int) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
             RollingNumber(Fmt.tokens(tokens) + " tok", value: Double(tokens)).font(.mono(10.5)).monospacedDigit()
-            RollingNumber(cost == 0 && unpriced > 0 ? "价格缺失" : Fmt.money(cost) + (unpriced > 0 ? " · 部分定价" : ""), value: cost == 0 && unpriced > 0 ? nil : cost)
+            RollingNumber(cost == 0 && unpriced > 0 ? tr("价格缺失") : Fmt.money(cost) + (unpriced > 0 ? tr(" · 部分定价") : ""), value: cost == 0 && unpriced > 0 ? nil : cost)
                 .font(.mono(9)).foregroundStyle(.secondary)
         }.frame(width: 140, alignment: .trailing)
     }
@@ -886,14 +886,14 @@ private struct ExecutionToolsCard: View {
         VStack(spacing: 10) {
             ToolPartnersCard(snapshot: snapshot)
             GlassCard(padding: 12, spacing: 8) {
-                CardHeader(title: "工具活动谱", symbol: "wrench.and.screwdriver", tag: "tools")
+                CardHeader(title: tr("工具活动谱"), symbol: "wrench.and.screwdriver", tag: "tools")
                 ForEach(snapshot.tools) { tool in toolRow(tool) }
-                RollingNumber("命令非零退出 \(nonzeroExits) 次 · 文件操作 \(fileChanges) 次")
+                RollingNumber(tr("命令非零退出 \(nonzeroExits) 次 · 文件操作 \(fileChanges) 次"))
                     .font(.mono(10, weight: .medium)).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
             GlassCard(padding: 12, spacing: 8) {
-                CardHeader(title: "耗时较长的操作", symbol: "clock", tag: "slow")
-                if snapshot.slowestTools.isEmpty { EmptyHint(text: "当前范围没有已记录耗时的工具操作") }
+                CardHeader(title: tr("耗时较长的操作"), symbol: "clock", tag: "slow")
+                if snapshot.slowestTools.isEmpty { EmptyHint(text: tr("当前范围没有已记录耗时的工具操作")) }
                 ForEach(snapshot.slowestTools) { activity in
                     slowRow(activity)
                     Divider()
@@ -906,11 +906,11 @@ private struct ExecutionToolsCard: View {
         HStack(spacing: 12) {
             Text(tool.kind.label).font(.mono(10.5)).frame(width: 104, alignment: .leading)
             MeterBar(fraction: tool.summedDurationMs / maxDuration, color: Palette.accent, height: 3)
-            RollingNumber("\(tool.count) 次", value: Double(tool.count)).frame(width: 60, alignment: .trailing)
+            RollingNumber(tr("\(tool.count) 次"), value: Double(tool.count)).frame(width: 60, alignment: .trailing)
             RollingNumber(tool.timedCount == 0 ? "—" : ExecutionFormat.duration(tool.summedDurationMs), value: tool.timedCount == 0 ? nil : tool.summedDurationMs).frame(width: 90, alignment: .trailing)
-            RollingNumber("\(tool.timedCount)/\(tool.count) 有耗时").foregroundStyle(.secondary).frame(width: 115, alignment: .trailing)
+            RollingNumber(tr("\(tool.timedCount)/\(tool.count) 有耗时")).foregroundStyle(.secondary).frame(width: 115, alignment: .trailing)
         }.font(.mono(10)).padding(.vertical, 4)
-        .help("非零退出 \(tool.nonzeroExits) 次；文件操作 \(tool.fileChanges) 次")
+        .help(tr("非零退出 \(tool.nonzeroExits) 次；文件操作 \(tool.fileChanges) 次"))
     }
 
     private func slowRow(_ activity: ExecutionActivity) -> some View {
@@ -926,10 +926,10 @@ private struct ExecutionToolsCard: View {
             }.buttonStyle(.plain)
             if selectedActivityID == activity.id {
                 HStack(spacing: 14) {
-                    Text("开始 " + (activity.startedAt.map(ExecutionFormat.time) ?? "未记录"))
-                    Text("结束 " + ExecutionFormat.time(activity.endedAt))
-                    if let code = activity.exitCode { RollingNumber("退出码 \(code)", value: Double(code)) }
-                    if activity.fileChanges > 0 { RollingNumber("\(activity.fileChanges) 个文件操作", value: Double(activity.fileChanges)) }
+                    Text(tr("开始 ") + (activity.startedAt.map(ExecutionFormat.time) ?? tr("未记录")))
+                    Text(tr("结束 ") + ExecutionFormat.time(activity.endedAt))
+                    if let code = activity.exitCode { RollingNumber(tr("退出码 \(code)"), value: Double(code)) }
+                    if activity.fileChanges > 0 { RollingNumber(tr("\(activity.fileChanges) 个文件操作"), value: Double(activity.fileChanges)) }
                 }.font(.mono(9.5)).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 5)
@@ -982,14 +982,14 @@ private struct ExecutionMatrixCard: View {
 
     var body: some View {
         GlassCard(padding: 12, spacing: 10) {
-            CardHeader(title: "模型 × 思考强度", symbol: "square.grid.3x3", tag: "effort") {
-                Picker("矩阵指标", selection: $metric) {
-                    ForEach(ExecutionMatrixMetric.allCases) { Text($0.rawValue).tag($0) }
+            CardHeader(title: tr("模型 × 思考强度"), symbol: "square.grid.3x3", tag: "effort") {
+                Picker(tr("矩阵指标"), selection: $metric) {
+                    ForEach(ExecutionMatrixMetric.allCases) { Text(localizedLabel($0.rawValue)).tag($0) }
                 }.pickerStyle(.menu).labelsHidden().frame(width: 155)
                     .interactionMotion(value: metric)
             }
             if metric == .cost && snapshot.coverage.unpriced > 0 {
-                RollingNumber("\(snapshot.coverage.unpriced) 条响应金额待核。带 * 的金额仅含已核分项。")
+                RollingNumber(tr("\(snapshot.coverage.unpriced) 条响应金额待核。带 * 的金额仅含已核分项。"))
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
             if staticPreview {
@@ -1013,7 +1013,7 @@ private struct ExecutionMatrixCard: View {
 
     private var matrixHeader: some View {
         HStack(spacing: 5) {
-            Text("模型").frame(width: 155, alignment: .leading)
+            Text(tr("模型")).frame(width: 155, alignment: .leading)
             ForEach(efforts, id: \.self) { effort in
                 Text(RequestMode.effortLabel(effort)).frame(width: 106)
             }
@@ -1028,11 +1028,11 @@ private struct ExecutionMatrixCard: View {
     }
     private func cellText(_ cell: ExecutionMatrixCell) -> String {
         if (metric == .tokens || metric == .cost) && cell.usageSamples == 0 { return "—" }
-        if metric == .cost && cell.entirelyUnpriced { return "未定价" }
+        if metric == .cost && cell.entirelyUnpriced { return tr("未定价") }
         return metric.text(cell) + (cell.unpriced > 0 && metric == .cost ? "*" : "")
     }
     private func sampleText(_ cell: ExecutionMatrixCell) -> String {
-        "n=\(metric.samples(cell))" + (metric == .cost ? " 含已核金额" : "")
+        "n=\(metric.samples(cell))" + (metric == .cost ? tr(" 含已核金额") : "")
     }
     @ViewBuilder private func matrixCell(_ model: String, effort: String) -> some View {
         if let cell = snapshot.matrix.first(where: { $0.model == model && $0.effort == effort }) {
@@ -1059,12 +1059,12 @@ private struct ExecutionMatrixCard: View {
     }
     private func selectedDetail(_ cell: ExecutionMatrixCell) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(ExecutionFormat.model(cell.model) + " · " + ExecutionFormat.effort(cell.effort) + " · \(cell.turns) 轮")
+            Text(ExecutionFormat.model(cell.model) + " · " + ExecutionFormat.effort(cell.effort) + tr(" · \(cell.turns) 轮"))
                 .font(.mono(10.5, weight: .medium))
-            RollingNumber("总耗时中位数 " + ExecutionFormat.duration(cell.medianDurationMs) + "（n=\(cell.durationSamples)） · 首 Token "
+            RollingNumber(tr("总耗时中位数 ") + ExecutionFormat.duration(cell.medianDurationMs) + tr("（n=\(cell.durationSamples)） · 首 Token ")
                  + ExecutionFormat.duration(cell.medianFirstTokenMs) + "（n=\(cell.firstTokenSamples)）")
                 .font(.mono(10)).foregroundStyle(.secondary)
-            if cell.unpriced > 0 { RollingNumber("\(cell.unpriced) 条响应未定价").font(.mono(9.5)).foregroundStyle(Palette.warning) }
+            if cell.unpriced > 0 { RollingNumber(tr("\(cell.unpriced) 条响应未定价")).font(.mono(9.5)).foregroundStyle(Palette.warning) }
         }
     }
 }
@@ -1076,19 +1076,19 @@ struct ExecutionCoverageCard: View {
 
     var body: some View {
         GlassCard(padding: 10, spacing: 7) {
-            CardHeader(title: "执行数据覆盖", subtitle: "来自当前筛选内的客户端记录", symbol: "checkmark.shield", tag: "coverage") {
-                Button(expanded ? "收起" : "缺口明细") { expanded.toggle() }.controlSize(.small)
+            CardHeader(title: tr("执行数据覆盖"), subtitle: tr("来自当前筛选内的客户端记录"), symbol: "checkmark.shield", tag: "coverage") {
+                Button(expanded ? tr("收起") : tr("缺口明细")) { expanded.toggle() }.controlSize(.small)
             }
             HStack(spacing: 18) {
-                coverageItem("总耗时", coverage.timedTurns, coverage.turns)
-                coverageItem("首 Token", coverage.firstTokenTurns, coverage.turns)
-                coverageItem("轮次关联", coverage.linkedResponses, coverage.responses)
-                coverageItem("上下文上限", coverage.contextResponses, coverage.responses)
-                coverageItem("活动起止", coverage.positionedActivities, coverage.activities)
-                coverageItem("完整计价", coverage.pricedResponses, coverage.responses)
+                coverageItem(tr("总耗时"), coverage.timedTurns, coverage.turns)
+                coverageItem(tr("首 Token"), coverage.firstTokenTurns, coverage.turns)
+                coverageItem(tr("轮次关联"), coverage.linkedResponses, coverage.responses)
+                coverageItem(tr("上下文上限"), coverage.contextResponses, coverage.responses)
+                coverageItem(tr("活动起止"), coverage.positionedActivities, coverage.activities)
+                coverageItem(tr("完整计价"), coverage.pricedResponses, coverage.responses)
             }
             if expanded {
-                RollingNumber("缺少总耗时 \(max(0, coverage.turns - coverage.timedTurns)) 轮；首 Token \(max(0, coverage.turns - coverage.firstTokenTurns)) 轮；未关联响应 \(max(0, coverage.responses - coverage.linkedResponses)) 条；未定价 \(max(0, coverage.unpriced)) 条。")
+                RollingNumber(tr("缺少总耗时 \(max(0, coverage.turns - coverage.timedTurns)) 轮；首 Token \(max(0, coverage.turns - coverage.firstTokenTurns)) 轮；未关联响应 \(max(0, coverage.responses - coverage.linkedResponses)) 条；未定价 \(max(0, coverage.unpriced)) 条。"))
                     .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.fixedSize(horizontal: false, vertical: true)
@@ -1117,7 +1117,7 @@ struct ExecutionPreviewView: View {
                     ExecutionScoreCard(turn: turn)
                     ExecutionHealthCard(snapshot: snapshot, sessionID: turn.threadID, turnID: turn.id, staticPreview: true)
                 }
-            } else { EmptyHint(text: "暂无合成轮次") }
+            } else { EmptyHint(text: tr("暂无合成轮次")) }
         }
     }
 }

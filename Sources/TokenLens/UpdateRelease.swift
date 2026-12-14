@@ -2,27 +2,27 @@ import CryptoKit
 import Foundation
 
 enum UpdateIssue: Error {
-    case metadata, package, noCLI, fetch, timeout, verification, invalidApp, location, swap, restart, recovery
+    case metadata, package, fetch, timeout, verification, invalidApp, location, swap, restart, recovery
 
     var message: String {
         switch self {
-        case .metadata: "无法识别版本信息，请到 GitHub 查看正式版本。"
-        case .package: "此发行版缺少完整的 Apple 芯片安装包、校验值或签名。请稍后重试。"
-        case .noCLI: "此版本的更新功能需要 GitHub CLI。请安装 gh 并登录有权访问 Wiiokk/TokenLens 的账号。"
-        case .fetch: "无法从 GitHub 获取更新。请检查网络，并确认 GitHub CLI 已登录可访问此仓库的账号。"
-        case .timeout: "连接超时，请检查网络后重试。"
-        case .verification: "安装包的大小、校验值或发行签名不匹配，已停止更新。"
-        case .invalidApp: "新版应用的标识、签名、系统要求或版本不符合预期，已停止更新。"
-        case .location: "请从可写的「应用程序」目录运行 Token Lens，并确认磁盘空间充足。"
-        case .swap: "未能替换应用，请检查文件权限后重试。"
-        case .restart: "新版未能正常启动，已恢复原版本。"
-        case .recovery: "自动恢复失败。原版本已保留，请从发行页下载并重新安装。"
+        case .metadata: tr("无法识别版本信息，请到 GitHub 查看正式版本。")
+        case .package: tr("此发行版缺少完整的 Apple 芯片安装包、校验值或签名。请稍后重试。")
+        case .fetch: tr("无法从 GitHub 获取更新。请检查网络或稍后重试。")
+        case .timeout: tr("连接超时，请检查网络后重试。")
+        case .verification: tr("安装包的大小、校验值或发行签名不匹配，已停止更新。")
+        case .invalidApp: tr("新版应用的标识、签名、系统要求或版本不符合预期，已停止更新。")
+        case .location: tr("请从可写的「应用程序」目录运行 Token Lens，并确认磁盘空间充足。")
+        case .swap: tr("未能替换应用，请检查文件权限后重试。")
+        case .restart: tr("新版未能正常启动，已恢复原版本。")
+        case .recovery: tr("自动恢复失败。原版本已保留，请从发行页下载并重新安装。")
         }
     }
 }
 
 struct UpdateRelease: Sendable {
     static let repository = "Wiiokk/TokenLens"
+    static let latestURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     static let releasesURL = URL(string: "https://github.com/\(repository)/releases")!
     static let signingKey = "hWQ4ZpehvBe9VyV7wMm16QsPbaeOUw1yqxqGzOablDc="
     let version: String
@@ -31,6 +31,9 @@ struct UpdateRelease: Sendable {
     let digest: String
     var tag: String { "v" + version }
     var archive: String { "Token-Lens-\(tag)-macOS-arm64.zip" }
+    var downloadURL: URL {
+        Self.releasesURL.appendingPathComponent("download").appendingPathComponent(tag).appendingPathComponent(archive)
+    }
     var url: URL { Self.releasesURL.appendingPathComponent("tag").appendingPathComponent(tag) }
 
     private struct Response: Decodable {
@@ -38,6 +41,9 @@ struct UpdateRelease: Sendable {
             let name: String
             let size: Int64
             let digest: String?
+        }
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name", isDraft = "draft", isPrerelease = "prerelease", body, assets
         }
         let tagName: String
         let isDraft: Bool

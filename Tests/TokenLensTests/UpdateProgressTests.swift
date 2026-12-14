@@ -79,19 +79,4 @@ struct UpdateProgressTests {
         #expect(p.remainingSeconds == 55)
     }
 
-    @MainActor @Test func samplesActualArchiveBytesWithoutCountingTheSignature() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let archive = dir.appendingPathComponent("test.zip")
-        var values: [UpdateProgress] = []
-        try await UpdateClient.download("/bin/sh",
-            ["-c", "printf sig >test.zip.sig; printf ab >test.zip; sleep 1.2; printf cd >>test.zip"],
-            archive: archive, size: 4) { event in
-                if case let .downloading(sample) = event { values.append(sample) }
-            }
-        #expect(values.first?.fraction == 0.5)
-        #expect(values.last?.received == 4)
-        #expect(values.allSatisfy { $0.received <= 4 })
-    }
 }

@@ -62,7 +62,7 @@ struct AntigravityAllowance: View {
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(.mono(10)).foregroundStyle(.secondary)
                     if snapshot.accountKey == nil {
-                        Text("CLI 未上报账户标识，仅读取实测值。").font(.mono(10)).foregroundStyle(.secondary)
+                        Text(tr("CLI 未上报账户标识，仅读取实测值。")).font(.mono(10)).foregroundStyle(.secondary)
                     }
                 }
                 if settings.antigravityEnabled, let error = store.antigravityQuotaError {
@@ -78,19 +78,19 @@ struct AntigravityAllowance: View {
     }
 
     private func missingLabel(_ snapshot: AntigravityQuota?) -> String {
-        guard settings.antigravityEnabled else { return "数据源已关闭" }
-        if snapshot != nil { return "账户未返回额度窗口" }
-        return store.readingAntigravityQuota ? "正在读取账户额度…" : "暂无额度快照"
+        guard settings.antigravityEnabled else { return tr("数据源已关闭") }
+        if snapshot != nil { return tr("账户未返回额度窗口") }
+        return store.readingAntigravityQuota ? tr("正在读取账户额度…") : tr("暂无额度快照")
     }
 
     private func identity(_ snapshot: AntigravityQuota?, now: Date) -> some View {
         HStack(spacing: 7) {
             Image(systemName: "gauge.with.dots.needle.33percent").foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Antigravity 额度").font(.mono(11, weight: .semibold))
+                Text(tr("Antigravity 额度")).font(.mono(11, weight: .semibold))
                 if let snapshot {
-                    let source = snapshot.source == .usageCommand ? "CLI 账户" : "CLI 快照"
-                    let age = snapshot.observed > now ? "时间异常" : LiveStrip.ago(now.timeIntervalSince(snapshot.observed))
+                    let source = snapshot.source == .usageCommand ? tr("CLI 账户") : tr("CLI 快照")
+                    let age = snapshot.observed > now ? tr("时间异常") : LiveStrip.ago(now.timeIntervalSince(snapshot.observed))
                     Text(source + " · " + age).font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
@@ -101,12 +101,12 @@ struct AntigravityAllowance: View {
         HStack(spacing: 11) {
             if showsHistory {
                 Button { historyVisible = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                    .help("查看额度时间线").accessibilityLabel("额度时间线")
+                    .help(tr("查看额度时间线")).accessibilityLabel(tr("额度时间线"))
             }
             if hasSnapshot {
                 Button { expanded.toggle() } label: {
-                    Label(expanded ? "收起" : "详情", systemImage: expanded ? "chevron.up" : "chevron.down")
-                }.font(.mono(10)).accessibilityLabel(expanded ? "收起额度详情" : "展开额度详情")
+                    Label(expanded ? tr("收起") : tr("详情"), systemImage: expanded ? "chevron.up" : "chevron.down")
+                }.font(.mono(10)).accessibilityLabel(expanded ? tr("收起额度详情") : tr("展开额度详情"))
             }
             Button { Task { await store.refreshAntigravityQuota() } } label: {
                 Group {
@@ -115,7 +115,7 @@ struct AntigravityAllowance: View {
                 }.frame(width: 15, height: 15)
             }
             .disabled(store.readingAntigravityQuota || store.isDemo)
-            .help("通过 Antigravity CLI 读取额度").accessibilityLabel("刷新 Antigravity 额度")
+            .help(tr("通过 Antigravity CLI 读取额度")).accessibilityLabel(tr("刷新 Antigravity 额度"))
         }.buttonStyle(.plain).fixedSize()
     }
 
@@ -209,8 +209,8 @@ private struct AntigravityMeter: View {
                     } else {
                         let basis = fit.map {
                             let rate = $0.pointsPerHour.formatted(.number.precision(.fractionLength(0...2)))
-                            return "按近期加权平均，每小时消耗 " + rate + " 个百分点"
-                        } ?? "竖柱显示当前额度池的实测消耗，时间预测需通过回测。"
+                            return tr("按近期加权平均，每小时消耗 ") + rate + tr(" 个百分点")
+                        } ?? tr("竖柱显示当前额度池的实测消耗，时间预测需通过回测。")
                         QuotaPaceLine(comparison: comparison, scenario: outcome.map(scenario), now: date,
                                       basis: basis, horizons: horizons, placement: placement)
                             .id(mode)
@@ -220,12 +220,12 @@ private struct AntigravityMeter: View {
                 .quotaSamplingTransition(active: sampling)
             }
             if expanded, available {
-                if item.reset == nil { Text("重置时间未上报").font(.mono(10)).foregroundStyle(.secondary) }
+                if item.reset == nil { Text(tr("重置时间未上报")).font(.mono(10)).foregroundStyle(.secondary) }
                 if item.fraction != nil, let amount = item.amount {
-                    Text("剩余额度数 " + amount.formatted()).font(.mono(10)).foregroundStyle(.secondary)
+                    Text(tr("剩余额度数 ") + amount.formatted()).font(.mono(10)).foregroundStyle(.secondary)
                 }
                 if let fit, !stale {
-                    Text("回测 \(fit.checks) 段 · 平均误差 " + fit.meanError.formatted(.number.precision(.fractionLength(2))) + " 个百分点")
+                    Text(tr("回测 \(fit.checks) 段 · 平均误差 ") + fit.meanError.formatted(.number.precision(.fractionLength(2))) + tr(" 个百分点"))
                         .font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
@@ -235,23 +235,23 @@ private struct AntigravityMeter: View {
     }
 
     private func resetLabel(_ date: Date) -> some View {
-        Text("重置 " + Fmt.quotaResetText(date)).font(.mono(10)).foregroundStyle(.secondary)
+        Text(tr("重置 ") + Fmt.quotaResetText(date)).font(.mono(10)).foregroundStyle(.secondary)
     }
 
     private func readout(available: Bool, stale: Bool, fraction: Double?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(item.label).font(.mono(11, weight: .semibold))
             if !available {
-                Text(item.disabled ? "已停用" : "已到重置时间 · 待更新").font(.mono(11)).foregroundStyle(.secondary)
+                Text(item.disabled ? tr("已停用") : tr("已到重置时间 · 待更新")).font(.mono(11)).foregroundStyle(.secondary)
             } else if let fraction {
                 RollingNumber(Fmt.quotaPercentage(fraction), value: fraction, counting: Fmt.quotaPercentage)
                     .font(.mono(18, weight: .semibold)).monospacedDigit().layoutPriority(1)
-                Text(stale ? "历史剩余" : "实测剩余").font(.mono(10)).foregroundStyle(.secondary)
+                Text(stale ? tr("历史剩余") : tr("实测剩余")).font(.mono(10)).foregroundStyle(.secondary)
             } else if let amount = item.amount {
                 RollingNumber(amount.formatted(), value: amount).font(.mono(18, weight: .semibold))
-                Text(stale ? "历史剩余数" : "剩余额度数").font(.mono(10)).foregroundStyle(.secondary)
+                Text(stale ? tr("历史剩余数") : tr("剩余额度数")).font(.mono(10)).foregroundStyle(.secondary)
             } else {
-                Text("暂无读数").font(.mono(11)).foregroundStyle(.secondary)
+                Text(tr("暂无读数")).font(.mono(11)).foregroundStyle(.secondary)
             }
         }
     }

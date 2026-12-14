@@ -83,6 +83,7 @@ final class ClaudeAccount {
     @ObservationIgnored private var organization: String?
     @ObservationIgnored private let reader: any ClaudeWebReader
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let recordUsage: @Sendable (OfficialUsage, String) -> Void
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var disconnecting = false
@@ -91,9 +92,11 @@ final class ClaudeAccount {
     private static let flag = "claudeWebConnected"
     private static let loginKey = "claudeWebLoginScope"
 
-    init(reader: (any ClaudeWebReader)? = nil, defaults: UserDefaults = .standard) {
+    init(reader: (any ClaudeWebReader)? = nil, defaults: UserDefaults = .standard,
+         recordUsage: @escaping @Sendable (OfficialUsage, String) -> Void = { WebQuotaHistory.append($0, account: $1) }) {
         self.reader = reader ?? PageReader()
         self.defaults = defaults
+        self.recordUsage = recordUsage
         status = defaults.bool(forKey: Self.flag) ? .checking : .disconnected
     }
 
@@ -140,9 +143,9 @@ final class ClaudeAccount {
         // Recheck membership: a WebKit login or the selected local organization can change.
         let membership = await reader.read("https://claude.ai/api/organizations")
         guard ticket == generation, !Task.isCancelled else { return }
-        guard let membership else { return fail("连不上 claude.ai") }
+        guard let membership else { return fail(tr("连不上 claude.ai")) }
         if membership.status == 401 || membership.status == 403 { return needsLogin() }
-        guard membership.status == 200 else { return fail("claude.ai 暂时不可用") }
+        guard membership.status == 200 else { return fail(tr("claude.ai 暂时不可用")) }
         // Some responses omit the membership UUID. Isolate those readings to this
         // login instead of treating every person in the organization as one user.
         let login = (signingIn ? nil : defaults.string(forKey: Self.loginKey)) ?? UUID().uuidString
@@ -154,9 +157,9 @@ final class ClaudeAccount {
         }
         let reply = await reader.read("https://claude.ai/api/organizations/\(org)/usage")
         guard ticket == generation, !Task.isCancelled else { return }
-        guard let reply else { return fail("连不上 claude.ai") }
+        guard let reply else { return fail(tr("连不上 claude.ai")) }
         guard reply.status == 200, let parsed = OfficialUsage.parse(Data(reply.text.utf8), at: .now) else {
-            return reply.status == 401 || reply.status == 403 ? needsLogin() : fail("claude.ai 返回了无法识别的内容")
+            return reply.status == 401 || reply.status == 403 ? needsLogin() : fail(tr("claude.ai 返回了无法识别的内容"))
         }
         organization = org
         let changed = chatScope != identity.scope
@@ -167,8 +170,8 @@ final class ClaudeAccount {
         defaults.set(true, forKey: Self.flag)
         if changed { onChatsUpdated?() }
         onChange?()
-        await Task.detached(priority: .utility) { WebQuotaHistory.append(parsed, account: identity.scope) }.value
-        guard ticket == generation, !Task.isCancelled else { return }
+        await Task.detached(priority: .utility) { [recordUsage] in recordUsage(parsed, identity.scope) }.value
+        guard ticket == generation, !Task.isCancelled, ChatLedger.isEnabled(in: defaults) else { return }
         await syncChats()
     }
 
@@ -187,14 +190,14 @@ final class ClaudeAccount {
 
     /// Only conversations changed since the last sync are read, and no message text is kept.
     func syncChats(manual: Bool = false) async {
-        guard ChatLedger.isEnabled, isConnected, chatSync != .syncing, let organization,
+        guard ChatLedger.isEnabled(in: defaults), isConnected, !Task.isCancelled, chatSync != .syncing, let organization,
               let ledger = ChatLedger(scope: chatScope) else { return }
         if !manual, Date().timeIntervalSince(lastChatSync) < 600 { return }
         let ticket = generation
         let scope = chatScope
         // Scope and generation both matter when the user reconnects to the same organization.
         func current() -> Bool {
-            ticket == generation && scope == chatScope && isConnected && ChatLedger.isEnabled && !Task.isCancelled
+            ticket == generation && scope == chatScope && isConnected && ChatLedger.isEnabled(in: defaults) && !Task.isCancelled
         }
         lastChatSync = .now
         chatSync = .syncing
@@ -203,11 +206,11 @@ final class ClaudeAccount {
         }
         let response = await reader.fetch("/api/organizations/\(organization)/chat_conversations?limit=1000")
         guard current() else { return }
-        guard let page = response else { chatSync = .failed("连不上 claude.ai"); return }
+        guard let page = response else { chatSync = .failed(tr("连不上 claude.ai")); return }
         if page.status == 401 || page.status == 403 { return needsLogin() }
         guard page.status == 200,
               let list = try? JSONSerialization.jsonObject(with: Data(page.text.utf8)) as? [[String: Any]] else {
-            chatSync = .failed("返回了无法识别的内容（\(page.status)）")
+            chatSync = .failed(tr("返回了无法识别的内容（\(page.status)）"))
             return
         }
         var index = ledger.loadIndex()
@@ -225,16 +228,16 @@ final class ClaudeAccount {
             let path = "/api/organizations/\(organization)/chat_conversations/\(id)?tree=True&rendering_mode=messages&render_all_tools=true"
             let response = await reader.fetch(path)
             guard current() else { return }
-            guard let reply = response else { failure = "连不上 claude.ai"; break }
+            guard let reply = response else { failure = tr("连不上 claude.ai"); break }
             if reply.status == 401 || reply.status == 403 { return needsLogin() }
-            if reply.status == 429 { failure = "请求过于频繁，稍后继续"; break }
+            if reply.status == 429 { failure = tr("请求过于频繁，稍后继续"); break }
             if reply.status == 200,
                let conversation = try? JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any],
                ledger.write(conversation: conversation, id: id) {
                 index[id] = updated
                 wrote += 1
             } else {
-                failure = "部分对话未同步，稍后重试"
+                failure = tr("部分对话未同步，稍后重试")
             }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
@@ -343,7 +346,11 @@ private final class PageReader: NSObject, WKNavigationDelegate, ClaudeWebReader 
         guard await enter() else { return nil }
         defer { busy = false }
         guard let view = webView, view.url?.host == "claude.ai", view.url?.scheme == "https" else { return nil }
-        let script = "const r = await fetch(path, {credentials: 'include', signal: AbortSignal.timeout(20000)}); return [r.status, await r.text()];"
+        let script = """
+        const r = await fetch(path, {credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+                                     cache: 'no-store', signal: AbortSignal.timeout(20000)});
+        return [r.status, await r.text()];
+        """
         guard let result = try? await view.callAsyncJavaScript(script, arguments: ["path": path], contentWorld: .page),
               let pair = result as? [Any], pair.count == 2,
               let status = pair[0] as? Int, let text = pair[1] as? String else { return nil }
@@ -370,14 +377,16 @@ struct ConnectClaudeSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("连接 claude.ai").font(.mono(13, weight: .semibold))
-                    Text("请你自己在下面登录。Token Lens 不接触密码，只读取账户的用量页。若 Google 登录被拦截，请改用邮箱验证码。")
-                        .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(tr("连接 claude.ai")).font(.mono(13, weight: .semibold))
+                    Text(store.settings.chatEnabled
+                         ? tr("将下载对话在本机估算用量，仅保存标题、标识、时间、模型和用量。")
+                         : tr("登录仅连接额度查询。开启对话统计后，才会下载对话到本机估算用量。"))
+                        .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 if checking { ProgressView().controlSize(.small) }
-                Button("我已登录") { Task { await check() } }
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("我已登录")) { Task { await check() } }
+                Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             .padding(12)
             Divider()

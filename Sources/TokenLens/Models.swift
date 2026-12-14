@@ -19,7 +19,7 @@ enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
         case .openai: "ChatGPT"
         case .deepseek: "DeepSeek"
         case .google: "Gemini"
-        case .other: "其他"
+        case .other: tr("其他")
         }
     }
 
@@ -29,7 +29,7 @@ enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
         case .openai: "OpenAI"
         case .deepseek: "DeepSeek"
         case .google: "Google"
-        case .other: "其他厂商"
+        case .other: tr("其他厂商")
         }
     }
 
@@ -89,7 +89,7 @@ enum Client: String, CaseIterable, Codable, Sendable {
     var short: String {
         switch self {
         case .harness: "DS Harness"
-        case .chat: "对话"
+        case .chat: tr("对话")
         default: rawValue
         }
     }
@@ -107,10 +107,10 @@ struct LimitHit: Sendable, Codable {
     var isWeekly: Bool { type.hasPrefix("seven_day") }
     var label: String {
         switch type {
-        case "five_hour": "5 小时限额"
-        case "seven_day": "周限额"
-        case "seven_day_opus": "Opus 周限额"
-        case "seven_day_sonnet": "Sonnet 周限额"
+        case "five_hour": tr("5 小时限额")
+        case "seven_day": tr("周限额")
+        case "seven_day_opus": tr("Opus 周限额")
+        case "seven_day_sonnet": tr("Sonnet 周限额")
         default: type
         }
     }
@@ -123,15 +123,15 @@ enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .auto: "自动检测"
+        case .auto: tr("自动检测")
         case .pro: "Pro"
         case .max5: "Max 5×"
         case .max20: "Max 20×"
-        case .maxUnknown: "Max（档位未知）"
+        case .maxUnknown: tr("Max（档位未知）")
         case .ultra: "Ultra"
         case .team: "Team"
         case .enterprise: "Enterprise"
-        case .api: "按 API 计费（无套餐）"
+        case .api: tr("按 API 计费（无套餐）")
         }
     }
 
@@ -323,10 +323,10 @@ enum EventKind: String, Sendable, Codable {
 
     var label: String {
         switch self {
-        case .request: "请求"
-        case .compaction: "压缩"
-        case .compactionEstimate: "压缩·估算"
-        case .background: "后台"
+        case .request: tr("请求")
+        case .compaction: tr("压缩")
+        case .compactionEstimate: tr("压缩·估算")
+        case .background: tr("后台")
         }
     }
 
@@ -395,13 +395,13 @@ struct ApiError: Sendable, Codable {
 
     static func categorize(_ text: String) -> String {
         let t = text.lowercased()
-        if t.contains("429") || t.contains("rate") { return "限流" }
-        if t.contains("529") || t.contains("overload") { return "过载" }
-        if t.contains("timeout") || t.contains("timed out") { return "超时" }
-        if t.contains("econn") || t.contains("connection") || t.contains("network") || t.contains("socket") { return "连接中断" }
-        if t.contains("500") || t.contains("502") || t.contains("503") || t.contains("504") { return "服务端错误" }
-        if t.contains("401") || t.contains("403") || t.contains("auth") { return "认证" }
-        return "其他"
+        if t.contains("429") || t.contains("rate") { return tr("限流") }
+        if t.contains("529") || t.contains("overload") { return tr("过载") }
+        if t.contains("timeout") || t.contains("timed out") { return tr("超时") }
+        if t.contains("econn") || t.contains("connection") || t.contains("network") || t.contains("socket") { return tr("连接中断") }
+        if t.contains("500") || t.contains("502") || t.contains("503") || t.contains("504") { return tr("服务端错误") }
+        if t.contains("401") || t.contains("403") || t.contains("auth") { return tr("认证") }
+        return tr("其他")
     }
 }
 
@@ -433,9 +433,9 @@ enum LedgerCharge: Equatable, Sendable {
     var incomplete: Bool { exact == nil }
     var coverageLabel: String {
         switch self {
-        case .complete: "已计价"
-        case .partial: "部分已核"
-        case .unknown: "未定价"
+        case .complete: tr("已计价")
+        case .partial: tr("部分已核")
+        case .unknown: tr("未定价")
         }
     }
 }
@@ -564,19 +564,19 @@ enum TokenKind: Int, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .cacheRead: "缓存读取"
-        case .cacheWrite: "缓存写入"
-        case .output: "输出"
-        case .input: "新输入"
+        case .cacheRead: tr("缓存读取")
+        case .cacheWrite: tr("缓存写入")
+        case .output: tr("输出")
+        case .input: tr("新输入")
         }
     }
 
     var note: String {
         switch self {
-        case .cacheRead: "复用上下文，单价最低"
-        case .cacheWrite: "写入提示缓存"
-        case .output: "模型生成（含思考）"
-        case .input: "未命中缓存的输入"
+        case .cacheRead: tr("复用上下文，单价最低")
+        case .cacheWrite: tr("写入提示缓存")
+        case .output: tr("模型生成（含思考）")
+        case .input: tr("未命中缓存的输入")
         }
     }
 
@@ -590,23 +590,23 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .today: "今天"
-        case .week: "7 天"
-        case .month: "本月"
-        case .days30: "30 天"
-        case .all: "全部"
-        case .custom: "自定义"
+        case .today: tr("今天")
+        case .week: tr("7 天")
+        case .month: tr("本月")
+        case .days30: tr("30 天")
+        case .all: tr("全部")
+        case .custom: AppLanguage.current == .chinese ? tr("自定义") : tr("选日期")
         }
     }
 
     var longLabel: String {
         switch self {
-        case .today: "今日"
-        case .week: "近 7 天"
-        case .month: "本月"
-        case .days30: "近 30 天"
-        case .all: "累计"
-        case .custom: "自定义"
+        case .today: tr("今日")
+        case .week: tr("近 7 天")
+        case .month: tr("本月")
+        case .days30: tr("近 30 天")
+        case .all: tr("累计")
+        case .custom: tr("自定义")
         }
     }
 
@@ -677,13 +677,13 @@ enum Currency: String, CaseIterable, Identifiable, Codable, Sendable {
     case cny = "CNY", usd = "USD"
     var id: String { rawValue }
     var symbol: String { self == .cny ? "¥" : "$" }
-    var label: String { self == .cny ? "人民币 ¥" : "美元 $" }
+    var label: String { self == .cny ? tr("人民币 ¥") : tr("美元 $") }
 }
 
 enum UnitStyle: String, CaseIterable, Identifiable, Sendable {
     case chinese, western
     var id: String { rawValue }
-    var label: String { self == .chinese ? "万 / 亿" : "K / M / B" }
+    var label: String { self == .chinese ? tr("万 / 亿") : "K / M / B" }
 }
 
 /// Code-font switch; `AppSettings` keeps it in sync and the root view re-renders on change.
@@ -732,8 +732,8 @@ enum Fmt {
         let sig = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...3))
         switch units {
         case .chinese:
-            if a >= 1e8 { return ((v / 1e8).formatted(sig), "亿") }
-            if a >= 1e4 { return ((v / 1e4).formatted(sig), "万") }
+            if a >= 1e8 { return ((v / 1e8).formatted(sig), tr("亿")) }
+            if a >= 1e4 { return ((v / 1e4).formatted(sig), tr("万")) }
         case .western:
             if a >= 1e9 { return ((v / 1e9).formatted(sig), "B") }
             if a >= 1e6 { return ((v / 1e6).formatted(sig), "M") }
@@ -774,10 +774,10 @@ enum Fmt {
 
     static func coveredMoney(_ amount: PricedAmount, value: Double? = nil, digits: Int? = nil,
                              approximate: Bool = false, currency: Currency? = nil) -> String {
-        if amount.entirelyUnpriced { return "未定价" }
+        if amount.entirelyUnpriced { return tr("未定价") }
         let formatted = money(value ?? amount.value, digits: digits, currency: currency)
-        if amount.partialRecords > 0 { return "已核 " + formatted }
-        if amount.unpriced > 0 { return "已计 " + formatted }
+        if amount.partialRecords > 0 { return tr("已核 ") + formatted }
+        if amount.unpriced > 0 { return tr("已计 ") + formatted }
         return approximate ? "≈ " + formatted : formatted
     }
 
@@ -820,10 +820,10 @@ enum Fmt {
 
     static func duration(_ seconds: TimeInterval) -> String {
         let m = Int(seconds / 60)
-        if m < 1 { return "<1 分钟" }
-        if m < 60 { return "\(m) 分钟" }
+        if m < 1 { return tr("<1 分钟") }
+        if m < 60 { return tr("\(m) 分钟") }
         let h = m / 60, r = m % 60
-        if h >= 24 { return h % 24 == 0 ? "\(h / 24) 天" : "\(h / 24) 天 \(h % 24) 小时" }
-        return r == 0 ? "\(h) 小时" : "\(h) 小时 \(r) 分"
+        if h >= 24 { return h % 24 == 0 ? tr("\(h / 24) 天") : tr("\(h / 24) 天 \(h % 24) 小时") }
+        return r == 0 ? tr("\(h) 小时") : tr("\(h) 小时 \(r) 分")
     }
 }
