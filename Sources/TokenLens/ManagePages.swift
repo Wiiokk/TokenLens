@@ -129,12 +129,12 @@ struct BudgetChart: View {
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
-                AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, digits: 0)) } }
+                AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, digits: 0)).font(.mono(9.5)) } }
             }
         }
         .chartXAxis {
             AxisMarks(values: .stride(by: .day, count: 5)) { _ in
-                AxisValueLabel(format: .dateTime.month(.defaultDigits).day())
+                AxisValueLabel(format: .dateTime.month(.defaultDigits).day()).font(.mono(9.5))
             }
         }
     }

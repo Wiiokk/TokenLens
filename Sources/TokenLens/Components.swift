@@ -383,6 +383,116 @@ struct TagLabel: View {
     }
 }
 
+/// A row of headline readouts at the top of a page.
+struct SummaryStrip: View {
+    struct Item: Identifiable {
+        let label: String
+        let value: String
+        var note: String? = nil
+        var id: String { label }
+    }
+
+    let items: [Item]
+
+    var body: some View {
+        GlassCard(padding: 10) {
+            HStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                    if i > 0 {
+                        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.75, height: 26).padding(.horizontal, 12)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(item.value).font(.mono(13, weight: .semibold)).monospacedDigit().lineLimit(1)
+                            if let note = item.note {
+                                Text(note).font(.mono(10)).foregroundStyle(.tertiary).lineLimit(1)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A ranked bar row: fixed name column, bar, then right-aligned figures. Nothing overlaps the bar.
+struct RankedRow: Identifiable {
+    let id: String
+    let name: String
+    var detail: String? = nil
+    let color: Color
+    let fraction: Double
+    let value: String
+    var secondary: String? = nil
+    var share: Double? = nil
+}
+
+struct RankedBarList: View {
+    let rows: [RankedRow]
+    var nameWidth: CGFloat = 190
+    @ViewState private var hovered: String?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(rows) { r in
+                HStack(spacing: 10) {
+                    HStack(spacing: 7) {
+                        Swatch(color: r.color, size: 7)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(r.name).font(.mono(11.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                            if let d = r.detail {
+                                Text(d).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
+                            }
+                        }
+                    }
+                    .frame(width: nameWidth, alignment: .leading)
+                    .help(r.name)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 2).fill(Color.primary.opacity(0.05))
+                            RoundedRectangle(cornerRadius: 2).fill(r.color)
+                                .frame(width: max(2, geo.size.width * min(1, max(0, r.fraction))))
+                        }
+                    }
+                    .frame(height: 8)
+                    Text(r.value).font(.mono(11.5, weight: .semibold)).monospacedDigit()
+                        .frame(width: 72, alignment: .trailing)
+                    if let s = r.secondary {
+                        Text(s).font(.mono(10.5)).monospacedDigit().foregroundStyle(.secondary)
+                            .frame(width: 84, alignment: .trailing)
+                    }
+                    if let share = r.share {
+                        Text(Fmt.percent(share)).font(.mono(10.5)).monospacedDigit().foregroundStyle(.tertiary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, r.detail == nil ? 5 : 3)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hovered == r.id ? 0.05 : 0)))
+                .onHover { hovered = $0 ? r.id : (hovered == r.id ? nil : hovered) }
+            }
+        }
+    }
+}
+
+/// Persists a table's column widths, order and visibility per table name.
+struct ColumnStore<Row: Identifiable> {
+    let key: String
+
+    func load() -> TableColumnCustomization<Row> {
+        guard let data = UserDefaults.standard.data(forKey: "columns." + key),
+              let c = try? JSONDecoder().decode(TableColumnCustomization<Row>.self, from: data) else { return .init() }
+        return c
+    }
+
+    func save(_ c: TableColumnCustomization<Row>) {
+        if let data = try? JSONEncoder().encode(c) { UserDefaults.standard.set(data, forKey: "columns." + key) }
+    }
+}
+
 // MARK: - Motion
 
 /// Entrance: rise and fade (no blur pass).

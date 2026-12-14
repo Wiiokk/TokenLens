@@ -331,6 +331,25 @@ enum Fmt {
         (v * 100).formatted(.number.precision(.fractionLength(digits))) + "%"
     }
 
+    /// Compact duration for table cells: "45m", "3h08m", "1d19h".
+    static func shortDuration(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds / 60)
+        if m < 1 { return "<1m" }
+        if m < 60 { return "\(m)m" }
+        let h = m / 60
+        if h < 24 { return String(format: "%dh%02dm", h, m % 60) }
+        return h % 24 == 0 ? "\(h / 24)d" : "\(h / 24)d\(h % 24)h"
+    }
+
+    private static let stampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
+    /// Compact timestamp for table cells: "10-26 14:41".
+    static func stamp(_ date: Date) -> String { stampFormatter.string(from: date) }
+
     static func duration(_ seconds: TimeInterval) -> String {
         let m = Int(seconds / 60)
         if m < 1 { return "<1 分钟" }

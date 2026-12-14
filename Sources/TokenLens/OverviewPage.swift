@@ -130,49 +130,49 @@ struct HeroCard: View {
     var body: some View {
         let t = snapshot.totals
         let (number, unit) = Fmt.compactParts(Double(t.total))
+        let peak = snapshot.peakBucket
         GlassCard(padding: 16) {
-            HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text("TOKENS").font(.mono(9.5, weight: .bold)).kerning(1.5).foregroundStyle(Palette.accent)
                         Text(snapshot.range.longLabel + "总量").font(.mono(11)).foregroundStyle(.secondary)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(number)
-                            .font(.mono(46, weight: .semibold))
+                            .font(.mono(44, weight: .semibold))
                             .contentTransition(.numericText(value: Double(t.total)))
                         Text(unit.isEmpty ? "tok" : unit)
                             .font(.mono(18, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
-                    Text(Fmt.exact(t.total) + " tok")
-                        .font(.mono(10.5)).foregroundStyle(.secondary)
                     HStack(spacing: 8) {
+                        Text(Fmt.exact(t.total) + " tok").font(.mono(10.5)).foregroundStyle(.secondary)
                         DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
                         Text("≈ " + Fmt.money(t.cost)).font(.mono(10.5, weight: .medium))
                     }
                 }
-                .fixedSize()
-
-                let peak = snapshot.peakBucket
-                VStack(alignment: .trailing, spacing: 6) {
-                    HStack(spacing: 14) {
-                        mini("PEAK", peak.map { Fmt.tokens($0.tokens) } ?? "—")
-                        mini("AVG/" + (snapshot.unit == .hour ? "H" : "DAY"),
-                             Fmt.tokens(t.total / max(1, snapshot.buckets.filter { $0.tokens > 0 }.count)))
-                        mini("DAYS", "\(snapshot.activeDays)")
-                    }
-                    Chart(snapshot.buckets) { b in
-                        BarMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", b.tokens), width: .ratio(0.55))
-                            .foregroundStyle(b.id == peak?.id ? Palette.accent : Palette.accent.opacity(0.45))
-                            .cornerRadius(1.5)
-                    }
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
+                Spacer(minLength: 12)
+                HStack(spacing: 16) {
+                    mini("PEAK", peak.map { Fmt.tokens($0.tokens) } ?? "—")
+                    mini("AVG/" + (snapshot.unit == .hour ? "H" : "DAY"),
+                         Fmt.tokens(t.total / max(1, snapshot.buckets.filter { $0.tokens > 0 }.count)))
+                    mini("DAYS", "\(snapshot.activeDays)")
                 }
-                .frame(maxWidth: .infinity)
-                .frame(height: 118)
             }
+            Chart(snapshot.buckets) { b in
+                BarMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", b.tokens), width: .ratio(0.6))
+                    .foregroundStyle(b.id == peak?.id ? Palette.accent : Palette.accent.opacity(0.4))
+                    .cornerRadius(1.5)
+            }
+            .chartYAxis(.hidden)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 6)) { _ in
+                    AxisValueLabel(format: snapshot.unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
+                        .font(.mono(9))
+                }
+            }
+            .frame(minHeight: 90, maxHeight: .infinity)
         }
     }
 

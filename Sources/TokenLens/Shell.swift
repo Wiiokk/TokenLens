@@ -234,6 +234,11 @@ enum TrendMetric: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Axis labels: whole currency units, so the baseline reads "¥0", not "¥0.00".
+    func axis(_ v: Double) -> String {
+        self == .cost ? Fmt.money(v, digits: v == 0 || v >= 10 ? 0 : 2) : format(v)
+    }
+
     func format(_ v: Double) -> String {
         switch self {
         case .cost: Fmt.money(v, digits: v >= 100 ? 0 : 2)
@@ -374,7 +379,7 @@ struct StackedTrendChart: View {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.primary.opacity(0.07))
                     AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(metric.format(d)).monospacedDigit() }
+                        if let d = v.as(Double.self) { Text(metric.axis(d)).font(.mono(9.5)).monospacedDigit() }
                     }
                 }
             }
@@ -382,6 +387,7 @@ struct StackedTrendChart: View {
                 AxisMarks(values: .stride(by: unit, count: stride)) { _ in
                     AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day(),
                                    centered: true)
+                        .font(.mono(9.5))
                 }
             }
             .frame(height: height)

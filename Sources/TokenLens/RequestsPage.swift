@@ -20,7 +20,7 @@ struct RequestsPage: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 260)
+                .fixedSize()
                 Spacer()
                 Text(summary(rows)).font(.mono(10.5)).foregroundStyle(.secondary)
             }
@@ -86,40 +86,42 @@ struct RequestTable: View {
     let rows: [FeedItem]
     @Binding var selection: FeedItem.ID?
     @Binding var sortOrder: [KeyPathComparator<FeedItem>]
+    @ViewState private var columns = ColumnStore<FeedItem>(key: "requests").load()
 
     var body: some View {
-        Table(of: FeedItem.self, selection: $selection, sortOrder: $sortOrder) {
+        Table(of: FeedItem.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
             Group {
                 TableColumn("时间", value: \FeedItem.date) { (r: FeedItem) in
                     Text(RequestsPage.stamp(r.date)).foregroundStyle(.secondary)
                 }
-                .width(126)
+                .width(min: 88, ideal: 126).customizationID("time")
                 TableColumn("模型", value: \FeedItem.model) { (r: FeedItem) in ModelCell(item: r) }
-                    .width(min: 100, ideal: 120)
+                    .width(min: 100, ideal: 120).customizationID("model")
                 TableColumn("工具", value: \FeedItem.clientName) { (r: FeedItem) in
                     Text(r.clientName).foregroundStyle(.secondary)
                 }
-                .width(100)
+                .width(min: 70, ideal: 100).customizationID("client")
                 TableColumn("项目", value: \FeedItem.project) { (r: FeedItem) in ProjectCell(item: r) }
-                    .width(min: 90, ideal: 130)
+                    .width(min: 90, ideal: 130).customizationID("project")
                 TableColumn("上下文", value: \FeedItem.prompt) { (r: FeedItem) in NumberCell(value: r.prompt) }
-                    .width(64)
+                    .width(min: 44, ideal: 64).customizationID("ctx")
             }
             Group {
-                TableColumn("新输入", value: \FeedItem.input) { (r: FeedItem) in NumberCell(value: r.input) }.width(58)
-                TableColumn("缓存读", value: \FeedItem.cacheRead) { (r: FeedItem) in NumberCell(value: r.cacheRead) }.width(64)
-                TableColumn("缓存写", value: \FeedItem.cacheWrite) { (r: FeedItem) in NumberCell(value: r.cacheWrite) }.width(58)
-                TableColumn("输出", value: \FeedItem.output) { (r: FeedItem) in NumberCell(value: r.output) }.width(58)
+                TableColumn("新输入", value: \FeedItem.input) { (r: FeedItem) in NumberCell(value: r.input) }.width(min: 40, ideal: 58).customizationID("input")
+                TableColumn("缓存读", value: \FeedItem.cacheRead) { (r: FeedItem) in NumberCell(value: r.cacheRead) }.width(min: 44, ideal: 64).customizationID("read")
+                TableColumn("缓存写", value: \FeedItem.cacheWrite) { (r: FeedItem) in NumberCell(value: r.cacheWrite) }.width(min: 40, ideal: 58).customizationID("write")
+                TableColumn("输出", value: \FeedItem.output) { (r: FeedItem) in NumberCell(value: r.output) }.width(min: 40, ideal: 58).customizationID("output")
                 TableColumn("命中", value: \FeedItem.hitRate) { (r: FeedItem) in
                     Text(Fmt.percent(r.hitRate, digits: 0)).foregroundStyle(.secondary)
                 }
-                .width(46)
+                .width(min: 36, ideal: 46).customizationID("hit")
                 TableColumn("费用", value: \FeedItem.costValue) { (r: FeedItem) in Text(RequestsPage.money(r.cost)) }
-                    .width(74)
+                    .width(min: 51, ideal: 74).customizationID("cost")
             }
         } rows: {
             ForEach(rows) { TableRow($0) }
         }
+        .onChange(of: columns) { _, c in ColumnStore<FeedItem>(key: "requests").save(c) }
     }
 }
 

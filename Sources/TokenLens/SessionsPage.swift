@@ -1,0 +1,251 @@
+import SwiftUI
+import Charts
+
+struct SessionsPage: View {
+    @Environment(UsageStore.self) private var store
+    @ViewState private var selection: SessionRow.ID?
+    @ViewState private var query = ""
+    @ViewState private var client: Client?
+    @ViewState private var showInspector = false
+
+    var body: some View {
+        let rows = filtered
+        VStack(spacing: 10) {
+            SummaryStrip(items: summary(rows))
+            HStack(spacing: 10) {
+                Picker("工具", selection: $client) {
+                    Text("全部工具").tag(Client?.none)
+                    ForEach(Client.allCases, id: \.self) { Text($0.rawValue).tag(Client?.some($0)) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Spacer()
+                Text("拖动表头调整列宽，右键表头可隐藏列").font(.mono(9.5)).foregroundStyle(.tertiary)
+            }
+            GlassCard(padding: 8) {
+                SessionTable(rows: rows, selection: $selection)
+                    .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
+                        if let id = ids.first {
+                            Button("查看详情") { selection = id; showInspector = true }
+                            if let file = store.filePath(for: id) {
+                                Button("在访达中显示记录文件") { NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "") }
+                            }
+                            Button("拷贝会话 ID") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(id, forType: .string)
+                            }
+                        }
+                    } primaryAction: { ids in
+                        if let id = ids.first { selection = id; showInspector = true }
+                    }
+            }
+        }
+        .padding(14)
+        .searchable(text: $query, placement: .toolbar, prompt: "搜索会话、项目、分支或模型")
+        .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
+        .inspector(isPresented: $showInspector) {
+            Group {
+                if let id = selection, let row = store.snapshot.sessions.first(where: { $0.id == id }) {
+                    SessionInspector(row: row)
+                } else {
+                    ContentUnavailableView("选择一个会话", systemImage: "sidebar.right", description: Text("在列表中选中会话即可查看请求明细。"))
+                }
+            }
+            .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
+        }
+    }
+
+    private var filtered: [SessionRow] {
+        store.snapshot.sessions.filter { s in
+            (client == nil || s.client == client)
+                && (query.isEmpty || s.title.localizedCaseInsensitiveContains(query)
+                    || s.project.localizedCaseInsensitiveContains(query)
+                    || (s.branch?.localizedCaseInsensitiveContains(query) ?? false)
+                    || s.models.contains { $0.localizedCaseInsensitiveContains(query) })
+        }
+    }
+
+    private func summary(_ rows: [SessionRow]) -> [SummaryStrip.Item] {
+        let n = max(1, rows.count)
+        let longest = rows.max { $0.duration < $1.duration }
+        let biggest = rows.max { $0.tokens < $1.tokens }
+        return [
+            .init(label: "会话", value: "\(rows.count)",
+                  note: "Claude Code \(rows.filter { $0.client == .claudeCode }.count) · Codex \(rows.filter { $0.client == .codex }.count)"),
+            .init(label: "平均请求", value: "\(rows.reduce(0) { $0 + $1.requests } / n)", note: "次/会话"),
+            .init(label: "平均费用", value: Fmt.money(rows.reduce(0) { $0 + $1.cost } / Double(n)), note: "/会话"),
+            .init(label: "最长会话", value: longest.map { Fmt.shortDuration($0.duration) } ?? "—"),
+            .init(label: "最大会话", value: biggest.map { Fmt.tokens($0.tokens) } ?? "—", note: biggest.map { Fmt.money($0.cost) }),
+        ]
+    }
+}
+
+struct SessionTable: View {
+    let rows: [SessionRow]
+    @Binding var selection: SessionRow.ID?
+    @ViewState private var sortOrder = [KeyPathComparator(\SessionRow.end, order: .reverse)]
+    @ViewState private var columns = ColumnStore<SessionRow>(key: "sessions").load()
+
+    var body: some View {
+        Table(of: SessionRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
+            Group {
+                TableColumn("会话", value: \SessionRow.title) { (s: SessionRow) in SessionTitleCell(row: s) }
+                    .width(min: 160, ideal: 260).customizationID("title")
+                TableColumn("项目", value: \SessionRow.project) { (s: SessionRow) in
+                    HStack(spacing: 4) {
+                        Text(s.project).lineLimit(1)
+                        if let b = s.branch { TagLabel(text: b) }
+                    }
+                    .help(s.branch.map { s.project + " · " + $0 } ?? s.project)
+                }
+                .width(min: 70, ideal: 140).customizationID("project")
+                TableColumn("最近活跃", value: \SessionRow.end) { (s: SessionRow) in Text(Fmt.stamp(s.end)) }
+                    .width(min: 76, ideal: 92).customizationID("end")
+            }
+            Group {
+                TableColumn("时长", value: \SessionRow.duration) { (s: SessionRow) in
+                    Text(Fmt.shortDuration(s.duration)).foregroundStyle(.secondary)
+                }
+                .width(min: 40, ideal: 54).customizationID("duration")
+                TableColumn("请求", value: \SessionRow.requests) { (s: SessionRow) in Text("\(s.requests)") }
+                    .width(min: 36, ideal: 44).customizationID("req")
+                TableColumn("平均上下文", value: \SessionRow.avgPrompt) { (s: SessionRow) in Text(Fmt.tokens(s.avgPrompt)) }
+                    .width(min: 50, ideal: 64).customizationID("ctx")
+                TableColumn("Token", value: \SessionRow.tokens) { (s: SessionRow) in Text(Fmt.tokens(s.tokens)).fontWeight(.semibold) }
+                    .width(min: 50, ideal: 64).customizationID("tokens")
+                TableColumn("费用", value: \SessionRow.cost) { (s: SessionRow) in Text(Fmt.money(s.cost)) }
+                    .width(min: 50, ideal: 72).customizationID("cost")
+            }
+        } rows: {
+            ForEach(rows.sorted(using: sortOrder)) { TableRow($0) }
+        }
+        .font(.mono(11))
+        .monospacedDigit()
+        .scrollContentBackground(.hidden)
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
+        .onChange(of: columns) { _, c in ColumnStore<SessionRow>(key: "sessions").save(c) }
+    }
+}
+
+private struct SessionTitleCell: View {
+    let row: SessionRow
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: row.vendor.symbol)
+                .font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(row.vendor.color))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.title).fontWeight(.medium).lineLimit(1)
+                Text(([row.clientName] + row.models).joined(separator: " · ")).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
+            }
+        }
+        .help(row.title)
+    }
+}
+
+struct SessionInspector: View {
+    let row: SessionRow
+    @Environment(UsageStore.self) private var store
+    @ViewState private var hovered: Date?
+
+    var body: some View {
+        let requests = store.requests(for: row.id)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(row.vendor.label + " · " + row.client.rawValue, systemImage: row.vendor.symbol)
+                        .font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
+                    Text(row.title).font(.mono(15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                    Text("\(row.project) · \(row.start.formatted(.dateTime.month().day().hour().minute())) 起 · \(Fmt.duration(row.duration))")
+                        .font(.mono(11)).foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    inspectorStat("Token", Fmt.tokens(row.tokens))
+                    inspectorStat("费用", Fmt.money(row.cost))
+                    inspectorStat("请求", "\(row.requests)")
+                    inspectorStat("命中率", Fmt.percent(row.totals.hitRate))
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Token 构成").font(.mono(12, weight: .semibold))
+                    GeometryReader { geo in
+                        HStack(spacing: 2) {
+                            ForEach(TokenKind.allCases) { k in
+                                let share = row.totals.share(k)
+                                if share > 0 {
+                                    RoundedRectangle(cornerRadius: 3).fill(k.color)
+                                        .frame(width: max(3, (geo.size.width - 6) * share))
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 10)
+                    ForEach(TokenKind.allCases) { k in
+                        HStack {
+                            Swatch(color: k.color, size: 8)
+                            Text(k.label).font(.mono(11))
+                            Spacer()
+                            Text(Fmt.tokens(row.totals.value(k))).font(.mono(11, weight: .medium).monospacedDigit())
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("每次请求的 Token").font(.mono(12, weight: .semibold))
+                    Chart(requests.indices, id: \.self) { i in
+                        let e = requests[i].event
+                        BarMark(x: .value("时间", e.date), y: .value("Token", e.total), width: .fixed(3))
+                            .foregroundStyle(e.vendor.color)
+                    }
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                            AxisValueLabel(format: .dateTime.hour().minute())
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks(values: .automatic(desiredCount: 3)) { v in
+                            AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
+                            AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.compact(d)) } }
+                        }
+                    }
+                    .frame(height: 120)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("模型").font(.mono(12, weight: .semibold))
+                    ForEach(row.models, id: \.self) { m in
+                        Text(m).font(.mono(11)).padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if let file = row.file {
+                        Button {
+                            NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "")
+                        } label: { Label("在访达中显示记录文件", systemImage: "folder") }
+                    }
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(row.id, forType: .string)
+                    } label: { Label("拷贝会话 ID", systemImage: "doc.on.doc") }
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            }
+            .padding(16)
+        }
+    }
+
+    private func inspectorStat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.mono(10)).foregroundStyle(.secondary)
+            Text(value).font(.mono(13, weight: .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

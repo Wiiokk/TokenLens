@@ -39,6 +39,9 @@ struct ModelRow: Identifiable, Sendable {
     var output: Int { totals.output }
     var hitRate: Double { totals.hitRate }
     var avgPrompt: Int { totals.avgPrompt }
+    var vendorName: String { vendor.label }
+    var perRequest: Double { requests > 0 ? cost / Double(requests) : 0 }
+    var blended: Double { totals.blendedRate }
 }
 
 struct VendorRow: Identifiable, Sendable {
@@ -58,6 +61,7 @@ struct ProjectRow: Identifiable, Sendable {
     var tokens: Int { totals.total }
     var cost: Double { totals.cost }
     var requests: Int { totals.requests }
+    var branchesText: String { branches.joined(separator: ", ") }
 }
 
 struct SessionRow: Identifiable, Sendable {
@@ -78,6 +82,7 @@ struct SessionRow: Identifiable, Sendable {
     var duration: Double { end.timeIntervalSince(start) }
     var clientName: String { client.rawValue }
     var avgPrompt: Int { totals.avgPrompt }
+    var branchName: String { branch ?? "" }
 }
 
 /// One API response, as shown in the request log.
