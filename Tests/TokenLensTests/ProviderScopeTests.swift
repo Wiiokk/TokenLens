@@ -3,6 +3,35 @@ import Testing
 @testable import TokenLens
 
 struct ProviderScopeTests {
+    @Test func antigravityEffortResolvesOnlyVerifiedTextModelsAndPreservesTokenComponents() throws {
+        let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .usd)
+        for name in ["gemini-4-hydrogen-high", "google/gemini-4-hydrogen-low",
+                     "models/gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (Extra)"] {
+            #expect(book.rule(for: name)?.key == "gemini-4-hydrogen")
+        }
+        for unknown in ["gemini-4-hydrogen-image-high", "gemini-4-hydrogen-fast", "gemini-4-carbon-xhigh",
+                        "Gemini 4 Hydrogen (Minimal)", "gemini-pro-orchestrator", "gemini-4-hydrogen-20261112"] {
+            #expect(book.rule(for: unknown) == nil)
+        }
+        #expect(Pricing.displayName("gemini-4-hydrogen-high") == "Gemini 4 Hydrogen (High)")
+        #expect(book.rule(for: "gemini-3.8-flash-low")?.key == "gemini-3.8-flash")
+        #expect(book.rule(for: "gemini-3.6-flash-high")?.key == "gemini-3.6-flash")
+        #expect(book.rule(for: "gemini-3.7-flash-medium") == nil)
+        #expect(Pricing.displayName("gemini-4-unpublished") == "gemini-4-unpublished")
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-12-11T12:00:00Z"))
+        let row = #"{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-11T12:00:00Z","model":"gemini-4-hydrogen-high","input_tokens":1000,"cache_read_tokens":2000,"output_tokens":300,"thinking_tokens":170}"#
+        var parse = FileParse(modified: date, size: row.utf8.count)
+        parse.antigravitySession = "sample"
+        AntigravityParser.parse(Data((row + "\n").utf8), into: &parse)
+        let event = try #require(parse.events.first?.event)
+        #expect(event.model == "gemini-4-hydrogen-high" && event.vendor == .google)
+        #expect(event.total == 3300 && event.thinking == 170)
+        let ledger = LedgerPricing.build(events: [event], book: book, reconciliation: .init())
+        let expected = (1000 * 1.5 + 2000 * 0.075 + 300 * 7.5) / 1_000_000
+        #expect(abs(try #require(ledger.antigravity.costs.first?.known) - expected) < 1e-12)
+        #expect(abs(try #require(book.components(event)).map(\.amount).reduce(0, +) - expected) < 1e-12)
+    }
+
     @Test func labelsAndGeminiPricing() throws {
         #expect(Vendor.detect(model: "google/gemini-4-argon") == .google)
         #expect(GooglePricing.modelID("Gemini 4 Argon (Medium)") == "gemini-4-argon")

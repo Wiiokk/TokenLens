@@ -66,6 +66,7 @@ struct LedgerIndex: Sendable {
         var quotaWork: [CodexWorkReceipt]?
         // Version 2 prices Codex usage with the model attached to each response.
         var billingSchema = 2
+        var providerExecutionSchema: Int? = 1
         let identity: LedgerFileIdentity
         let modified: Date
         let offset: Int
@@ -75,6 +76,7 @@ struct LedgerIndex: Sendable {
         let hasRecords: Bool
         let titles: [String: String]
         let promptRanges: [String: Range<Int>]
+        let harness: HarnessState?
         let codex: CodexState?
         let execution: ExecutionLedger
         let compactions: [Compaction]
@@ -92,6 +94,7 @@ struct LedgerIndex: Sendable {
             events = p.events.map(Row.init); fallback = p.fallback.map(Row.init)
             hasRecords = p.hasRecords; titles = p.titles; promptRanges = p.promptRanges
             quotaWork = p.quotaWork.isEmpty ? nil : p.quotaWork
+            harness = p.harness
             codex = p.codex
             execution = p.execution; compactions = p.compactions; costStates = p.costStates
             errors = p.errors; limitHits = p.limitHits; quota = p.quotaHistory
@@ -107,6 +110,7 @@ struct LedgerIndex: Sendable {
             p.events = events.map { $0.restore(path, identity: identity) }; p.fallback = fallback.map { $0.restore(path, identity: identity) }
             p.hasRecords = hasRecords; p.titles = titles; p.promptRanges = promptRanges
             p.quotaWork = quotaWork ?? []
+            p.harness = harness
             p.codex = codex
             p.execution = execution; p.executionFingerprint = execution.fingerprint
             p.compactions = compactions; p.costStates = costStates; p.errors = errors
@@ -122,8 +126,10 @@ struct LedgerIndex: Sendable {
         guard SHA256.hash(data: payload).elementsEqual(data.prefix(32)),
               let entry = try? JSONDecoder().decode(Entry.self, from: payload),
               entry.billingSchema == 2 || (kind != .codex && entry.billingSchema == 1),
+              (kind != .antigravity && kind != .claudeCode) || entry.providerExecutionSchema == 1,
               identity == nil || kind != .codex || entry.quotaSchema == Entry.currentQuotaSchema,
               kind != .codex || entry.codex?.waits?.needsQuestionReplay != true,
+              kind != .harness || entry.harness != nil,
               identity == nil || identity == entry.identity else { return nil }
         return entry.restore(path: path)
     }

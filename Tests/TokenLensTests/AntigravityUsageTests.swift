@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import TokenLens
 
@@ -119,5 +120,70 @@ struct AntigravityUsageTests {
         _ = try capture(broken, at: root)
         #expect(UsageLoader.load(config: config(root), cache: [:]).events.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "antigravity-cli/tokenlens-usage").path))
+    }
+}
+
+extension AntigravityUsageTests {
+    @Test func nativeToolRequestsStayUntimedAndBoundToInputStep() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "antigravity/brain/demo/.system_generated/logs/transcript.jsonl")
+        let input = #"{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-12-01T11:59:00Z","content":"SECRET"}"#
+        let calls = row.dropLast() + #", "tool_calls":[{"name":"run_command","args":{"command":"SECRET"}},{"name":"search_web","args":{"query":"SECRET"}}]}"#
+        let checkpoint = #"{"step_index":5,"type":"CHECKPOINT","status":"DONE","created_at":"2026-12-01T12:01:00Z"}"#
+        try write(input + "\n" + calls + "\n" + checkpoint + "\n", to: file)
+        let result = UsageLoader.load(config: config(root), cache: [:])
+        let event = try #require(result.events.first)
+        #expect(result.events.count == 1 && event.turnID == "antigravity:demo:turn:0")
+        #expect(event.detail?.tools == ["run_command", "search_web"])
+        let activities = result.execution.activities.values
+        #expect(activities.count == 2 && activities.allSatisfy { $0.status == "requested" && $0.startedAt == nil && $0.durationMs == nil && $0.turnID == event.turnID })
+        #expect(result.execution.compactions.count == 1 && result.execution.compactions.values.first?.turnID == event.turnID)
+        #expect(result.execution.threads["antigravity:demo"]?.client == .antigravity)
+    }
+
+    @Test func streamToolOutcomesChildrenAndCompletionsContainOnlyMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = #"{"event":"step_update","step_update":{"conversation_id":"demo","step_index":0,"state":"DONE","step_type":"user_input"}}"#
+        let tool = #"{"event":"step_update","step_update":{"conversation_id":"demo","step_index":4,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.75,"tool_info":{"parameters":{"CommandLine":"PRIVATE"},"output":"PRIVATE","error":{"message":"PRIVATE"}}}}"#
+        let child = #"{"event":"step_update","step_update":{"conversation_id":"demo","step_index":5,"state":"DONE","step_type":"subagent","duration_seconds":1,"subagent_info":{"subagents":[{"conversation_id":"worker","log_uri":"PRIVATE"},{"conversation_id":"../bad"}]}}}"#
+        let end = #"{"event":"result","result":{"conversation_id":"demo","status":"SUCCESS","response":"PRIVATE","duration_seconds":900,"usage":{"total_tokens":98765}}}"#
+        _ = try capture([stream[0], input, stream[2], tool, child, end], at: root)
+        let saved = try String(contentsOf: root.appending(path: "antigravity-cli/tokenlens-usage/demo.jsonl"), encoding: .utf8)
+        for sensitive in ["PRIVATE", "../bad", "98765", "SECRET", "CommandLine", "log_uri"] { #expect(!saved.contains(sensitive)) }
+        let result = UsageLoader.load(config: config(root), cache: [:])
+        #expect(result.events.count == 1 && result.events.first?.total == 120)
+        let command = try #require(result.execution.activities["antigravity:demo:4"])
+        #expect(command.durationMs == 750 && command.kind == .command && command.status == "failed")
+        #expect(command.startedAt == command.endedAt.addingTimeInterval(-0.75))
+        #expect(result.execution.threads["antigravity:worker"]?.parentID == "antigravity:demo")
+        let turn = try #require(result.execution.turns["antigravity:demo:turn:0"])
+        #expect(turn.status == "completed" && turn.endedAt != nil && turn.durationMs != 900_000)
+    }
+}
+
+extension AntigravityUsageTests {
+    @Test func projectReadsOnlyUniqueLocalWorkspaceFromMatchingSummary() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let product = root.appending(path: "antigravity")
+        let file = product.appending(path: "brain/demo/.system_generated/logs/transcript.jsonl")
+        try write(row + "\n", to: file)
+        #expect(AntigravityWorkspace.directories(for: [file.path]).isEmpty)
+        var db: OpaquePointer?
+        try #require(sqlite3_open(product.appending(path: "conversation_summaries.db").path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let sql = #"CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT); INSERT INTO conversation_summaries VALUES ('demo','["file:///sample/Studio%20Project"]','PRIVATE'); INSERT INTO conversation_summaries VALUES ('other','["file:///unrelated"]','PRIVATE');"#
+        try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        let first = UsageLoader.load(config: config(root), cache: [:])
+        #expect(first.events.first?.projectDirectory == "/sample/Studio Project" && first.events.first?.project == "Studio Project")
+        let multi = #"UPDATE conversation_summaries SET workspace_uris='["file:///one","file:///two"]' WHERE conversation_id='demo';"#
+        try #require(sqlite3_exec(db, multi, nil, nil, nil) == SQLITE_OK)
+        let next = UsageLoader.load(config: config(root), cache: first.cache)
+        #expect(next.events.count == 1 && next.events.first?.projectDirectory == nil && next.signature != first.signature)
+        let remote = #"UPDATE conversation_summaries SET workspace_uris='["file://other-host/one"]' WHERE conversation_id='demo';"#
+        try #require(sqlite3_exec(db, remote, nil, nil, nil) == SQLITE_OK)
+        #expect(AntigravityWorkspace.directories(for: [file.path]).isEmpty)
     }
 }

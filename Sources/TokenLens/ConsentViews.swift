@@ -79,7 +79,7 @@ struct ConsentHookSetup: View {
 
 extension UsageStore {
     func acceptsActivity(_ client: Client) -> Bool {
-        (client == .codex && settings.codexEnabled) || (client == .antigravity && settings.antigravityEnabled) || (client == .claudeCode && settings.claudeEnabled)
+        (client == .harness && settings.harnessEnabled) || (client == .codex && settings.codexEnabled) || (client == .antigravity && settings.antigravityEnabled) || (client == .claudeCode && settings.claudeEnabled)
     }
 
     private func waitKey(_ signal: AgentSignal) -> String {

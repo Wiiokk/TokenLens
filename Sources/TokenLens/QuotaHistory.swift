@@ -12,6 +12,7 @@ struct QuotaReading: Hashable, Sendable, Codable {
     var poolID: String? = nil
     var poolName: String? = nil
     var direct: Bool? = nil
+    var windowLabel: String? = nil
     struct Identity: Hashable {
         let scope, windowKey: String
         let date: Date
@@ -27,6 +28,7 @@ struct QuotaReading: Hashable, Sendable, Codable {
     var scope: String { source + "|" + (account ?? "?") }
     var windowKey: String { (poolID.map { $0 + "|" } ?? "") + "\(minutes ?? 0)|\(window)" }
     var label: String {
+        if let windowLabel { return windowLabel }
         if window == "seven_day_opus" { return "Opus 每周额度" }
         if window == "seven_day_sonnet" { return "Sonnet 每周额度" }
         let label = CodexQuota.Window(id: window, usedPercent: used, minutes: minutes, resetsAt: reset).label
@@ -54,20 +56,21 @@ struct QuotaActivity: Identifiable, Sendable {
 
 struct QuotaHistoryData: Sendable {
     var readings: [QuotaReading] = []
+    var counts: [QuotaCountReading] = []
     var activity: [QuotaActivity] = []
     var series: [String: [String: QuotaSeries]] = [:]
     var latestSource: String?
     var resetCards: (scope: String, history: CodexResetCardHistory)?
 
     static func build(readings: [QuotaReading], events: some Collection<UsageEvent>, interval: DateInterval,
-                      vendor: Vendor, hourly: Bool = false) -> Self {
+                      vendor: Vendor, hourly: Bool = false, client selectedClient: Client? = nil) -> Self {
         let observations = readings.filter { $0.date >= interval.start && $0.date < interval.end }
-        let client: Client = vendor == .openai ? .codex : .claudeCode
+        let client: Client = selectedClient ?? (vendor == .openai ? .codex : .claudeCode)
         let calendar = Calendar.current
         var buckets: [Date: QuotaActivity] = [:]
         for (index, event) in events.enumerated() {
             if index.isMultiple(of: 512) && Task.isCancelled { return Self() }
-            guard event.vendor == vendor, event.client == client, event.kind == .request,
+            guard event.client == client, client == .antigravity || event.vendor == vendor, event.kind == .request,
                   event.date >= interval.start && event.date < interval.end else { continue }
             let start = hourly ? calendar.dateInterval(of: .hour, for: event.date)?.start ?? event.date
                                : calendar.startOfDay(for: event.date)
@@ -141,7 +144,7 @@ struct QuotaSeries: Sendable {
                 let gapLimit = min(3600, Double(next.minutes ?? 240) * 15)
                 let newCycle = !sameReset(next.reset, resetAnchor)
                 if newCycle { resetAnchor = next.reset }
-                if newCycle || next.used < previous.used || changes?.breaks.contains(next.date) == true
+                if next.source == "Antigravity CLI" && next.account == nil || newCycle || next.used < previous.used || changes?.breaks.contains(next.date) == true
                     || conflictingDates.contains(previous.date) || conflictingDates.contains(next.date)
                     || next.date.timeIntervalSince(previous.date) > gapLimit { run += 1 }
             }

@@ -333,6 +333,7 @@ struct PlanStatus: Sendable {
     var weekResetKnown = false
     var officialAt: Date?
     var officialFromDesktop = false
+    var officialFromCLI = false
     var opusWeek: Double?
     var sonnetWeek: Double?
     /// API-equivalent value of the usage in the current billing period.
@@ -340,7 +341,8 @@ struct PlanStatus: Sendable {
     var period = DateInterval()
     var lastHit: LimitHit?
     var hits = 0
-    var active: Bool { plan != .api && plan != .auto }
+    var active: Bool { (plan != .api && plan != .auto) || officialFromCLI }
+    var label: String { officialFromCLI && plan == .api ? "订阅额度" : plan.label }
     /// How many months of subscription the API-equivalent usage this month is worth.
     var multiple: Double { monthlyPrice > 0 ? periodValue / monthlyPrice : 0 }
 }
@@ -395,6 +397,13 @@ final class UsageStore {
     private(set) var isCheckingCachedLedger = false
     @ObservationIgnored private var forceIndexRebuild = false
     private(set) var antigravityQuota: AntigravityQuota?
+    private(set) var readingAntigravityQuota = false
+    private(set) var antigravityQuotaError: String?
+    @ObservationIgnored private var googleQuotaRoot: String?
+    @ObservationIgnored private var googleQuotaPolicy = AntigravityQuotaRefreshPolicy()
+    @ObservationIgnored private var googleQuotaWorker: Task<AntigravityQuota, Error>?
+    @ObservationIgnored private var googleQuotaRequest = UUID()
+    @ObservationIgnored private var googleQuotaInvalidBefore = Date.distantPast
     let weeklyOutlooks = ["primary": CodexOutlookSlot(), "secondary": CodexOutlookSlot()]
     private var quotaLog = CodexQuotaLog(root: "")
     private(set) var codexQuotaRevision = 0
@@ -716,12 +725,14 @@ final class UsageStore {
         scheduleTimer()
         startWatching()
         account.onChange = { [weak self] in self?.rebuild() }
+        account.observeLocalQuota(settings.claudeEnabled)
         account.onChatsUpdated = { [weak self] in self?.requestReload() }
         Task { await account.refresh() }
         // Background reloads are throttled; catch up the moment the window comes forward.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.requestReload()
+                self?.account.refreshLocalQuota()
                 self?.requestAutomaticQuota()
                 await self?.settings.refreshOnlinePricesIfStale()
                 await self?.account.refresh()
@@ -869,7 +880,109 @@ final class UsageStore {
         await reload()
     }
 
+    struct AntigravityRefreshInput: Equatable {
+        let root: String?
+        let activity: Date?
+        let observation: Date?
+        let inFlight: Bool
+    }
+
+    var antigravityRefreshInput: AntigravityRefreshInput {
+        let root = settings.antigravityEnabled ? settings.antigravityPath : nil
+        let source = sources.first { $0.client == .antigravity && $0.enabled && $0.root == root }
+        return .init(root: root, activity: source?.latest, observation: antigravityQuota?.observed, inFlight: readingAntigravityQuota)
+    }
+
+    private func restoreAntigravityQuotaCache(root: String) {
+        switch AntigravityQuota.cached(root: root) {
+        case .observation(let disk) where disk.observed > max(antigravityQuota?.observed ?? .distantPast, googleQuotaInvalidBefore):
+            antigravityQuota = disk
+            if disk.source == .usageCommand {
+                googleQuotaPolicy.manualRetryOnly = false
+                antigravityQuotaError = nil
+            }
+        case .invalid(let marker) where marker.date >= (antigravityQuota?.observed ?? .distantPast) && marker.date >= googleQuotaInvalidBefore:
+            googleQuotaInvalidBefore = marker.date
+            antigravityQuota = nil
+            googleQuotaPolicy.manualRetryOnly = true
+            antigravityQuotaError = marker.reason.localizedDescription
+        default: break
+        }
+    }
+
+    private func syncAntigravityQuotaScope() {
+        guard !demo else { return }
+        let root = settings.antigravityEnabled ? SourceLocator.resolved(settings.antigravityPath) : nil
+        guard googleQuotaRoot != root else { return }
+        googleQuotaWorker?.cancel()
+        googleQuotaWorker = nil
+        googleQuotaRoot = root
+        googleQuotaRequest = UUID()
+        googleQuotaPolicy = AntigravityQuotaRefreshPolicy()
+        googleQuotaInvalidBefore = .distantPast
+        readingAntigravityQuota = false
+        antigravityQuotaError = nil
+        antigravityQuota = nil
+        if let root { restoreAntigravityQuotaCache(root: root) }
+    }
+
+    func observeAntigravityQuota() async {
+        syncAntigravityQuotaScope()
+        while !demo && !Task.isCancelled && googleQuotaRoot != nil && !readingAntigravityQuota {
+            let now = Date.now
+            guard let due = googleQuotaPolicy.next(snapshot: antigravityQuota, activity: antigravityRefreshInput.activity, now: now) else { return }
+            if due > now {
+                do { try await Task.sleep(for: .seconds(due.timeIntervalSince(now))) } catch { return }
+            } else { await refreshAntigravityQuota(manual: false) }
+        }
+    }
+
+    func refreshAntigravityQuota(manual: Bool = true) async {
+        syncAntigravityQuotaScope()
+        guard !demo, let root = googleQuotaRoot, !readingAntigravityQuota else { return }
+        let started = Date.now
+        if !manual {
+            guard let due = googleQuotaPolicy.next(snapshot: antigravityQuota, activity: antigravityRefreshInput.activity, now: started), due <= started else { return }
+        }
+        let request = UUID()
+        googleQuotaRequest = request
+        googleQuotaPolicy.attemptedAt = started
+        readingAntigravityQuota = true
+        defer {
+            if googleQuotaRequest == request {
+                readingAntigravityQuota = false
+                googleQuotaWorker = nil
+            }
+        }
+        do {
+            let worker = Task.detached(priority: .utility) { try AntigravityQuota.read(root: root) }
+            googleQuotaWorker = worker
+            let snapshot = try await worker.value
+            guard googleQuotaRequest == request else { return }
+            googleQuotaPolicy.manualRetryOnly = false
+            antigravityQuotaError = nil
+            if snapshot.observed >= (antigravityQuota?.observed ?? .distantPast) { antigravityQuota = snapshot }
+            try await Task.detached(priority: .utility) { try AntigravityQuota.save(snapshot, root: root) }.value
+        } catch {
+            guard googleQuotaRequest == request else { return }
+            if let issue = error as? AntigravityQuotaError {
+                googleQuotaPolicy.manualRetryOnly = issue.requiresManualRetry
+                if issue == .authentication || issue == .apiKey {
+                    let date = Date.now
+                    googleQuotaInvalidBefore = date
+                    antigravityQuota = nil
+                    antigravityQuotaError = issue.localizedDescription
+                    await Task.detached(priority: .utility) { try? AntigravityQuota.invalidate(issue, root: root, at: date) }.value
+                    return
+                }
+            }
+            antigravityQuotaError = error.localizedDescription
+        }
+    }
+
     private func settingsChanged() {
+        if !demo { account.observeLocalQuota(settings.claudeEnabled) }
+        syncAntigravityQuotaScope()
         if selectedHomeProvider != settings.homeProvider {
             selectedHomeProvider = settings.homeProvider
             selectScope(selectedHomeProvider.scope)
@@ -1112,7 +1225,9 @@ final class UsageStore {
     }
 
     func quotaHistory(for provider: HomeProvider, interval: DateInterval, hourly: Bool = false) async -> QuotaHistoryData {
-        guard let vendor = provider.vendor, provider == .claude || provider == .chatgpt else { return QuotaHistoryData() }
+        guard provider != .deepseek else { return QuotaHistoryData() }
+        let google = provider == .antigravity
+        let vendor = provider.vendor ?? .google
         let codex = provider == .chatgpt && settings.codexEnabled
         let account = codex ? currentAccountLimits : nil
         let cardSnapshots = account == nil ? [] : directQuotaSamples
@@ -1120,19 +1235,40 @@ final class UsageStore {
         let lookback = Double(max(10_080, longestWindow ?? 0)) * 60
         let chatReadings = codex ? quotaHistoryTask(since: interval.start.addingTimeInterval(-lookback)) : nil
         let history = provider == .claude ? QuotaReading.claude(planSamples) : []
+        let googleRoot = google && settings.antigravityEnabled ? settings.antigravityPath : nil
+        let googleSnapshot = googleRoot == nil ? nil : antigravityQuota
+        let claudeEnabled = provider == .claude && settings.claudeEnabled
         let records = events, demo = self.demo
         let worker = Task.detached(priority: .userInitiated) {
-            let readings: [QuotaReading]
+            var readings: [QuotaReading] = [], counts: [QuotaCountReading] = []
             if provider == .chatgpt {
                 readings = await chatReadings?.value ?? []
-            } else {
+            } else if google, let googleRoot {
+                let file = AntigravityQuota.file(root: googleRoot)
+                var snapshots = demo ? [] : CLIQuotaJournal.read(AntigravityQuota.self, beside: file, in: interval)
+                if let current = googleSnapshot { snapshots.append(current) }
+                var percentSet: Set<QuotaReading> = [], countSet: Set<QuotaCountReading> = []
+                for snapshot in snapshots where snapshot.observed >= interval.start && snapshot.observed < interval.end {
+                    let points = snapshot.historyReadings()
+                    percentSet.formUnion(points.percentages)
+                    countSet.formUnion(points.counts)
+                }
+                readings = Array(percentSet)
+                counts = countSet.sorted { $0.date == $1.date ? $0.window < $1.window : $0.date > $1.date }
+            } else if provider == .claude {
                 readings = demo ? history : history + WebQuotaHistory.observations(in: interval)
+                if claudeEnabled && !demo {
+                    let profile = ClaudeCodeQuota.profile, file = ClaudeCodeQuota.file(for: profile)
+                    let key = ClaudeCodeQuota.accountKey(for: profile)
+                    readings += ClaudeCodeQuota.history(beside: file, account: key, in: interval)
+                }
             }
             guard !Task.isCancelled else { return QuotaHistoryData() }
             let first = records.partitioningIndex { $0.date >= interval.start }
             let end = records.partitioningIndex { $0.date >= interval.end }
             var data = QuotaHistoryData.build(readings: readings, events: records[first..<end],
-                                              interval: interval, vendor: vendor, hourly: hourly)
+                                              interval: interval, vendor: vendor, hourly: hourly, client: google ? .antigravity : nil)
+            data.counts = counts
             if let account, let key = account.accountKey {
                 let history = CodexResetCardHistory(snapshots: cardSnapshots, root: account.root, account: key, interval: interval)
                 if history.hasEvidence { data.resetCards = (account.root + "|" + key, history) }
@@ -1157,8 +1293,10 @@ final class UsageStore {
         }
         cache = result.cache
         restoreCodexWaitFiles()
+        consent.replaceHarness(files: result.cache, at: .now)
         sources = result.sources
-        antigravityQuota = settings.antigravityEnabled ? AntigravityQuota.load(root: settings.antigravityPath) : nil
+        syncAntigravityQuotaScope()
+        if let root = googleQuotaRoot { restoreAntigravityQuotaCache(root: root) }
         lastUpdated = date
         let previous = quotaLog
         let pendingCount = liveQuota.count
@@ -1331,12 +1469,13 @@ final class UsageStore {
         let caps = PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
                             at: settings.planCalibratedAt)
         let hits = limitHits, samples = planSamples, day = billingDay, price = settings.planPriceUSD
-        let official = Self.officialUsage(account.usage, samples: samples, now: now)
+        let cli = settings.claudeEnabled ? account.cliQuota?.official(at: now) : nil
+        let official = Self.officialUsage(account.usage, samples: samples, now: now, cli: cli)
         return {
             let plan = Self.planStatus(events: events, costs: costs, hits: hits, plan: selected, detected: detected,
                                        priceUSD: price, caps: caps, billingDay: day, official: official, book: book, now: now)
             let perPoint: Double? = plan.week.flatMap { w in
-                guard w.source == .official, let share = w.share, share > 0 else { return nil }
+                guard !plan.officialFromCLI, w.source == .official, let share = w.share, share > 0 else { return nil }
                 return w.cost / (share * 100)
             }
             let untracked = UsageStore.untrackedQuota(samples: samples, events: events, costs: costs,
@@ -1400,7 +1539,7 @@ final class UsageStore {
         let period = customPeriod
         let extras = client == nil ? (compactions, errors) : ([], [])
         let calculatePlan = planCalculation(at: now)
-        let ledger = client == nil ? executionLedger : ExecutionLedger()
+        let ledger = executionLedger
         let worker = Task.detached(priority: .userInitiated) { () -> BuildOutput? in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             guard !Task.isCancelled else { return nil }
@@ -1481,7 +1620,7 @@ final class UsageStore {
             guard executionGeneration != generation else { return }
             let result = await Self.background {
                 ExecutionSnapshot.build(ledger: input.ledger, events: input.slice.events, costs: input.slice.costs,
-                                        interval: input.interval, vendor: input.scope.vendor)
+                                        interval: input.interval, vendor: input.scope.vendor, client: input.scope.client)
             }
             guard generation == analysisGeneration, appliedRevision == revision, !Task.isCancelled else { return }
             execution = result
@@ -1564,12 +1703,11 @@ final class UsageStore {
 
     func executionSnapshot(for sessionID: String, fullSession: Bool = false, alertClient: Client? = nil) async -> ExecutionSnapshot {
         if let alertClient {
-            guard alertClient == .codex else { return ExecutionSnapshot() }
-            let marks = executionLedger.compactions
+            let ledger = executionLedger
             // The alert timeline only draws compaction marks. It can belong to a different dashboard scope.
             return await Self.background {
                 var snapshot = ExecutionSnapshot()
-                snapshot.compactions = marks.values.filter { $0.threadID == sessionID }.sorted { $0.date < $1.date }
+                snapshot.compactions = ledger.compactions.values.filter { $0.threadID == sessionID && (ledger.threads[$0.threadID]?.client ?? .codex) == alertClient }.sorted { $0.date < $1.date }
                 return snapshot
             }
         }
@@ -1581,7 +1719,7 @@ final class UsageStore {
         return await Self.background {
             let interval = fullSession ? DateInterval(start: .distantPast, end: .distantFuture) : input.interval
             return ExecutionSnapshot.build(ledger: input.ledger, events: input.slice.events, costs: input.slice.costs,
-                                           interval: interval, vendor: input.scope.vendor).scoped(to: sessionID)
+                                           interval: interval, vendor: input.scope.vendor, client: input.scope.client).scoped(to: sessionID)
         }
     }
 
@@ -1608,9 +1746,9 @@ final class UsageStore {
     }
 
     func replay(on day: Date) async -> DayReplay {
-        let input = (scopedLedger.events, scope.client == nil ? executionLedger : ExecutionLedger(), scope.client == nil ? compactions : [], vendorFilter)
+        let input = (scopedLedger.events, executionLedger, scope.client == nil ? compactions : [], vendorFilter, scope.client)
         return await Task.detached(priority: .userInitiated) {
-            DayReplay.build(day: day, events: input.0, ledger: input.1, compactions: input.2, vendor: input.3)
+            DayReplay.build(day: day, events: input.0, ledger: input.4.map { input.1.scoped(to: $0) } ?? input.1, compactions: input.2, vendor: input.3)
         }.value
     }
 
@@ -1736,7 +1874,7 @@ final class UsageStore {
                                        billingDay: Int = 1, official: OfficialUsage? = nil,
                                        book: PriceBook, now: Date) -> PlanStatus {
         var status = PlanStatus(plan: plan, detected: detected)
-        guard plan != .api, plan != .auto else { return status }
+        guard (plan != .api && plan != .auto) || (detected && official?.fromCLI == true) else { return status }
         status.monthlyPrice = book.convert(priceUSD > 0 ? priceUSD : plan.monthlyUSD, from: .usd)
         status.lastHit = hits.last
         status.hits = hits.count
@@ -1816,6 +1954,9 @@ final class UsageStore {
         // Official numbers, when connected, replace the estimates: they also cover claude.ai chat and the apps.
         if let o = official, now.timeIntervalSince(o.fetchedAt) < 3600 {
             func apply(_ window: OfficialUsage.Window, length: TimeInterval, estimate: PlanWindow?) -> PlanWindow? {
+                if o.fromCLI, window.resetsAt == nil {
+                    return PlanWindow(start: now, share: window.percent / 100, source: .official)
+                }
                 guard let end = window.resetsAt ?? (o.fromDesktop ? estimate?.end : nil), end > now else { return nil }
                 let s = end.addingTimeInterval(-length)
                 let u = usage(from: s, to: now)
@@ -1826,13 +1967,14 @@ final class UsageStore {
             }
             status.officialAt = o.fetchedAt
             status.officialFromDesktop = o.fromDesktop
+            status.officialFromCLI = o.fromCLI
             if let f = o.fiveHour {
                 status.session = apply(f, length: 5 * hour, estimate: status.session) ?? (o.fromDesktop ? status.session : nil)
             }
             if let d = o.sevenDay {
                 if let w = apply(d, length: week, estimate: status.week) {
                     status.week = w
-                    status.weekResetKnown = true
+                    status.weekResetKnown = w.end != nil
                 } else if !o.fromDesktop {
                     status.week = nil
                     status.weekResetKnown = false
@@ -1844,9 +1986,11 @@ final class UsageStore {
         return status
     }
 
-    /// claude.ai's numbers when connected and fresh; otherwise the latest reading the desktop app saved.
-    static func officialUsage(_ web: OfficialUsage?, samples: [PlanSample], now: Date = .now) -> OfficialUsage? {
+    /// A connected web account has priority. Choose one local snapshot as a unit, since
+    /// the CLI and Desktop may use different accounts even when both run on this Mac.
+    static func officialUsage(_ web: OfficialUsage?, samples: [PlanSample], now: Date = .now, cli: OfficialUsage? = nil) -> OfficialUsage? {
         if let web, now.timeIntervalSince(web.fetchedAt) < 3600 { return web }
+        if let cli, cli.fetchedAt >= (samples.last?.date ?? .distantPast) { return cli }
         guard let last = samples.last, now.timeIntervalSince(last.date) < 2 * 3600 else { return web }
         func window(_ percent: Double?) -> OfficialUsage.Window? { percent.map { .init(percent: $0, resetsAt: nil) } }
         return OfficialUsage(fiveHour: window(last.fiveHour), sevenDay: window(last.sevenDay), sevenDayOpus: nil,

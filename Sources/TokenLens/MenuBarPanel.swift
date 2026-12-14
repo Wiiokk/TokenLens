@@ -44,6 +44,9 @@ struct MenuBarPanel: View {
                             }
                         }
                         panelSection { quotaBlock }
+                            .task(id: settings.homeProvider) {
+                                if settings.homeProvider == .deepseek { await settings.refreshDeepSeekBalance(manual: false) }
+                            }
                         panelSection { trendSummary }
                         panelSection { sessionsBlock }.id("menu-sessions")
                     }
@@ -100,13 +103,16 @@ struct MenuBarPanel: View {
             if store.plan.active { planBlock }
             else { emptyState("暂无 Claude 套餐额度", symbol: "gauge.with.dots.needle.50percent") }
         case .antigravity:
-            if let snapshot = store.antigravityQuota, !snapshot.buckets.isEmpty {
-                sectionTitle("Antigravity 额度", trailing: nil)
-                AntigravityQuotaRows(snapshot: snapshot)
-            } else { emptyState("暂无 Antigravity 额度快照", symbol: "gauge.with.dots.needle.50percent") }
+            AntigravityAllowance(showsHistory: false)
         case .deepseek:
-            if let balance = settings.deepSeekBalance, !balance.balance_infos.isEmpty {
+            HStack {
                 sectionTitle("DeepSeek 余额", trailing: settings.deepSeekBalanceAt?.formatted(date: .omitted, time: .shortened))
+                if settings.hasDeepSeekKey {
+                    Button { Task { await settings.refreshDeepSeekBalance() } } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless).disabled(settings.refreshingDeepSeekBalance).accessibilityLabel("刷新 DeepSeek 余额")
+                }
+            }
+            if let balance = settings.deepSeekBalance, !balance.balance_infos.isEmpty {
                 ForEach(balance.balance_infos, id: \.currency) { row in
                     HStack {
                         Text(row.currency).foregroundStyle(.secondary)
@@ -114,7 +120,10 @@ struct MenuBarPanel: View {
                         RollingNumber(row.total_balance, value: Double(row.total_balance)).fontWeight(.semibold)
                     }.font(.mono(13))
                 }
-            } else { emptyState("暂无 DeepSeek 余额读数", symbol: "creditcard") }
+            } else if settings.deepSeekError == nil {
+                emptyState(settings.hasDeepSeekKey ? "暂无余额读数" : "可在设置中添加 DeepSeek API Key", symbol: "creditcard")
+            }
+            if let error = settings.deepSeekError { emptyState(error, symbol: "exclamationmark.circle") }
         }
     }
 
@@ -344,10 +353,10 @@ struct MenuBarPanel: View {
     private var planBlock: some View {
         let p = store.plan
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("CLAUDE " + p.plan.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本期 %.1f× 订阅费", p.multiple) : nil, numeric: p.multiple)
+            sectionTitle("CLAUDE " + p.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本期 %.1f× 订阅费", p.multiple) : nil, numeric: p.multiple)
             HStack(spacing: 12) {
-                gauge("5 小时", p.session, idle: "未开始")
-                gauge("本周", p.week, idle: "无用量")
+                gauge("5 小时", p.session, idle: p.officialFromCLI ? "未上报" : "未开始")
+                gauge("本周", p.week, idle: p.officialFromCLI ? "未上报" : "无用量")
             }
         }
     }
@@ -362,8 +371,10 @@ struct MenuBarPanel: View {
             }
             let share = w?.share ?? 0
             MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
-            Text(w?.source.label ?? "暂无窗口").font(.mono(9.5)).foregroundStyle(.secondary)
-            RollingNumber(w.map { Fmt.money($0.cost) + ($0.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? "") } ?? " ")
+            Text(w?.source == .official && store.plan.officialFromCLI ? "Claude Code 官方" : w?.source.label ?? "暂无窗口")
+                .font(.mono(9.5)).foregroundStyle(.secondary)
+            RollingNumber(store.plan.officialFromCLI && w?.source == .official && w?.end == nil ? "重置时间未上报"
+                : w.map { Fmt.money($0.cost) + ($0.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? "") } ?? " ")
                 .font(.mono(9.5).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity)

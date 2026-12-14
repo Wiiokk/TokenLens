@@ -86,9 +86,10 @@ struct ConsentSession: Codable, Hashable, Sendable {
 struct ConsentSpan: Codable, Identifiable, Equatable, Sendable {
     let signal: AgentSignal
     let end: Date
-    var id: String { signal.id + "|" + String(signal.since.timeIntervalSince1970) }
+    var episodeID: String? = nil
+    var id: String { signal.id + "|" + (episodeID ?? String(signal.since.timeIntervalSince1970)) }
     // Claude's notification arrives after the prompt opens; the batch/turn may finish after the decision.
-    var measured: Bool { signal.client == .antigravity || signal.client == .codex }
+    var measured: Bool { signal.client == .antigravity || signal.client == .codex || signal.client == .harness }
 }
 
 struct ConsentLedger: Codable, Equatable, Sendable {
@@ -201,6 +202,23 @@ final class ConsentMonitor {
         load()
     }
 
+    @ObservationIgnored private var harnessRows: [AgentSignal] = []
+    @ObservationIgnored private var harnessSpans: [ConsentSpan] = []
+
+    func replaceHarness(files: [String: FileParse], at now: Date) {
+        let reports = files.values.compactMap { $0.harness?.activity }
+        let rows = reports.flatMap { $0.approvalRequests.values }
+            .filter { $0.observed <= now && now < $0.validThrough }
+            .sorted { ($0.observed, $0.id) < ($1.observed, $1.id) }
+        let spans = reports.flatMap(\.approvalSpans)
+            .filter { $0.end <= now && now.timeIntervalSince($0.end) <= ConsentLedger.retention }
+            .sorted { ($0.end, $0.id) < ($1.end, $1.id) }
+        guard harnessRows != rows || harnessSpans != spans else { return }
+        harnessRows = rows
+        harnessSpans = spans
+        apply(callbackLedger, at: now)
+    }
+
     func replaceCodex(sessions: [AgentSignal], spans: [ConsentSpan]) {
         guard codexRows != sessions || codexSpans != spans else { return }
         codexRows = sessions
@@ -236,7 +254,7 @@ final class ConsentMonitor {
     func apply(_ ledger: ConsentLedger, at now: Date = .now) {
         callbackLedger = ledger
         var combined = ledger
-        for row in codexRows + permissionRows where row.observed <= now && now < row.validThrough {
+        for row in codexRows + permissionRows + harnessRows where row.observed <= now && now < row.validThrough {
             if let previous = combined.sessions[row.id], previous.phase == .waiting,
                previous.observed <= now, now < previous.validThrough {
                 // One session can have both a question and an independent permission
@@ -251,7 +269,7 @@ final class ConsentMonitor {
         }
         let next = combined.live(at: now)
         if sessions != next { sessions = next }
-        let recent = (ledger.spans + codexSpans).filter { now.timeIntervalSince($0.end) <= ConsentLedger.retention }.sorted { $0.end < $1.end }
+        let recent = (ledger.spans + codexSpans + harnessSpans).filter { now.timeIntervalSince($0.end) <= ConsentLedger.retention }.sorted { $0.end < $1.end }
         if spans != recent { spans = recent }
         expiry?.cancel()
         if observer != nil, let earliest = next.map(\.validThrough).min() {

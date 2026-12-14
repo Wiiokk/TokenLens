@@ -16,6 +16,7 @@ struct OfficialUsage: Sendable, Equatable {
     var fetchedAt: Date
     /// From the desktop app's local history: percentages only, without reset times.
     var fromDesktop = false
+    var fromCLI = false
 
     /// `{"five_hour":{"utilization":12.0,"resets_at":"2026-11-07T09:00:00.123+00:00"},"seven_day":{…}}`
     static func parse(_ data: Data, at now: Date) -> OfficialUsage? {
@@ -58,6 +59,7 @@ final class ClaudeAccount {
 
     private(set) var status: Status
     private(set) var usage: OfficialUsage?
+    private(set) var cliQuota: ClaudeCodeQuota?
     private(set) var chatSync: ChatSync = .idle
     private(set) var chatCount = 0
     var onChange: (() -> Void)?
@@ -74,6 +76,7 @@ final class ClaudeAccount {
     private static let chatBatch = 60
     @ObservationIgnored private var organization: String?
     @ObservationIgnored private let reader = PageReader()
+    @ObservationIgnored private var quotaObserver: NSObjectProtocol?
     private static let flag = "claudeWebConnected"
 
     init() {
@@ -81,6 +84,34 @@ final class ClaudeAccount {
     }
 
     var isConnected: Bool { UserDefaults.standard.bool(forKey: Self.flag) }
+
+    func observeLocalQuota(_ enabled: Bool) {
+        if !enabled {
+            if let quotaObserver { DistributedNotificationCenter.default().removeObserver(quotaObserver) }
+            quotaObserver = nil
+            cliQuota = nil
+            return
+        }
+        guard quotaObserver == nil else { return }
+        quotaObserver = DistributedNotificationCenter.default().addObserver(forName: ClaudeCodeQuota.changed, object: nil,
+                                                                           queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshLocalQuota() }
+        }
+        refreshLocalQuota()
+    }
+
+    func refreshLocalQuota() {
+        guard quotaObserver != nil else { return }
+        let profile = ClaudeCodeQuota.profile
+        let current = ClaudeCodeQuota.load(ClaudeCodeQuota.file(for: profile), account: ClaudeCodeQuota.accountKey(for: profile))
+        guard cliQuota != current else { return }
+        cliQuota = current
+        onChange?()
+    }
+
+    deinit {
+        if let quotaObserver { DistributedNotificationCenter.default().removeObserver(quotaObserver) }
+    }
 
     /// `manual` skips the throttle: the user just signed in or pressed refresh.
     func refresh(manual: Bool = false) async {

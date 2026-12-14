@@ -108,11 +108,12 @@ struct DayReplay: Sendable {
                 date: max(start, interval.start), end: min(item.endedAt, interval.end),
                 kind: .activity, detail: item.kind.label))
         }
-        for mark in ledger.compactions.values where inside(mark.date) {
+        let detailedMarkIDs = Set(compactions.map(\.id))
+        for mark in ledger.compactions.values where inside(mark.date) && !detailedMarkIDs.contains(mark.id) {
             let model = mark.turnID.flatMap { ledger.turns[$0]?.model } ?? ledger.threads[mark.threadID]?.model
             if let lane = project(session: mark.threadID, turn: mark.turnID, model: model) {
                 marks.append(ReplayMark(id: "c|" + mark.id, session: mark.threadID, project: lane,
-                    date: mark.date, kind: .compaction, detail: "Codex 上下文压缩"))
+                    date: mark.date, kind: .compaction, detail: "上下文压缩"))
             }
         }
         for mark in compactions where inside(mark.date) {

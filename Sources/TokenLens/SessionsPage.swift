@@ -253,7 +253,7 @@ struct SessionInspector: View {
                     Button { showModelComparison = true } label: {
                         Label("换模型试算", systemImage: "arrow.left.arrow.right")
                     }
-                    if row.client == .codex {
+                    if row.client != .chat {
                         Button { showExecution = true } label: {
                             Label("执行乐谱与协作", systemImage: "chart.bar.doc.horizontal")
                         }

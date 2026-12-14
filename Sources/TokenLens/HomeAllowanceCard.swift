@@ -179,12 +179,14 @@ struct HomeAllowanceCard: View {
 
     private func claudeWindow(_ title: String, _ window: PlanWindow?, resetKnown: Bool, now: Date) -> some View {
         let expired = window?.end.map { $0 <= now } ?? false
-        let basis = window?.source == .official ? "官方" : window == nil ? "未开始" : window?.share == nil ? "未校准" : "估算"
-        let reset = expired ? "窗口到期 · 等待更新"
+        let missing = store.plan.officialFromCLI ? "未上报" : "未开始"
+        let basis = window?.source == .official ? "官方" : window == nil ? missing : window?.share == nil ? "未校准" : "估算"
+        let missingReset = store.plan.officialFromCLI && window?.source == .official && window?.end == nil
+        let reset = missingReset ? "重置时间未上报" : expired ? "窗口到期 · 等待更新"
             : resetKnown ? window?.end.map { "重置 " + Fmt.quotaResetText($0) } ?? "暂无进行中的窗口" : "重置时间未知"
         let source = window?.source == .official && store.plan.officialFromDesktop ? "官方快照 · 重置估算"
-            : window?.source.label ?? "未开始"
-        let detail = window.map { "本机记录 " + Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" }
+            : window?.source.label ?? missing
+        let detail = missingReset ? nil : window.map { "本机记录 " + Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" }
         return windowStrip(title, share: expired ? nil : window?.share,
                            basis: basis, reset: source + " · " + reset, extra: detail, expired: expired)
     }
@@ -199,6 +201,7 @@ struct HomeAllowanceCard: View {
             return reports.count == 1 ? first.note(at: now) : "\(reports.count) 个池 · " + first.note(at: now)
         }
         if let at = store.plan.officialAt {
+            if store.plan.officialFromCLI { return "Claude Code 快照 · " + LiveStrip.ago(now.timeIntervalSince(at)) }
             return (store.plan.officialFromDesktop ? "桌面快照 · " : "已核对 · ") + LiveStrip.ago(now.timeIntervalSince(at))
         }
         return store.plan.active ? "本机估算" : "暂无套餐"
@@ -240,7 +243,8 @@ struct HomeAllowanceCard: View {
 
     private var planLabel: String {
         let status = store.plan
-        return status.plan.label + (status.detected ? "（自动检测）" : "") + " · 月费 " + Fmt.money(status.monthlyPrice, digits: 0)
+        return status.label + (status.detected ? "（自动检测）" : "")
+            + (status.monthlyPrice > 0 ? " · 月费 " + Fmt.money(status.monthlyPrice, digits: 0) : "")
     }
 
     private var valueLabel: String {
@@ -256,7 +260,7 @@ struct HomeAllowanceCard: View {
             } else {
                 Button("连接 claude.ai…") { connecting = true }
                 Button("校准…") { calibrating = true }.disabled(!store.plan.active)
-                if store.plan.officialAt != nil || store.account.isConnected {
+                if store.account.isConnected {
                     Button("刷新官方额度") { Task { await store.account.refresh(manual: true) } }
                         .disabled(store.account.status == .checking)
                 }
@@ -272,6 +276,7 @@ struct HomeAllowanceCard: View {
 
     private var coverageNote: String? {
         guard !isChatGPT else { return nil }
+        if store.plan.officialFromCLI { return "Claude Code 状态栏上报的订阅窗口 · 随 CLI 回调更新" }
         switch store.account.status {
         case .needsLogin:
             return "claude.ai 登录已过期 · 当前为本机估算"

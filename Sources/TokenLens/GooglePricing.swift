@@ -1,27 +1,58 @@
 import Foundation
 
-/// Standard text API equivalents from https://aistudio.google.com/docs/pricing, checked 2026-12-04.
+/// Standard text API equivalents from https://aistudio.google.com/docs/pricing, checked 2026-12-12.
 /// Antigravity account quotas and explicit cache-storage hours are separate from token costs.
 enum GooglePricing {
-    /// Accept exact API IDs and verified display names; only the effort suffix is removable.
+    /// Keep the effort of CLI model IDs in the ledger. Pricing resolves their base SKU separately.
     static func modelID(_ raw: String) -> String {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var key = clean.lowercased()
         for prefix in ["models/", "google/"] where key.hasPrefix(prefix) { key.removeFirst(prefix.count) }
-        for suffix in [" (low)", " (medium)", " (high)", " (max)", " (minimal)"] where key.hasSuffix(suffix) {
-            key.removeLast(suffix.count)
+        if let separator = key.range(of: " (", options: .backwards), key.hasSuffix(")") {
+            let base = key[..<separator.lowerBound].replacingOccurrences(of: " ", with: "-")
+            let level = String(key[separator.upperBound..<key.index(before: key.endIndex)])
+            if base.hasPrefix("gemini-4-") {
+                let cliLevel = level == "extra" ? "xhigh" : level
+                return effortModels[base + "-" + cliLevel] == base ? base : clean
+            }
+            if ["low", "medium", "high", "max", "minimal"].contains(level), knownIDs.contains(base) { return base }
         }
         key = key.replacingOccurrences(of: " ", with: "-")
-        return knownIDs.contains(key) ? key : clean
+        return knownIDs.contains(key) || effortModels[key] != nil ? key : clean
+    }
+
+    static func pricingID(_ raw: String) -> String {
+        let id = modelID(raw)
+        return effortModels[id] ?? id
     }
 
     static func displayName(_ raw: String) -> String? {
         let id = modelID(raw)
-        guard knownIDs.contains(id) else { return nil }
-        return id.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+        let base = effortModels[id] ?? id
+        guard knownIDs.contains(base) else { return nil }
+        let name = base.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+        guard base != id else { return name }
+        let level = id.dropFirst(base.count + 1)
+        return name + " (" + (level == "xhigh" ? "Extra" : level.capitalized) + ")"
     }
 
     private static let knownIDs = Set(rules.map(\.pattern))
+
+    /// Google's model selector and headless CLI reference identify these efforts (Extra = xhigh).
+    /// https://antigravity.google/docs/cli/headless/
+    /// An Orchestrator, image model or unrecognized suffix has no inferred text-model price.
+    private static let effortModels: [String: String] = {
+        var aliases: [String: String] = [:]
+        let standard = ["low", "medium", "high"]
+        let extended = standard + ["xhigh"]
+        let models = ["gemini-4-argon": standard, "gemini-4-carbon": standard,
+                      "gemini-4-hydrogen": extended, "gemini-4-neon": extended,
+                      "gemini-3.8-flash": standard, "gemini-3.6-flash": ["medium", "high"]]
+        for (model, levels) in models {
+            for level in levels { aliases[model + "-" + level] = model }
+        }
+        return aliases
+    }()
 
     static let rules: [PriceRule] = {
         func text(_ id: String, input: Double, output: Double, cached: Double) -> PriceRule {

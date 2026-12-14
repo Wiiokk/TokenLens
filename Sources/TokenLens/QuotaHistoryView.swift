@@ -10,6 +10,7 @@ struct QuotaHistoryView: View {
     @ViewState private var recoveryMarks: [String: [String: WindowRecoveryMarks]] = [:]
     @ViewState private var source = ""
     @ViewState private var window = ""
+    @ViewState private var showCounts = false
     @ViewState private var hovered: Date?
     @ViewState private var pinned: Date?
     @FocusState private var chartFocused: Bool
@@ -29,9 +30,18 @@ struct QuotaHistoryView: View {
         let ledger: Int
         let quota: Int
         let official: Date?
+        let cli: Date?
     }
 
     private var historyScope: HistoryScope {
+        if provider == .antigravity {
+            return .init(provider: provider, days: days, root: store.settings.antigravityPath, account: nil,
+                         enabled: store.settings.antigravityEnabled)
+        }
+        if provider == .claude {
+            return .init(provider: provider, days: days, root: ClaudeCodeQuota.profile.path,
+                         account: store.account.cliQuota?.account, enabled: store.settings.claudeEnabled)
+        }
         let codex = provider == .chatgpt
         return .init(provider: provider, days: days, root: codex ? store.quotaRoot : "",
                      account: codex ? (store.currentAccountLimits?.accountKey ?? store.reportedQuotas.first?.snapshot.accountKey) : nil,
@@ -56,12 +66,26 @@ struct QuotaHistoryView: View {
                     .fixedSize()
             }
             if let history, loadedScope == historyScope {
-                if history.readings.isEmpty {
+                if history.readings.isEmpty && history.counts.isEmpty {
                     if let cards = history.resetCards { CodexResetCardHistoryView(history: cards.history) }
                     ContentUnavailableView("当前时段没有额度快照", systemImage: "clock",
                                            description: Text("选择更长的时段，或在数据源检查本地记录。"))
                 } else {
-                    charts(history)
+                    if !history.counts.isEmpty && !history.readings.isEmpty {
+                        GlassSegments("额度单位", selection: $showCounts, values: [false, true]) { $0 ? "剩余额度数" : "已用百分比" }.fixedSize()
+                    }
+                    if !history.counts.isEmpty && (showCounts || history.readings.isEmpty) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("CLI 未提供账户标识 · 剩余额度数").font(.caption).foregroundStyle(.secondary)
+                            Table(history.counts) {
+                                TableColumn("观测时间") { Text(Fmt.stamp($0.date)) }
+                                TableColumn("额度窗口", value: \.label)
+                                TableColumn("剩余") { Text($0.remaining.formatted()).monospacedDigit() }
+                                TableColumn("预定重置") { Text($0.reset.map { Fmt.stamp($0) } ?? "—") }
+                                TableColumn("来源", value: \.source)
+                            }
+                        }
+                    } else { charts(history) }
                 }
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
@@ -73,7 +97,8 @@ struct QuotaHistoryView: View {
         }
         .task(id: Revision(scope: historyScope, ledger: store.analysisGeneration,
                            quota: provider == .chatgpt ? store.codexQuotaRevision : 0,
-                           official: provider == .claude ? store.account.usage?.fetchedAt : nil)) {
+                           official: provider == .claude ? store.account.usage?.fetchedAt : nil,
+                           cli: provider == .claude ? store.account.cliQuota?.observed : provider == .antigravity ? store.antigravityQuota?.observed : nil)) {
             let requested = historyScope
             let range = range(endingAt: .now)
             let result = await store.quotaHistory(for: provider, interval: range, hourly: days == 1)
@@ -119,7 +144,7 @@ struct QuotaHistoryView: View {
                     }
                 }.fixedSize()
             } else if let r = series?.points.last {
-                Label(r.account == nil ? "账户未知" : "当前账户", systemImage: "person.crop.circle")
+                Label(sourceLabel(r), systemImage: "person.crop.circle")
                     .font(.caption).foregroundStyle(.secondary).help(sourceLabel(r))
             }
             Picker("额度窗口", selection: Binding(get: { currentWindow }, set: { window = $0; clearSelection() })) {
@@ -141,7 +166,11 @@ struct QuotaHistoryView: View {
                 Button { clearSelection() } label: { Label("回到最新", systemImage: "pin.slash") }
                     .controlSize(.small)
             }
-            if let selected { Text((selected.poolID == nil ? "" : selected.direct == true ? "账户直读 · " : "本机快照 · ") + Fmt.stamp(selected.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            if let selected {
+                let origin = provider == .antigravity ? (selected.direct == true ? "CLI 账户查询 · " : "CLI 状态栏 · ")
+                    : selected.poolID == nil ? "" : selected.direct == true ? "账户直读 · " : "本机快照 · "
+                Text(origin + Fmt.stamp(selected.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
         }
         if let changes = series?.replenishment {
             QuotaChangeSummary(changes: changes, marks: marks) { date in
@@ -215,7 +244,7 @@ struct QuotaHistoryView: View {
             if let reset = selected?.reset { Text("窗口重置 " + Fmt.stamp(reset)) }
         }.font(.caption).foregroundStyle(.secondary)
         Divider()
-        Text(provider == .chatgpt ? "同期本机项目活动 · 全部 Codex 账户" : "同期本机项目活动").font(.subheadline.weight(.semibold))
+        Text(provider == .chatgpt ? "同期本机项目活动 · 全部 Codex 账户" : provider == .antigravity ? "同期本机项目活动 · Antigravity 所有模型" : "同期本机项目活动").font(.subheadline.weight(.semibold))
         let activityUnit: Calendar.Component = days == 1 ? .hour : .day
         Chart(data.activity) { a in
             if let bucket = Calendar.current.dateInterval(of: activityUnit, for: a.date),
@@ -308,6 +337,7 @@ struct QuotaHistoryView: View {
 
     private func sourceLabel(_ r: QuotaReading) -> String {
         if store.isDemo { return "演示账户" }
+        if r.source == "Antigravity CLI" { return "Antigravity CLI · 账户标识未上报" }
         let name = URL(fileURLWithPath: r.source).lastPathComponent
         let origin = r.source.hasPrefix("/") ? name + " " + String(LedgerIndex.key(r.source).prefix(4)) : name
         return origin + (r.account.map { " · " + String($0.prefix(6)) } ?? " · 账户未知")

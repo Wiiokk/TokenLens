@@ -48,6 +48,7 @@ struct FileParse: Sendable {
     var executionFingerprint = ""
     var claude: ClaudeState?
     var antigravitySession: String?
+    var antigravityTurnID: String?
     var harness: HarnessState?
     var compactions: [Compaction] = []
     var costStates: [CostState] = []
@@ -80,6 +81,7 @@ struct FileParse: Sendable {
 
 /// Claude Code parse state carried across incremental reads.
 struct ClaudeState: Sendable {
+    var execution = ClaudeExecution()
     var pendingRequest: Date?
     var lastTimestamp: Date?
     var lastModel: (session: String, model: String)?
@@ -418,7 +420,9 @@ enum UsageLoader {
         var revisions = Hasher()
         let selectedRoot = SourceLocator.resolved(config.codexPath)
         var quotaLog = CodexQuotaLog(root: selectedRoot)
-        let captures = cache.keys.filter { owner[$0] == .antigravity && AntigravityFiles.isCapture($0) }.sorted()
+        let antigravityFiles = cache.keys.filter { owner[$0] == .antigravity }
+        let workspaces = AntigravityWorkspace.directories(for: antigravityFiles)
+        let captures = antigravityFiles.filter(AntigravityFiles.isCapture).sorted()
         var captured: [String: UsageEvent] = [:]
         for path in captures {
             for (key, event) in cache[path]!.events { captured[key] = event }
@@ -456,6 +460,8 @@ enum UsageLoader {
             stat.files += 1
             var place = perLocation[locationOf[path] ?? ""] ?? (0, 0, nil)
             place.files += 1
+            let workspace = workspaces[path]
+            if let workspace { revisions.combine(workspace) }
             let rows = client == .codex && !file.hasRecords ? file.fallback : file.events
             let firstModel = file.codex?.firstModel
             for (key, raw) in rows {
@@ -480,8 +486,12 @@ enum UsageLoader {
                     revisions.combine(web.directSearches)
                     revisions.combine(web.directFetches)
                 }
-                if client == .antigravity, let extra = captured[key] {
-                    AntigravityParser.enrich(&event, from: extra)
+                if client == .antigravity {
+                    if let extra = captured[key] { AntigravityParser.enrich(&event, from: extra) }
+                    if let workspace {
+                        event.projectDirectory = workspace
+                        event.project = projectName(cwd: workspace)
+                    }
                 }
                 // Codex records logged before the first turn_context belong to the file's first model.
                 if event.model == "gpt-unknown", let firstModel {
@@ -730,8 +740,28 @@ enum UsageLoader {
             p.appendWitness = appendWitness(url: url, through: p.offset)
             p.modified = modified
             p.size = size
-            if kind == .codex { p.executionFingerprint = p.execution.fingerprint }
+            if kind != .chat { p.executionFingerprint = p.execution.fingerprint }
             return p
+        }
+
+        if kind == .harness, compressed, let zstd, var previous = old, let decoded = previous.harness?.decodedBytes,
+           size > previous.size, size - previous.size <= 2 * 1024 * 1024, let identity = LedgerFileIdentity(url),
+           let witness = previous.appendWitness, witness == appendWitness(url: url, through: previous.size) {
+            slots.wait()
+            let frames = HarnessParser.decodeFrames(at: url, from: previous.size, identity: identity,
+                                                    limit: 6 * 1024 * 1024, binary: zstd)
+            slots.signal()
+            if let frames {
+                previous.offset = decoded
+                consume(frames, into: &previous, kind: .harness)
+                previous.harness?.decodedBytes = previous.offset
+                previous.offset = 0
+                previous.size = size
+                previous.modified = modified
+                previous.executionFingerprint = previous.execution.fingerprint
+                previous.appendWitness = appendWitness(url: url, through: size)
+                return previous
+            }
         }
 
         var p = FileParse(modified: modified, size: size)
@@ -749,13 +779,15 @@ enum UsageLoader {
             slots.wait()
             defer { slots.signal() }
             guard Zstd.readLines(url, binary: zstd, consume: { consume($0, into: &p, kind: kind) }) else { return nil }
+            if kind == .harness { p.harness?.decodedBytes = p.offset }
             p.offset = 0
+            if kind == .harness { p.appendWitness = appendWitness(url: url, through: size) }
         } else {
             guard readPlain(url, from: 0, bytes: size, slots: slots,
                             consume: { consume($0, into: &p, kind: kind) }) else { return nil }
             if kind != .chat { p.appendWitness = appendWitness(url: url, through: p.offset) }
         }
-        if kind == .codex { p.executionFingerprint = p.execution.fingerprint }
+        if kind != .chat { p.executionFingerprint = p.execution.fingerprint }
         return p
     }
 
@@ -869,11 +901,11 @@ enum UsageLoader {
 // MARK: - Claude Code
 
 enum ClaudeParser {
+    private static let parentMark = Data(#""parentUuid""#.utf8)
     private static let usageMark = Data(#""usage""#.utf8)
     private static let assistantMark = Data(#""type":"assistant""#.utf8)
     private static let titleMark = Data(#""type":"custom-title""#.utf8)
     private static let userMark = Data(#""type":"user""#.utf8)
-    private static let toolResultMark = Data(#""tool_result""#.utf8)
     private static let requestMark = Data(#""type":"api-request","#.utf8)
     private static let costMark = Data(#""type":"cost-state""#.utf8)
     private static let compactMark = Data(#""subtype":"compact_boundary""#.utf8)
@@ -896,7 +928,7 @@ enum ClaudeParser {
         if line.has(titleMark) { return .title }
         if line.has(userMark) {
             if line.has(summaryMark) { return .summary }
-            return line.has(toolResultMark) ? nil : .user
+            return .user
         }
         return nil
     }
@@ -910,14 +942,25 @@ enum ClaudeParser {
             (obj["timestamp"] as? String).flatMap { isoFrac.date(from: $0) ?? iso.date(from: $0) }
         }
 
+        let linkDecoder = JSONDecoder()
         for line in data.jsonLines() {
-            guard let kind = classify(line),
-                  let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                  let sid = obj["sessionId"] as? String
-            else { continue }
+            guard let kind = classify(line) else {
+                // Attachments may sit between a prompt and its answer. Decode only the two IDs.
+                if line.has(parentMark), let link = try? linkDecoder.decode(ClaudeExecution.Link.self, from: line) {
+                    st.execution.inherit(link.uuid, parent: link.parentUuid)
+                }
+                continue
+            }
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  let sid = obj["sessionId"] as? String else { continue }
+            st.execution.inherit(obj["uuid"] as? String, parent: obj["parentUuid"] as? String)
             let when = date(obj)
             if let when { st.lastTimestamp = max(st.lastTimestamp ?? when, when) }
 
+            let turnID: String?
+            if let when, kind == .user || kind == .assistant {
+                turnID = st.execution.observe(obj, session: sid, at: when, ledger: &out.execution)
+            } else { turnID = nil }
             switch kind {
             case .title:
                 if let t = obj["customTitle"] as? String, !t.isEmpty { out.titles[sid] = t }
@@ -964,6 +1007,10 @@ enum ClaudeParser {
                     st.pendingSummary = nil
                 }
                 out.compactions.append(c)
+                if out.execution.threads[sid] == nil {
+                    out.execution.threads[sid] = ExecutionThread(id: sid, client: .claudeCode, model: c.model ?? "")
+                }
+                out.execution.compactions[c.id] = ExecutionCompaction(id: c.id, threadID: sid, date: when)
 
             case .summary:
                 guard let when, let msg = obj["message"] as? [String: Any] else { continue }
@@ -998,6 +1045,7 @@ enum ClaudeParser {
                 if text == nil, let blocks = msg["content"] as? [[String: Any]] {
                     text = blocks.first(where: { $0["type"] as? String == "text" })?["text"] as? String
                 }
+                if let blocks = msg["content"] as? [[String: Any]], blocks.contains(where: { $0["type"] as? String == "tool_result" }) { continue }
                 if let p = UsageLoader.cleanPrompt(text) {
                     out.prompts[sid] = p
                     let offset = out.offset + line.startIndex - data.startIndex
@@ -1037,6 +1085,7 @@ enum ClaudeParser {
                     input: input, output: output, write5m: write - write1h, write1h: write1h, cacheRead: read,
                     fast: old?.fast == true || (usage["speed"] as? String) == "fast"
                 )
+                event.turnID = old?.turnID ?? turnID
                 event.projectDirectory = old?.projectDirectory ?? obj["cwd"] as? String
                 event.branch = old?.branch ?? (obj["gitBranch"] as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 }
                 let thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0
@@ -1371,7 +1420,9 @@ enum CodexParser {
 // MARK: - DeepSeek Harness
 
 /// Harness parse state carried across reads of the same session file.
-struct HarnessState: Sendable {
+struct HarnessState: Sendable, Codable {
+    var activity = HarnessActivityState()
+    var decodedBytes: Int?
     var sessionId: String?
     var physicalID: String?
     var cwd: String?
@@ -1387,8 +1438,8 @@ struct HarnessState: Sendable {
 /// Reads settled responses from Harness generations. Chunks, retries and inherited fork history do not add usage.
 enum HarnessParser {
     private static let prefix = Data(#"{"type":""#.utf8)
-    private static let relevant: Set<String> = ["session", "session/title", "session/end-seed", "step/start", "step/end",
-                                                  "model/selection", "user/message", "assistant/message", "web/deepseek-search-llm-request"]
+    private static let relevant: Set<String> = Set(["session", "session/title", "session/end-seed", "step/start", "step/end",
+                                                  "model/selection", "user/message", "assistant/message", "web/deepseek-search-llm-request"]).union(HarnessActivityState.eventTypes)
 
     /// A migration leaves the previous canonical generation next to its successor.
     static func currentFiles(_ files: [(URL, Date, Int)]) -> [(URL, Date, Int)] {
@@ -1441,12 +1492,21 @@ enum HarnessParser {
             if type != "session" {
                 if type == "session/end-seed", data["inherited"] as? Bool == true { st.awaitingSeedEnd = false }
                 if st.awaitingSeedEnd || (obj["seq"] as? Int).map({ $0 < st.seedLength }) == true {
+                    if type == "request/context" {
+                        st.activity.contextLimit = (data["contextWindow"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+                        st.activity.contextModel = data["model"] as? String
+                    }
                     if type == "model/selection" {
                         st.model = data["model"] as? String ?? st.model
                         st.provider = data["provider"] as? String ?? st.provider
                     }
                     continue
                 }
+            }
+
+            if let date, let thread = st.physicalID, let session = st.sessionId, HarnessActivityState.eventTypes.contains(type) {
+                st.activity.consume(type, data: data, date: date, thread: thread, session: session, cwd: st.cwd,
+                                    model: st.model, into: &out.execution)
             }
 
             switch type {
@@ -1458,6 +1518,12 @@ enum HarnessParser {
                 st.physicalID = id
                 st.sessionId = st.isSubagent ? parent ?? id : id
                 st.cwd = obj["cwd"] as? String
+                if let id {
+                    var thread = ExecutionThread(id: id, parentID: st.isSubagent ? parent : nil,
+                                                 forkParentID: st.isSubagent ? nil : parent, label: st.isSubagent ? "子代理" : "主会话")
+                    thread.client = .harness
+                    out.execution.threads[id] = thread
+                }
                 st.seedLength = max(0, obj["seedLength"] as? Int ?? 0)
                 st.awaitingSeedEnd = obj["isSeeded"] as? Bool == true && obj["seedLength"] == nil
             case "step/start":
@@ -1478,6 +1544,19 @@ enum HarnessParser {
             case "model/selection":
                 if let m = data["model"] as? String, !m.isEmpty { st.model = m }
                 st.provider = data["provider"] as? String
+            case "compaction/summary":
+                guard let date, let sid = st.sessionId, let thread = st.physicalID,
+                      let id = data["compactionId"] as? String, let usage = data["usage"] as? [String: Any],
+                      let counts = HarnessUsage(usage), let model = data["model"] as? String else { continue }
+                let provider = (data["provider"] as? String)?.lowercased()
+                let hint: Vendor = provider?.contains("deepseek") == true ? .deepseek : .other
+                var event = UsageEvent(date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: model,
+                                       vendor: Vendor.detect(model: model, hint: hint), client: .harness, input: counts.input,
+                                       output: counts.output, write5m: counts.write, write1h: 0, cacheRead: counts.read, fast: false)
+                event.kind = .compaction
+                event.thinking = counts.thinking
+                event.projectDirectory = st.cwd
+                out.events.append(("dsh|compact|" + thread + "|" + id, event))
             case "session/title":
                 if !st.isSubagent, let sid = st.sessionId, let t = data["title"] as? String, !t.isEmpty {
                     out.titles[sid] = t
@@ -1508,6 +1587,17 @@ enum HarnessParser {
                     input: counts.input, output: counts.output, write5m: counts.write, write1h: 0,
                     cacheRead: counts.read, fast: false
                 )
+                if st.activity.contextModel == nil || st.activity.contextModel == model {
+                    e.contextWindow = st.activity.contextLimit
+                }
+                if let thread = st.physicalID {
+                    out.execution.threads[thread]?.model = model
+                    if let turn = data["turn"] as? Int {
+                        let key = "\(thread)#\(turn)"
+                        out.execution.turns[key]?.contextLimit = e.contextWindow
+                        out.execution.turns[key]?.model = model
+                    }
+                }
                 e.thinking = counts.thinking
                 var web = vendor == .deepseek ? DeepSeekWebUsage(usage: usage) : DeepSeekWebUsage()
                 if vendor == .deepseek, let blocks = message["content"] as? [[String: Any]] {

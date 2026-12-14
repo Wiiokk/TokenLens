@@ -128,10 +128,11 @@ private struct PriceRuleIndex: Sendable {
     func lookup(_ id: String) -> PriceRule? {
         if !exact.isEmpty {
             if let rule = exact[id] { return rule }
-            if id.hasPrefix("models/gemini") || id.hasPrefix("google/gemini") || id.hasPrefix("gemini ") {
-                if let rule = exact[GooglePricing.modelID(id)] { return rule }
+            if id.hasPrefix("gemini") || id.hasPrefix("models/gemini") || id.hasPrefix("google/gemini") {
+                if let rule = exact[GooglePricing.pricingID(id)] { return rule }
+            } else if let base = PriceRule.snapshotBase(id), let rule = exact[base] {
+                return rule
             }
-            if let base = PriceRule.snapshotBase(id), let rule = exact[base] { return rule }
         }
         for (key, rule) in legacyPrefixes where id.hasPrefix(key + "-") || id.hasPrefix(key + "@") { return rule }
         return containsRules.first { id.contains($0.key) }?.rule
@@ -545,7 +546,7 @@ enum Pricing {
         if m == "unknown" { return "未记录模型" }
         if m == "antigravity-unknown" { return "未记录模型（Antigravity）" }
         if m == "deepseek-unknown" { return "未记录模型（DeepSeek）" }
-        if m.contains("gemini"), let name = GooglePricing.displayName(model) { return name }
+        if m.contains("gemini") { return GooglePricing.displayName(model) ?? model }
         if m == "codex-auto-review" { return "Codex 自动审查" }
         if m.hasPrefix("gpt-") {
             var parts = m.dropFirst(4).split(separator: "-").map(String.init)

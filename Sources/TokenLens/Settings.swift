@@ -373,6 +373,7 @@ final class AppSettings {
     private(set) var deepSeekAccountRevision = 0
     private(set) var refreshingDeepSeekBalance = false
     private(set) var deepSeekBalanceAt: Date?
+    @ObservationIgnored private var deepSeekBalanceAttempt: Date?
 
     /// Clear account-specific observations only after the keychain accepted the change.
     @discardableResult
@@ -389,13 +390,16 @@ final class AppSettings {
         cachedKey = removing ? nil : trimmed
         deepSeekBalance = nil
         deepSeekBalanceAt = nil
+        deepSeekBalanceAttempt = nil
         deepSeekError = nil
         refreshingDeepSeekBalance = false
         return removing ? "已清除" : "已保存到钥匙串"
     }
 
-    func refreshDeepSeekBalance() async {
+    func refreshDeepSeekBalance(manual: Bool = true) async {
         guard !AppPreferences.isDemo, hasDeepSeekKey, !refreshingDeepSeekBalance else { return }
+        if !manual, let last = deepSeekBalanceAttempt, Date.now.timeIntervalSince(last) < 300 { return }
+        deepSeekBalanceAttempt = .now
         let revision = deepSeekAccountRevision
         refreshingDeepSeekBalance = true
         deepSeekError = nil

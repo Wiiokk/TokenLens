@@ -67,7 +67,7 @@ struct ClaudeCacheSetupRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label("缓存重建回放", systemImage: "point.3.connected.trianglepath.dotted")
+                Label("Claude Code 额度与缓存回放", systemImage: "point.3.connected.trianglepath.dotted")
                 Spacer()
                 Button(installed ? "断开" : "接入状态栏") {
                     do {
@@ -76,7 +76,7 @@ struct ClaudeCacheSetupRow: View {
                         issue = nil
                     } catch { issue = error.localizedDescription }
                 }.controlSize(.small)
-                    .help("缓存重建需要 Claude Code 2.1.251 或更新版本，2.1.260 起支持重建原因")
+                    .help("订阅额度在 Claude Code 收到服务端回复后读取。缓存回放需要 2.1.251 或更新版本，2.1.260 起支持重建原因。")
             }.font(.mono(11))
             if let issue {
                 Text(issue).font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

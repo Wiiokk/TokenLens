@@ -1,50 +1,57 @@
 import SwiftUI
 
-struct ServiceCoverageCard: View {
-    let provider: HomeProvider
-    let showSources: () -> Void
+struct AntigravityAllowance: View {
+    var showsHistory = true
+    @ViewState private var historyVisible = false
     @Environment(UsageStore.self) private var store
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        let google = provider == .antigravity
-        GlassCard(padding: 10, spacing: 7) {
-            HStack(spacing: 8) {
-                Image(systemName: google ? Client.antigravity.symbol : Vendor.deepseek.symbol)
-                    .foregroundStyle(google ? Vendor.google.color : Vendor.deepseek.color)
-                Text(google ? "Antigravity 客户端" : "DeepSeek 模型").font(.mono(12, weight: .semibold))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Image(systemName: "gauge.with.dots.needle.50percent").foregroundStyle(Vendor.google.color)
+                Text("Antigravity 额度").font(.mono(12, weight: .semibold))
                 Spacer(minLength: 4)
-                Button(action: showSources) { Label("数据源", systemImage: "folder") }
-                    .controlSize(.small)
+                if showsHistory && settings.antigravityEnabled {
+                    Button { historyVisible = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                        .buttonStyle(.borderless).help("查看额度时间线").accessibilityLabel("额度时间线")
+                }
+                if settings.antigravityEnabled {
+                    Button { Task { await store.refreshAntigravityQuota() } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }.buttonStyle(.borderless).disabled(store.readingAntigravityQuota || store.isDemo)
+                        .accessibilityLabel("刷新 Antigravity 额度")
+                }
             }
-            if google, let snapshot = store.antigravityQuota, !snapshot.buckets.isEmpty {
-                AntigravityQuotaRows(snapshot: snapshot)
-            } else if google, let source = store.sources.first(where: { $0.client == .antigravity }),
-                      !source.enabled || source.events == 0 {
-                Text(source.enabled ? "尚未读到含 Token 数的请求，可在数据源查看扫描位置。" : "本地扫描已关闭，可在数据源中启用。")
-                    .font(.mono(10.5)).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-
-struct AntigravityQuotaRows: View {
-    let snapshot: AntigravityQuota
-    var compact = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(snapshot.buckets.prefix(compact ? 2 : snapshot.buckets.count)) { bucket in
-                HStack(spacing: 6) {
-                    Text(bucket.id).lineLimit(1).truncationMode(.middle)
-                    RollingNumber(bucket.readout, value: bucket.fraction ?? bucket.amount).fontWeight(.semibold)
-                    Spacer(minLength: 0)
-                    if !compact, let date = bucket.reset {
-                        Text("重置 " + date.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(.secondary)
+            if let snapshot = store.antigravityQuota {
+                ForEach(snapshot.buckets) { bucket in
+                    HStack {
+                        Text(bucket.label).fontWeight(.medium)
+                        Spacer()
+                        if bucket.isExpired(at: .now) { Text("已过重置时间") }
+                        else { RollingNumber(bucket.readout, value: bucket.fraction ?? bucket.amount) }
+                    }.font(.mono(11))
+                    if !bucket.disabled, !bucket.isExpired(at: .now), let fraction = bucket.fraction {
+                        MeterBar(fraction: fraction, color: Vendor.google.color, height: 3)
                     }
-                }.font(.mono(11))
+                    if let date = bucket.reset {
+                        Text("重置 " + date.formatted(.dateTime.month().day().hour().minute()))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if snapshot.buckets.isEmpty { Text("此账户未返回额度窗口").font(.caption) }
+                Text([snapshot.sourceLabel, snapshot.observed.formatted(date: .abbreviated, time: .shortened),
+                      snapshot.isStale(at: .now) ? "历史读数" : nil].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if store.antigravityQuotaError == nil {
+                Text(settings.antigravityEnabled ? "正在读取账户额度…" : "Antigravity 数据源已关闭")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Text("CLI 官方快照 · " + snapshot.observed.formatted(date: .abbreviated, time: .shortened))
-                .font(.caption).foregroundStyle(.secondary)
+            if let error = store.antigravityQuotaError {
+                Text(error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .lensSheet(isPresented: $historyVisible) { QuotaHistoryView(provider: .antigravity) }
+        .task(id: store.antigravityRefreshInput) { await store.observeAntigravityQuota() }
     }
 }

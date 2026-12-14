@@ -39,6 +39,12 @@ enum AntigravityFiles {
         URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent == "tokenlens-usage"
     }
 
+    static func validID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 128 && id.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
     static func ledgerSession(_ conversation: String) -> String {
         "antigravity:" + (UUID(uuidString: conversation)?.uuidString.lowercased() ?? conversation)
     }
@@ -58,13 +64,22 @@ struct AntigravityStep: Codable {
     var createdAt: String
     var model: String?
     var project: String?
-    var inputTokens: Int
-    var outputTokens: Int
+    var inputTokens: Int?
+    var outputTokens: Int?
     var cacheReadTokens: Int?
     var thinkingTokens: Int?
     var durationSeconds: Double?
 
+    struct ToolCall: Codable { let name: String }
+    var toolCalls: [ToolCall]?
+    // The capture writes normalized metadata only. Native transcript timestamps denote creation.
+    var capturedKind: ExecutionActivityKind?
+    var capturedFailure: Bool?
+    var capturedChildren: [String]?
+    var observedCompletion: Bool?
+
     var valid: Bool {
+        guard let inputTokens, let outputTokens else { return false }
         let cached = cacheReadTokens ?? 0, thinking = thinkingTokens ?? 0
         let counts = [inputTokens, outputTokens, cached, thinking]
         return stepIndex >= 0 && status == "DONE" && ["PLANNER_RESPONSE", "CHECKPOINT"].contains(type)
@@ -75,28 +90,100 @@ struct AntigravityStep: Codable {
 
 enum AntigravityParser {
     static let unknownModel = "antigravity-unknown"
-    private static let inputMarker = Data(#""input_tokens""#.utf8)
+    private static let rowTypes = ["PLANNER_RESPONSE", "CHECKPOINT", "USER_INPUT", "TOKENLENS_TOOL", "TOKENLENS_TURN_END"].map { Data(("\"" + $0 + "\"").utf8) }
 
     static func parse(_ data: Data, into p: inout FileParse) {
         guard let session = p.antigravitySession else { return }
+        let sid = AntigravityFiles.ledgerSession(session)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let (frac, plain) = UsageLoader.makeISO()
-        for line in data.jsonLines() where line.has(inputMarker) {
-            guard let row = try? decoder.decode(AntigravityStep.self, from: line), row.valid,
+        for line in data.jsonLines() where rowTypes.contains(where: { line.has($0) }) {
+            guard let row = try? decoder.decode(AntigravityStep.self, from: line), row.stepIndex >= 0, row.status == "DONE",
                   let date = frac.date(from: row.createdAt) ?? plain.date(from: row.createdAt) else { continue }
+            let key = "\(sid):\(row.stepIndex)"
             let model = GooglePricing.modelID(row.model.flatMap { $0.isEmpty ? nil : $0 } ?? unknownModel)
-            let sid = AntigravityFiles.ledgerSession(session)
+            if row.type == "USER_INPUT" {
+                let turn = "\(sid):turn:\(row.stepIndex)"
+                p.antigravityTurnID = turn
+                p.execution.turns[turn] = ExecutionTurnRecord(id: turn, threadID: sid, ownerIsExplicit: true,
+                    observedAt: date, status: "recorded")
+                continue
+            }
+            if row.type == "TOKENLENS_TURN_END" {
+                let id = "\(sid):turn:\(row.stepIndex)"
+                if var record = p.execution.turns[id] {
+                    let start = record.observedAt
+                    record.startedAt = min(start, date)
+                    record.endedAt = date
+                    // A repeated stream can report a cumulative duration. Use only the observed
+                    // input-to-result span for this same input step and conversation.
+                    record.durationMs = date > start ? date.timeIntervalSince(start) * 1000 : nil
+                    record.status = row.capturedFailure == true ? "failed" : "completed"
+                    p.execution.turns[id] = record
+                }
+                if p.antigravityTurnID == id { p.antigravityTurnID = nil }
+                continue
+            }
+            let turn = p.antigravityTurnID ?? ("unlinked:" + key)
+            let milliseconds = row.durationSeconds.flatMap { (0...Double(Int32.max) / 1000).contains($0) ? $0 * 1000 : nil }
+            if row.type == "TOKENLENS_TOOL", let kind = row.capturedKind {
+                let start = milliseconds.map { date.addingTimeInterval(-$0 / 1000) }
+                if p.execution.activities[key] == nil {
+                    p.execution.activities[key] = ExecutionActivity(id: key, threadID: sid, turnID: turn, kind: kind,
+                        startedAt: start, endedAt: date, durationMs: milliseconds, status: row.capturedFailure == true ? "failed" : "completed")
+                }
+                for child in row.capturedChildren ?? [] where AntigravityFiles.validID(child) {
+                    let childID = AntigravityFiles.ledgerSession(child)
+                    if childID != sid { p.execution.threads[childID] = ExecutionThread(id: childID, parentID: sid, client: .antigravity, label: "子代理") }
+                }
+            } else if row.type == "CHECKPOINT" {
+                p.execution.compactions[key] = ExecutionCompaction(id: key, threadID: sid, turnID: p.antigravityTurnID, date: date)
+            }
+            if p.execution.threads[sid] == nil {
+                p.execution.threads[sid] = ExecutionThread(id: sid, client: .antigravity, model: model == unknownModel ? "" : model)
+            }
+            guard row.valid, let input = row.inputTokens, let output = row.outputTokens else { continue }
             var event = UsageEvent(date: date, sessionId: sid, project: UsageLoader.projectName(cwd: row.project),
                                    model: model, vendor: Vendor.detect(model: model), client: .antigravity,
-                                   input: row.inputTokens, output: row.outputTokens, write5m: 0, write1h: 0,
+                                   input: input, output: output, write5m: 0, write1h: 0,
                                    cacheRead: row.cacheReadTokens ?? 0, fast: false)
+            event.turnID = p.antigravityTurnID
             if row.type == "CHECKPOINT" { event.kind = .compaction }
             event.thinking = row.thinkingTokens ?? 0
-            if let seconds = row.durationSeconds, (0...Double(Int32.max) / 1000).contains(seconds) {
-                event.latencyMs = Int((seconds * 1000).rounded())
+            event.latencyMs = milliseconds.map { Int($0.rounded()) }
+            if row.observedCompletion == true, let milliseconds {
+                p.execution.activities[key] = ExecutionActivity(id: key, threadID: sid, turnID: turn,
+                    kind: row.type == "CHECKPOINT" ? .compaction : .model,
+                    startedAt: date.addingTimeInterval(-milliseconds / 1000), endedAt: date,
+                    durationMs: milliseconds, status: "completed")
             }
-            p.events.append(("\(sid):\(row.stepIndex)", event))
+            if let calls = row.toolCalls {
+                var detail = EventDetail()
+                for (i, call) in calls.enumerated() {
+                    guard AntigravityFiles.validID(call.name) else { continue }
+                    if detail.tools.count < 24 { detail.tools.append(call.name) }
+                    let id = "\(key):requested:\(i)"
+                    // A model request is evidence of intent. The transcript does not give its end time.
+                    p.execution.activities[id] = ExecutionActivity(id: id, threadID: sid, turnID: turn,
+                        kind: toolKind(call.name), endedAt: date, status: "requested")
+                }
+                if !detail.tools.isEmpty { event.detail = detail }
+            }
+            p.events.append((key, event))
+        }
+    }
+
+    static func toolKind(_ name: String?) -> ExecutionActivityKind {
+        switch name {
+        case "run_command", "command_status", "send_command_input": .command
+        case "write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file", "apply_patch": .edit
+        case "grep_search", "find_by_name", "search_web", "read_url_content", "view_search_results": .search
+        case "invoke_subagent", "browser_subagent", "send_message": .agent
+        case "generate_image", "view_image": .image
+        case "task_boundary", "create_plan": .plan
+        case "call_mcp_tool", "list_resources", "read_resource": .connector
+        default: name?.hasPrefix("mcp_") == true ? .connector : .other
         }
     }
 
@@ -109,10 +196,11 @@ enum AntigravityParser {
         if event.project == "未知项目" { event.project = capture.project }
         if event.thinking == 0 { event.thinking = capture.thinking }
         if event.latencyMs == nil { event.latencyMs = capture.latencyMs }
+        if event.turnID == nil { event.turnID = capture.turnID }
     }
 }
 
-/// Pass stdout through unchanged and persist only counters, model, project basename, and observation time.
+/// Preserve stdout. Persist compact counters and activity metadata while discarding arguments, text and tool output.
 /// Each output row is appended with O_APPEND so concurrent captures cannot overwrite earlier steps.
 enum AntigravityCapture {
     private struct Envelope: Decodable {
@@ -120,7 +208,12 @@ enum AntigravityCapture {
         var conversationId: String?
         var configuration: Configuration?
         var stepUpdate: Update?
-        enum CodingKeys: String, CodingKey { case event, conversationId, configuration = "init", stepUpdate }
+        var result: Result?
+        enum CodingKeys: String, CodingKey { case event, conversationId, configuration = "init", stepUpdate, result }
+    }
+    private struct Result: Decodable {
+        let conversationId: String
+        var status: String?
     }
     private struct Configuration: Decodable { var model: String?; var cwd: String? }
     private struct Update: Decodable {
@@ -130,6 +223,18 @@ enum AntigravityCapture {
         var model: String?
         var durationSeconds: Double?
         var usage: Usage?
+        var toolName: String?
+        var toolInfo: ToolInfo?
+        var subagentInfo: Subagents?
+    }
+    private struct ToolInfo: Decodable {
+        struct Failure: Decodable {}
+        var name: String?
+        var error: Failure?
+    }
+    private struct Subagents: Decodable {
+        struct Child: Decodable { var conversationId: String? }
+        var subagents: [Child]?
     }
     private struct Usage: Decodable {
         let inputTokens, outputTokens: Int
@@ -147,35 +252,11 @@ enum AntigravityCapture {
         let formatter = UsageLoader.makeISO().0
         var configuration: Configuration?
         var configuredSession: String?
+        var inputSteps: [String: Int] = [:]
         var pending = Data()
         var discardingLine = false
         var reportedOversize = false
-        func record(_ line: Data) throws {
-            guard let envelope = try? decoder.decode(Envelope.self, from: line) else { return }
-            if envelope.event == "init", let id = envelope.conversationId {
-                configuredSession = id
-                configuration = envelope.configuration
-                return
-            }
-            guard envelope.event == "step_update", let step = envelope.stepUpdate, step.state == "DONE",
-                  ["agent_response", "checkpoint"].contains(step.stepType), let usage = step.usage else { return }
-            let id = step.conversationId
-            guard !id.isEmpty, id.utf8.count <= 128, id.utf8.allSatisfy({ c in
-                (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) || c == 45 || c == 95
-            }) else { return }
-            let cache = usage.cacheReadTokens ?? 0
-            guard (0...Int(Int32.max)).contains(usage.inputTokens), (0...Int(Int32.max)).contains(usage.outputTokens),
-                  (0...usage.inputTokens).contains(cache),
-                  usage.totalTokens.map({ $0 == usage.inputTokens + usage.outputTokens }) ?? true else { return }
-            let config = id == configuredSession ? configuration : nil
-            let model = (step.model ?? config?.model).flatMap { $0.utf8.count <= 256 ? $0 : nil }
-            let project = config?.cwd.map { UsageLoader.projectName(cwd: $0) }.flatMap { $0.utf8.count <= 255 ? $0 : nil }
-            let row = AntigravityStep(stepIndex: step.stepIndex, type: step.stepType == "checkpoint" ? "CHECKPOINT" : "PLANNER_RESPONSE",
-                                      status: "DONE", createdAt: formatter.string(from: clock()),
-                                      model: model, project: project,
-                                      inputTokens: usage.inputTokens - cache, outputTokens: usage.outputTokens,
-                                      cacheReadTokens: cache, thinkingTokens: usage.thinkingTokens, durationSeconds: step.durationSeconds)
-            guard row.valid else { return }
+        func append(_ row: AntigravityStep, session id: String) throws {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             let path = directory.appending(path: id + ".jsonl").path
@@ -186,6 +267,53 @@ enum AntigravityCapture {
             bytes.append(0x0a)
             try file.write(contentsOf: bytes)
             try file.close()
+        }
+        func record(_ line: Data) throws {
+            guard let envelope = try? decoder.decode(Envelope.self, from: line) else { return }
+            if envelope.event == "init", let id = envelope.conversationId {
+                configuredSession = id
+                configuration = envelope.configuration
+                return
+            }
+            if envelope.event == "result", let result = envelope.result,
+               let input = inputSteps.removeValue(forKey: result.conversationId), let status = result.status {
+                let row = AntigravityStep(stepIndex: input, type: "TOKENLENS_TURN_END", status: "DONE",
+                    createdAt: formatter.string(from: clock()), capturedFailure: status != "SUCCESS")
+                try append(row, session: result.conversationId)
+                return
+            }
+            guard envelope.event == "step_update", let step = envelope.stepUpdate, step.state == "DONE",
+                  step.stepIndex >= 0, AntigravityFiles.validID(step.conversationId) else { return }
+            let id = step.conversationId
+            let config = id == configuredSession ? configuration : nil
+            let model = (step.model ?? config?.model).flatMap { $0.utf8.count <= 256 ? $0 : nil }
+            let project = config?.cwd.map { UsageLoader.projectName(cwd: $0) }.flatMap { $0.utf8.count <= 255 ? $0 : nil }
+            var row = AntigravityStep(stepIndex: step.stepIndex, type: "", status: "DONE", createdAt: formatter.string(from: clock()),
+                                      model: model, project: project, durationSeconds: step.durationSeconds, observedCompletion: true)
+            switch step.stepType {
+            case "user_input":
+                row.type = "USER_INPUT"
+                inputSteps[id] = step.stepIndex
+            case "tool", "subagent":
+                row.type = "TOKENLENS_TOOL"
+                row.capturedKind = step.subagentInfo != nil || step.stepType == "subagent" ? .agent : AntigravityParser.toolKind(step.toolName ?? step.toolInfo?.name)
+                row.capturedFailure = step.toolInfo?.error != nil
+                row.capturedChildren = step.subagentInfo?.subagents?.compactMap(\.conversationId).filter(AntigravityFiles.validID)
+            case "agent_response", "checkpoint":
+                row.type = step.stepType == "checkpoint" ? "CHECKPOINT" : "PLANNER_RESPONSE"
+                if let usage = step.usage {
+                    let cache = usage.cacheReadTokens ?? 0
+                    guard (0...Int(Int32.max)).contains(usage.inputTokens), (0...Int(Int32.max)).contains(usage.outputTokens),
+                          (0...usage.inputTokens).contains(cache), usage.totalTokens.map({ $0 == usage.inputTokens + usage.outputTokens }) ?? true else { return }
+                    row.inputTokens = usage.inputTokens - cache
+                    row.outputTokens = usage.outputTokens
+                    row.cacheReadTokens = cache
+                    row.thinkingTokens = usage.thinkingTokens
+                    guard row.valid else { return }
+                } else if step.stepType != "checkpoint" { return }
+            default: return
+            }
+            try append(row, session: id)
         }
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {

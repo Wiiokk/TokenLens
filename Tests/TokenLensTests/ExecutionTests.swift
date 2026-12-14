@@ -26,6 +26,15 @@ struct ExecutionTests {
             endedAt: base.addingTimeInterval(end), durationMs: start.map { (end - $0) * 1000 }, status: "completed", exitCode: 0)
     }
 
+    @Test func replayedShorterCompletionKeepsLaterRecordedDuration() {
+        var newest = turn("t", duration: 30_000)
+        newest.endedAt = base.addingTimeInterval(30)
+        var ledger = ExecutionLedger(turns: ["t": newest])
+        ledger.merge(ExecutionLedger(turns: ["t": turn("t", duration: 10_000)]))
+        #expect(ledger.turns["t"]?.durationMs == 30_000)
+        #expect(ledger.turns["t"]?.endedAt == newest.endedAt)
+    }
+
     @Test func denseScoreKeepsLateActivityAndOnlyUsesRecordedBoundaries() throws {
         var turn = ExecutionTurn(id: "t", threadID: "s", date: base)
         turn.startedAt = base.addingTimeInterval(-1000)

@@ -61,6 +61,8 @@ struct ExecutionThread: Identifiable, Sendable, Codable {
     var id: String
     var parentID: String?
     var forkParentID: String?
+    /// Threads saved before multi-client recording belong to Codex.
+    var client: Client? = nil
     var label = "主会话"
     var model = ""
 }
@@ -93,13 +95,29 @@ struct ExecutionLedger: Sendable, Codable {
         for (id, mark) in other.compactions { compactions[id] = mark }
         for (id, incoming) in other.turns {
             guard var old = turns[id] else { turns[id] = incoming; continue }
+            if threads[old.threadID]?.client == .claudeCode {
+                var latest = incoming.observedAt > old.observedAt ||
+                    (incoming.observedAt == old.observedAt && incoming.endedAt != nil) ? incoming : old
+                if old.status == "branched" || incoming.status == "branched" {
+                    latest.status = "branched"
+                    latest.startedAt = nil
+                    latest.endedAt = nil
+                    latest.durationMs = nil
+                }
+                turns[id] = latest
+                continue
+            }
             if incoming.ownerIsExplicit { old.threadID = incoming.threadID; old.ownerIsExplicit = true }
             old.rootTurnID = incoming.rootTurnID ?? old.rootTurnID
-            old.startedAt = old.startedAt ?? incoming.startedAt
-            if let end = incoming.endedAt, old.endedAt == nil || end >= old.endedAt! {
-                old.endedAt = end; old.status = incoming.status
+            if let start = incoming.startedAt { old.startedAt = min(old.startedAt ?? start, start) }
+            if let end = incoming.endedAt, old.endedAt.map({ end >= $0 }) ?? true {
+                // Retain timing and terminal state from the same lifecycle observation.
+                old.durationMs = incoming.durationMs ?? (old.endedAt == end ? old.durationMs : nil)
+                old.endedAt = end
+                old.status = incoming.status
+            } else if old.endedAt == nil {
+                old.durationMs = incoming.durationMs ?? old.durationMs
             }
-            old.durationMs = incoming.durationMs ?? old.durationMs
             old.firstTokenMs = incoming.firstTokenMs ?? old.firstTokenMs
             if !incoming.model.isEmpty { old.model = incoming.model }
             if incoming.effort != "unknown" { old.effort = incoming.effort }
@@ -115,6 +133,14 @@ struct ExecutionLedger: Sendable, Codable {
         }
     }
 
+    func scoped(to client: Client) -> Self {
+        func includes(_ id: String) -> Bool { (threads[id]?.client ?? .codex) == client }
+        return Self(turns: turns.filter { includes($0.value.threadID) },
+                    activities: activities.filter { includes($0.value.threadID) },
+                    threads: threads.filter { includes($0.key) },
+                    compactions: compactions.filter { includes($0.value.threadID) })
+    }
+
     var fingerprint: String {
         var h = Hasher()
         for t in turns.values.sorted(by: { $0.id < $1.id }) {
@@ -126,7 +152,7 @@ struct ExecutionLedger: Sendable, Codable {
             h.combine(a.id); h.combine(a.startedAt); h.combine(a.endedAt); h.combine(a.status); h.combine(a.durationMs)
             h.combine(a.threadID); h.combine(a.turnID); h.combine(a.kind); h.combine(a.exitCode); h.combine(a.fileChanges)
         }
-        for t in threads.values.sorted(by: { $0.id < $1.id }) { h.combine(t.id); h.combine(t.parentID); h.combine(t.forkParentID); h.combine(t.label); h.combine(t.model) }
+        for t in threads.values.sorted(by: { $0.id < $1.id }) { h.combine(t.id); h.combine(t.parentID); h.combine(t.forkParentID); h.combine(t.label); h.combine(t.model); h.combine(t.client) }
         for c in compactions.values.sorted(by: { $0.id < $1.id }) { h.combine(c.id); h.combine(c.threadID); h.combine(c.date); h.combine(c.turnID) }
         return String(h.finalize())
     }
@@ -269,7 +295,16 @@ struct ExecutionSnapshot: Sendable {
         return copy
     }
 
-    static func build(ledger: ExecutionLedger, events: [UsageEvent], costs: [LedgerCharge], interval: DateInterval, vendor: Vendor?) -> ExecutionSnapshot {
+    static func build(ledger source: ExecutionLedger, events: [UsageEvent], costs: [LedgerCharge], interval: DateInterval,
+                      vendor: Vendor?, client: Client? = nil) -> ExecutionSnapshot {
+        let ledger = client.map { source.scoped(to: $0) } ?? source
+        func includes(_ e: UsageEvent) -> Bool {
+            e.client != .chat && e.kind == .request && (client == nil || e.client == client)
+        }
+        func executionThread(_ e: UsageEvent) -> String {
+            if let id = e.turnID, let owner = ledger.turns[id], owner.ownerIsExplicit { return owner.threadID }
+            return e.sessionId
+        }
         var result = ExecutionSnapshot(interval: interval)
         var byTurn: [String: ExecutionTurn] = [:]
         var allowedThreads = Set<String>()
@@ -279,19 +314,20 @@ struct ExecutionSnapshot: Sendable {
         var vendorsByTurn: [String: Set<Vendor>] = [:]
         for (index, e) in events.enumerated() {
             if index.isMultiple(of: 512), Task.isCancelled { return result }
-            guard e.client == .codex else { continue }
-            threadVendors[e.sessionId, default: []].insert(e.vendor)
+            guard includes(e) else { continue }
+            threadVendors[executionThread(e), default: []].insert(e.vendor)
             if let turnID = e.turnID { modelsByTurn[turnID, default: []].insert(e.model); vendorsByTurn[turnID, default: []].insert(e.vendor) }
         }
         func inside(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
         for (index, e) in events.enumerated() {
             if index.isMultiple(of: 512), Task.isCancelled { return result }
-            guard e.client == .codex, inside(e.date), vendor == nil || e.vendor == vendor else { continue }
-            allowedThreads.insert(e.sessionId)
+            guard includes(e), inside(e.date), vendor == nil || e.vendor == vendor else { continue }
+            let thread = executionThread(e)
+            allowedThreads.insert(thread)
             let cost = costs.indices.contains(index) ? costs[index] : .unknown
-            direct[e.sessionId, default: Totals()].add(e, cost: cost)
-            let key = e.turnID ?? "unlinked:" + e.recordID
-            var turn = byTurn[key] ?? ExecutionTurn(id: key, threadID: e.sessionId, date: e.date)
+            direct[thread, default: Totals()].add(e, cost: cost)
+            let key = e.turnID ?? "unlinked:" + e.client.rawValue + ":" + (e.recordID.isEmpty ? String(index) : e.recordID)
+            var turn = byTurn[key] ?? ExecutionTurn(id: key, threadID: thread, date: e.date)
             turn.totals.add(e, cost: cost); turn.responseIDs.append(e.recordID)
             if e.kind == .request, !cost.incomplete { turn.fullyPricedResponses += 1 }
             turn.project = e.project
@@ -300,7 +336,7 @@ struct ExecutionSnapshot: Sendable {
             if e.turnID == nil { turn.status = "unlinked" }
             byTurn[key] = turn
             if e.kind == .request {
-                result.health.append(ExecutionHealthPoint(id: e.recordID, threadID: e.sessionId, turnID: e.turnID, date: e.date,
+                result.health.append(ExecutionHealthPoint(id: e.recordID, threadID: thread, turnID: e.turnID, date: e.date,
                     promptTokens: e.promptSize, contextLimit: e.contextWindow,
                     cacheShare: e.promptSize > 0 ? Double(e.cacheRead) / Double(e.promptSize) : 0))
             }
@@ -439,7 +475,7 @@ struct ExecutionSnapshot: Sendable {
     private static func tools(_ activities: [ExecutionActivity]) -> ([ExecutionToolSummary], [ExecutionActivity]) {
         var grouped: [ExecutionActivityKind: ExecutionToolSummary] = [:]
         var slowest: [ExecutionActivity] = []
-        for activity in activities where activity.kind != .model {
+        for activity in activities where activity.kind != .model && activity.status != "requested" {
             var summary = grouped[activity.kind] ?? ExecutionToolSummary(kind: activity.kind)
             summary.count += 1
             if let code = activity.exitCode, code != 0 { summary.nonzeroExits += 1 }

@@ -173,7 +173,15 @@ enum ClaudeCacheReplay {
             else { oversized = true }
         }
         let sourceEnabled = UserDefaults.standard.object(forKey: "claudeEnabled") as? Bool ?? true
-        if !oversized, sourceEnabled, let session = try? record(sample, at: .now) {
+        guard !oversized, sourceEnabled else { return }
+        let now = Date.now
+        let profile = ClaudeCodeQuota.profile
+        if let quota = ClaudeCodeQuota.parse(sample, at: now, account: ClaudeCodeQuota.accountKey(for: profile)),
+           (try? quota.save(to: ClaudeCodeQuota.file(for: profile))) == true {
+            DistributedNotificationCenter.default().postNotificationName(ClaudeCodeQuota.changed, object: nil,
+                                                                         userInfo: nil, deliverImmediately: true)
+        }
+        if let session = try? record(sample, at: now) {
             DistributedNotificationCenter.default().postNotificationName(changed, object: LedgerIndex.key(session),
                                                                          userInfo: nil, deliverImmediately: true)
         }

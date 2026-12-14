@@ -26,6 +26,10 @@ private enum ExecutionFormat {
         switch status.lowercased() {
         case "completed", "complete", "succeeded", "success": "完成"
         case "failed", "error": "失败"
+        case "requested": "已发起"
+        case "unlinked": "独立请求"
+        case "recorded": "已记录"
+        case "branched": "多分支"
         case "interrupted", "aborted", "cancelled", "canceled": "已中止"
         case "inprogress", "in_progress", "running", "started": "进行中"
         default: "状态未记录"
@@ -120,7 +124,7 @@ private struct ExecutionWorkspace: View {
                     if waits.isEmpty || section != .turns {
                         GlassCard {
                             EmptyHint(text: "当前筛选暂无此类执行事件")
-                            Text("Codex 提供轮次与工具活动。Claude Code 和 Antigravity 接入后可记录等待区间。")
+                            Text("选定时间内暂无执行记录。客户端记录的请求、工具活动和等待区间会显示在这里。")
                                 .font(.mono(10)).foregroundStyle(.secondary)
                         }.fixedSize(horizontal: false, vertical: true)
                     }
@@ -588,7 +592,7 @@ struct ExecutionHealthCard: View {
                         .help("只标记当前会话的压缩事件，未根据上下文下降推断。密集事件在图中合并显示。")
                 }.font(.mono(10)).foregroundStyle(.secondary)
             } else {
-                Text("当前范围没有可关联的 Codex 请求上下文 · 实录压缩 \(series.marks.count) 次")
+                Text("当前范围没有可关联的请求上下文 · 实录压缩 \(series.marks.count) 次")
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
@@ -1043,7 +1047,7 @@ struct ExecutionCoverageCard: View {
 
     var body: some View {
         GlassCard(padding: 10, spacing: 7) {
-            CardHeader(title: "执行数据覆盖", subtitle: "来自当前筛选内的 Codex 日志", symbol: "checkmark.shield", tag: "coverage") {
+            CardHeader(title: "执行数据覆盖", subtitle: "来自当前筛选内的客户端记录", symbol: "checkmark.shield", tag: "coverage") {
                 Button(expanded ? "收起" : "缺口明细") { expanded.toggle() }.controlSize(.small)
             }
             HStack(spacing: 18) {

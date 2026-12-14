@@ -295,12 +295,14 @@ struct SourceCard: View {
                 }
             }
             if source.client == .antigravity && source.enabled {
+                Divider()
+                AntigravityAllowance()
                 DisclosureGroup("记录 Antigravity CLI 用量", isExpanded: $showsCaptureSetup) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("将示例任务替换为你的任务，在终端运行。")
                         Text("agy -p '你的任务' --output-format stream-json | '/Applications/Token Lens.app/Contents/MacOS/TokenLens' --capture-antigravity")
                             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        Text("要接入额度和待确认会话，把下方命令加入 Antigravity CLI 的 statusLine。已有状态栏脚本可转发同一份 JSON。")
+                        Text("要跟踪 CLI 的运行与待确认状态，可将下方命令接入 statusLine。已有状态栏脚本可以转发同一份 JSON。")
                         let command = "'/Applications/Token Lens.app/Contents/MacOS/TokenLens' --antigravity-statusline"
                         HStack(spacing: 7) {
                             Text(command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -313,8 +315,9 @@ struct SourceCard: View {
                         Link("Google 状态栏配置", destination: URL(string: "https://antigravity.google/docs/cli/statusline/")!)
                         Link("Google CLI 文档", destination: URL(string: "https://antigravity.google/docs/cli/")!)
                     }.font(.caption).foregroundStyle(.secondary)
-                }.font(.mono(11))
-                    .interactionMotion(value: showsCaptureSetup)
+                }
+                .font(.mono(11))
+                .disclosureGroupStyle(CaptureSetupDisclosureStyle())
             }
             if let note = source.note {
                 Label(note, systemImage: "info.circle").font(.mono(10.5)).foregroundStyle(.secondary)
@@ -473,6 +476,7 @@ struct ReconcileCard: View {
 }
 
 struct DeepSeekCard: View {
+    @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.openSettings) private var openSettings
 
@@ -523,10 +527,8 @@ struct DeepSeekCard: View {
                 Label(error, systemImage: "exclamationmark.triangle").font(.mono(11.5)).foregroundStyle(.secondary)
             }
         }
-        .task(id: settings.deepSeekAccountRevision) {
-            guard settings.deepSeekBalance == nil else { return }
-            await settings.refreshDeepSeekBalance()
-        }
+        .task(id: settings.deepSeekAccountRevision) { await settings.refreshDeepSeekBalance(manual: false) }
+        .onChange(of: store.lastUpdated) { Task { await settings.refreshDeepSeekBalance(manual: false) } }
     }
 }
 

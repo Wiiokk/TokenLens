@@ -273,8 +273,8 @@ struct SessionTimelineView: View {
                 RuleMark(x: .value("压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
-            ForEach(execution.compactions.filter { domain.contains($0.date) }) { c in
-                RuleMark(x: .value("Codex 压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
+            ForEach(additionalCompactions.filter { domain.contains($0.date) }) { c in
+                RuleMark(x: .value("上下文压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
             CacheReplayTicks(marks: cacheMarks.filter { domain.contains($0.date) }, selectedID: hoveredCache?.id)
@@ -404,6 +404,11 @@ struct SessionTimelineView: View {
         }.padding(12).lensSurface(in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private var additionalCompactions: [ExecutionCompaction] {
+        let detailedMarkIDs = Set(timeline.compactions.map(\.id))
+        return execution.compactions.filter { !detailedMarkIDs.contains($0.id) }
+    }
+
     private var eventLegend: some View {
         let switches = prepared.switches
         return ScrollView(.horizontal) {
@@ -414,8 +419,8 @@ struct SessionTimelineView: View {
                          + (c.postTokens > 0 ? Fmt.tokens(c.postTokens) : "未知"))
                         .foregroundStyle(Palette.warning)
                 }
-                ForEach(execution.compactions) { c in
-                    Text("Codex 压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()))
+                ForEach(additionalCompactions) { c in
+                    Text("上下文压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()))
                         .foregroundStyle(Palette.warning)
                 }
                 ForEach(cacheMarks) { mark in

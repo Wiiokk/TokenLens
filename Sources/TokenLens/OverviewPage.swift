@@ -44,8 +44,10 @@ struct OverviewPage: View {
     @ViewBuilder
     private func dashboardRows(_ s: Snapshot, wide: Bool, side: CGFloat) -> some View {
         Group {
-            if settings.homeProvider == .antigravity || settings.homeProvider == .deepseek {
-                ServiceCoverageCard(provider: settings.homeProvider) { page = .sources }
+            if settings.homeProvider == .antigravity {
+                GlassCard(padding: 10, spacing: 7) { AntigravityAllowance() }
+            } else if settings.homeProvider == .deepseek {
+                DeepSeekCard()
             } else {
                 HomeAllowanceCard { page = .sources }
             }

@@ -42,7 +42,7 @@ struct ConsentHistoryQuery: Equatable {
             }
             var signal = span.signal
             signal.since = max(signal.since, interval.start)
-            return ConsentSpan(signal: signal, end: min(span.end, interval.end))
+            return ConsentSpan(signal: signal, end: min(span.end, interval.end), episodeID: span.episodeID)
         }
     }
 }

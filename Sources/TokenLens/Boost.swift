@@ -153,8 +153,9 @@ actor BoostTail {
         }
 
         func accepts(_ file: String) -> Bool {
-            guard file.hasSuffix(".jsonl"), file.hasPrefix(path + "/") || aliases.contains(where: { file.hasPrefix($0 + "/") })
+            guard file.hasPrefix(path + "/") || aliases.contains(where: { file.hasPrefix($0 + "/") })
             else { return false }
+            guard client == .harness || file.hasSuffix(".jsonl") else { return false }
             switch client {
             case .codex: return true
             case .claudeCode:
@@ -162,7 +163,8 @@ actor BoostTail {
             case .antigravity:
                 return file.hasSuffix("/.system_generated/logs/transcript.jsonl") ||
                     file.hasSuffix("/.system_generated/logs/transcript_full.jsonl") || AntigravityFiles.isCapture(file)
-            case .chat, .harness: return false
+            case .harness: return HarnessParser.acceptsFile(file)
+            case .chat: return false
             }
         }
     }
@@ -173,7 +175,7 @@ actor BoostTail {
 
     func prepare(sources: [SourceStatus], scope: UsageScope, cache: [String: FileParse]) -> (roots: [Root], recent: [String]) {
         var roots: [Root] = []
-        for source in sources where source.enabled && source.client != .chat && source.client != .harness &&
+        for source in sources where source.enabled && source.client != .chat &&
             (scope.client == nil || scope.client == source.client) {
             for location in source.locations where location.exists {
                 guard !Task.isCancelled else { return ([], []) }
@@ -213,6 +215,7 @@ actor BoostTail {
         var offset: Int
         var codex: CodexState?
         var witness: Data?
+        var harness: HarnessState?
         var hasRecords = false
         // Only counters from blocks newer than the last ledger scan. Never retain raw messages.
         var claude: [String: UsageEvent] = [:]
@@ -238,12 +241,14 @@ actor BoostTail {
             let url = URL(fileURLWithPath: path)
             guard let info = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
                   info.isSymbolicLink == false, info.isRegularFile == true, let identity = LedgerFileIdentity(url) else { continue }
+            let compressed = root.client == .harness && url.pathExtension != "jsonl"
+            let baseline = compressed ? cached?.size : cached?.offset
             var cursor = cursors[path]
-            if let parsed = cached, let previous = parsed.indexIdentity,
+            if let parsed = cached, let previous = parsed.indexIdentity, let baseline,
                cursor == nil || previous.inode != cursor?.identity.inode || previous.device != cursor?.identity.device ||
-                parsed.offset >= (cursor?.offset ?? 0) || previous == identity {
-                cursor = Cursor(identity: previous, offset: parsed.offset, codex: parsed.codex,
-                                witness: parsed.appendWitness, hasRecords: parsed.hasRecords)
+                baseline >= (cursor?.offset ?? 0) || previous == identity {
+                cursor = Cursor(identity: previous, offset: baseline, codex: parsed.codex,
+                                witness: parsed.appendWitness, harness: parsed.harness, hasRecords: parsed.hasRecords)
             }
             var position = cursor ?? Cursor(identity: identity, offset: 0)
             let size = Int(identity.bytes)
@@ -266,21 +271,38 @@ actor BoostTail {
                 result.requiresScan = true
                 continue
             }
-            guard let input = try? FileHandle(forReadingFrom: url) else { continue }
-            defer { try? input.close() }
-            do { try input.seek(toOffset: UInt64(position.offset)) } catch { continue }
-            guard let data = try? input.read(upToCount: size - position.offset), data.contains(0x0a) else { continue }
+            if root.client == .harness, !HarnessParser.isCurrentGeneration(url) { continue }
+            let data: Data
+            if compressed {
+                guard let binary = Zstd.binary, let frames = HarnessParser.decodeFrames(at: url, from: position.offset,
+                        identity: identity, limit: 6 * 1024 * 1024, binary: binary) else {
+                    result.requiresScan = true
+                    continue
+                }
+                data = frames
+            } else {
+                guard let input = try? FileHandle(forReadingFrom: url) else { continue }
+                defer { try? input.close() }
+                do { try input.seek(toOffset: UInt64(position.offset)) } catch { continue }
+                guard let bytes = try? input.read(upToCount: size - position.offset), bytes.contains(0x0a) else { continue }
+                data = bytes
+            }
             var chunk = FileParse(modified: .now, size: size)
             chunk.offset = position.offset
+            if root.client == .harness {
+                chunk.harness = position.harness ?? HarnessState()
+                chunk.harness?.lastResponse = nil // Indexes into the regular ledger do not address this tail chunk.
+            }
             if root.client == .codex { chunk.codex = position.codex ?? CodexState() }
             if root.client == .antigravity { chunk.antigravitySession = AntigravityFiles.session(for: url) }
             UsageLoader.consume(data, into: &chunk, kind: root.client)
             position.identity = identity
-            position.offset = chunk.offset
+            position.offset = compressed ? size : chunk.offset
+            position.harness = chunk.harness
             position.codex = chunk.codex
             position.hasRecords = position.hasRecords || chunk.hasRecords
             if !position.hasRecords && !chunk.fallback.isEmpty { result.requiresScan = true }
-            position.witness = UsageLoader.appendWitness(url: url, through: chunk.offset)
+            position.witness = UsageLoader.appendWitness(url: url, through: position.offset)
             // Restored entries omit ClaudeState. Look up all missing IDs in one pass
             // instead of searching the same historical file once per new block.
             var restored: [String: UsageEvent] = [:]
