@@ -54,7 +54,10 @@ struct ClaudeExecution {
         turn.observedAt = max(turn.observedAt, date)
         if type == "assistant" {
             if let model = message["model"] as? String, !model.hasPrefix("<") { turn.model = model }
-            if let effort = row["perTurnEffort"] as? String { turn.effort = effort }
+            if let effort = RequestMode.level(row["perTurnEffort"]) ?? RequestMode.level(row["effort"]) {
+                turn.effort = effort
+                turn.effortDate = date
+            }
             if latest, message["stop_reason"] as? String == "end_turn", let start = turn.startedAt,
                date >= start {
                 turn.endedAt = date

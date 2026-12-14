@@ -40,9 +40,10 @@ struct DeepSeekWebUsage: Codable, Sendable, Equatable {
     var directSearches = 0
     var directFetches = 0
     var unverified = 0
+    var blocked = 0
     var modelCalls: Int { modelSearches + modelFetches }
     var directCalls: Int { directSearches + directFetches }
-    var hasEvidence: Bool { modelCalls + modelAttempts + directCalls + unverified > 0 }
+    var hasEvidence: Bool { modelCalls + modelAttempts + directCalls + unverified + blocked > 0 }
 
     init() {}
 

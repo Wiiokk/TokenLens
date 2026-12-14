@@ -52,6 +52,29 @@ struct OnlinePricingTests {
         #expect(rules.first { $0.pattern == "gpt-old" }?.longInput == 4)
     }
 
+    @Test func astra63StandardEndsBeforeTheBackgroundDiscountAndFastTable() throws {
+        let model = "gpt-6.3-astra"
+        let header = """
+        | Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |
+        | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+        """
+        let row = "| gpt-6.3-astra | $8 | $40 | $0.40 | $10 | $20 | $16 | $60 | $0.80 | $20 | $40 |"
+        let note = "Rates for [eligible background requests](https://developers.openai.com/) are below Standard."
+        let source = [introduction, header, row, flat, "", note, "", "Fast", "", "### Fast pricing data", header,
+                      row.replacingOccurrences(of: "$8 |", with: "$16 |"),
+                      footnote.replacingOccurrences(of: "300K", with: "272K")].joined(separator: "\n")
+        let rates = try OnlinePricing.parse(source)
+        #expect(rates.count == 4)
+        var remote = try #require(rates.first { $0.key == model })
+        remote.note = Pricing.astra63.note
+        #expect(remote.hasSameTerms(as: Pricing.astra63))
+        for invalid in [note + "\n" + row, "Unexpected change", note + " |"] {
+            #expect(throws: OnlinePricing.Failure.self) {
+                _ = try OnlinePricing.parse(source.replacingOccurrences(of: note, with: invalid))
+            }
+        }
+    }
+
     @Test func malformedOrAmbiguousPricesCannotReplaceLastKnownRates() {
         let valid = introduction + flat
         for bad in [valid.replacingOccurrences(of: "1M tokens", with: "1K tokens"),

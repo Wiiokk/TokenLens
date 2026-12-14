@@ -4,6 +4,19 @@ import Testing
 @testable import TokenLens
 
 struct BoostTests {
+    @Test func slowScansLeaveAnIdleIntervalEvenUnderContinuousWrites() {
+        let start = ContinuousClock.now
+        var plan = LedgerReloadPlan()
+        plan.started(at: start)
+        let finished = start.advanced(by: .seconds(9))
+        #expect(plan.request(boostWrite: false, active: true, scanMillis: 9000, now: finished) == finished.advanced(by: .seconds(8)))
+        #expect(plan.request(boostWrite: true, active: true, scanMillis: 9000, now: finished) == finished.advanced(by: .seconds(3)))
+        #expect(plan.request(boostWrite: true, active: true, scanMillis: 9000, now: finished) == nil)
+        plan.started(at: finished)
+        let later = finished.advanced(by: .seconds(60))
+        #expect(plan.request(boostWrite: false, active: false, scanMillis: 60000, now: later) == later.advanced(by: .seconds(15)))
+    }
+
     @Test func liveWriteAdvancesExistingDeadlineAndCoalescesWithoutPolling() {
         let start = ContinuousClock.now
         var plan = LedgerReloadPlan()

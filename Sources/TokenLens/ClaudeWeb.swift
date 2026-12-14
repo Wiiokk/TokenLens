@@ -46,6 +46,12 @@ struct OfficialUsage: Sendable, Equatable {
     }
 }
 
+@MainActor protocol ClaudeWebReader: AnyObject {
+    func read(_ address: String) async -> (status: Int, text: String)?
+    func fetch(_ path: String) async -> (status: Int, text: String)?
+    func disconnect() async
+}
+
 /// Reads the official numbers through a web session the user signs in to themselves (ConnectClaudeSheet).
 /// The session stays in WebKit's own storage; this code never sees a password or cookie, it only opens
 /// the account's usage address and reads the JSON the page shows. The address is not a published API,
@@ -75,15 +81,23 @@ final class ClaudeAccount {
     @ObservationIgnored private var lastChatSync = Date.distantPast
     private static let chatBatch = 60
     @ObservationIgnored private var organization: String?
-    @ObservationIgnored private let reader = PageReader()
+    @ObservationIgnored private let reader: any ClaudeWebReader
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var disconnecting = false
+    private(set) var chatScope: String?
     @ObservationIgnored private var quotaObserver: NSObjectProtocol?
     private static let flag = "claudeWebConnected"
+    private static let loginKey = "claudeWebLoginScope"
 
-    init() {
-        status = UserDefaults.standard.bool(forKey: Self.flag) ? .checking : .disconnected
+    init(reader: (any ClaudeWebReader)? = nil, defaults: UserDefaults = .standard) {
+        self.reader = reader ?? PageReader()
+        self.defaults = defaults
+        status = defaults.bool(forKey: Self.flag) ? .checking : .disconnected
     }
 
-    var isConnected: Bool { UserDefaults.standard.bool(forKey: Self.flag) }
+    var isConnected: Bool { defaults.bool(forKey: Self.flag) }
 
     func observeLocalQuota(_ enabled: Bool) {
         if !enabled {
@@ -113,110 +127,155 @@ final class ClaudeAccount {
         if let quotaObserver { DistributedNotificationCenter.default().removeObserver(quotaObserver) }
     }
 
-    /// `manual` skips the throttle: the user just signed in or pressed refresh.
-    func refresh(manual: Bool = false) async {
-        guard manual || isConnected else { return }
+    /// Only the sign-in sheet may establish a connection. Refresh and rescan cannot undo a disconnect.
+    func refresh(manual: Bool = false, signingIn: Bool = false) async {
+        guard !disconnecting, !refreshing, signingIn || isConnected else { return }
         if !manual, Date().timeIntervalSince(lastAttempt) < 180 { return }
+        refreshing = true
+        let ticket = generation
+        defer { if generation == ticket { refreshing = false } }
         lastAttempt = .now
         if usage == nil { status = .checking }
 
-        if organization == nil {
-            guard let page = await reader.read("https://claude.ai/api/organizations") else {
-                return fail("连不上 claude.ai")
-            }
-            guard page.status == 200, let data = page.text.data(using: .utf8),
-                  let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
-                return needsLogin(manual: manual)
-            }
-            let ids = list.compactMap { $0["uuid"] as? String }
-            let known = ClaudePlan.organizationId()
-            organization = ids.first { $0 == known } ?? ids.first
+        // Recheck membership: a WebKit login or the selected local organization can change.
+        let membership = await reader.read("https://claude.ai/api/organizations")
+        guard ticket == generation, !Task.isCancelled else { return }
+        guard let membership else { return fail("连不上 claude.ai") }
+        if membership.status == 401 || membership.status == 403 { return needsLogin() }
+        guard membership.status == 200 else { return fail("claude.ai 暂时不可用") }
+        // Some responses omit the membership UUID. Isolate those readings to this
+        // login instead of treating every person in the organization as one user.
+        let login = (signingIn ? nil : defaults.string(forKey: Self.loginKey)) ?? UUID().uuidString
+        guard let list = try? JSONSerialization.jsonObject(with: Data(membership.text.utf8)) as? [[String: Any]],
+              let identity = Self.identity(list, preferred: ClaudePlan.organizationId(), login: login) else { return needsLogin() }
+        let org = identity.organization
+        if organization != org || chatScope != identity.scope {
+            clearScope()
         }
-        guard let organization else { return needsLogin(manual: manual) }
-        guard let page = await reader.read("https://claude.ai/api/organizations/\(organization)/usage") else {
-            return fail("连不上 claude.ai")
+        let reply = await reader.read("https://claude.ai/api/organizations/\(org)/usage")
+        guard ticket == generation, !Task.isCancelled else { return }
+        guard let reply else { return fail("连不上 claude.ai") }
+        guard reply.status == 200, let parsed = OfficialUsage.parse(Data(reply.text.utf8), at: .now) else {
+            return reply.status == 401 || reply.status == 403 ? needsLogin() : fail("claude.ai 返回了无法识别的内容")
         }
-        guard page.status == 200, let data = page.text.data(using: .utf8),
-              let parsed = OfficialUsage.parse(data, at: .now) else {
-            return page.status == 401 || page.status == 403 ? needsLogin(manual: manual) : fail("claude.ai 返回了无法识别的内容")
-        }
-        await Task.detached(priority: .utility) { WebQuotaHistory.append(parsed, organization: organization) }.value
+        organization = org
+        let changed = chatScope != identity.scope
+        chatScope = identity.scope
         usage = parsed
         status = .connected
-        UserDefaults.standard.set(true, forKey: Self.flag)
+        defaults.set(login, forKey: Self.loginKey)
+        defaults.set(true, forKey: Self.flag)
+        if changed { onChatsUpdated?() }
         onChange?()
+        await Task.detached(priority: .utility) { WebQuotaHistory.append(parsed, account: identity.scope) }.value
+        guard ticket == generation, !Task.isCancelled else { return }
         await syncChats()
     }
 
-    /// Copies the account's conversations into the local ledger as estimated usage. Only conversations changed
-    /// since the last sync are read, and no message text is kept.
+    /// Never infer a user's organization by arbitrary response ordering.
+    static func identity(_ organizations: [[String: Any]], preferred: String?, login: String? = nil) -> (organization: String, scope: String)? {
+        let valid = organizations.filter { ($0["uuid"] as? String).flatMap(UUID.init(uuidString:)) != nil }
+        guard let selected = valid.first(where: { $0["uuid"] as? String == preferred }) ?? (valid.count == 1 ? valid.first : nil),
+              let org = selected["uuid"] as? String else { return nil }
+        let membership = selected["membership"] as? [String: Any]
+        let account = membership?["account"] as? [String: Any]
+        let ids = [account?["uuid"], membership?["account_uuid"], membership?["uuid"]]
+        let member = ids.compactMap { $0 as? String }.first { !$0.isEmpty }
+        guard let owner = member ?? login.map({ "login|" + $0 }) else { return nil }
+        return (org, LedgerIndex.key(org.lowercased() + "|" + owner.lowercased()))
+    }
+
+    /// Only conversations changed since the last sync are read, and no message text is kept.
     func syncChats(manual: Bool = false) async {
-        guard ChatLedger.isEnabled, isConnected || manual, chatSync != .syncing else { return }
+        guard ChatLedger.isEnabled, isConnected, chatSync != .syncing, let organization,
+              let ledger = ChatLedger(scope: chatScope) else { return }
         if !manual, Date().timeIntervalSince(lastChatSync) < 600 { return }
+        let ticket = generation
+        let scope = chatScope
+        // Scope and generation both matter when the user reconnects to the same organization.
+        func current() -> Bool {
+            ticket == generation && scope == chatScope && isConnected && ChatLedger.isEnabled && !Task.isCancelled
+        }
         lastChatSync = .now
-        guard let organization else { return }
         chatSync = .syncing
-        guard let page = await reader.fetch("/api/organizations/\(organization)/chat_conversations?limit=1000") else {
-            chatSync = .failed("连不上 claude.ai")
-            return
+        defer {
+            if ticket == generation && scope == chatScope && chatSync == .syncing { chatSync = .idle }
         }
+        let response = await reader.fetch("/api/organizations/\(organization)/chat_conversations?limit=1000")
+        guard current() else { return }
+        guard let page = response else { chatSync = .failed("连不上 claude.ai"); return }
+        if page.status == 401 || page.status == 403 { return needsLogin() }
         guard page.status == 200,
-              let list = (try? JSONSerialization.jsonObject(with: Data(page.text.utf8))) as? [[String: Any]] else {
-            chatSync = .failed(page.status == 401 || page.status == 403 ? "登录已过期，请重新连接" : "返回了无法识别的内容（\(page.status)）")
+              let list = try? JSONSerialization.jsonObject(with: Data(page.text.utf8)) as? [[String: Any]] else {
+            chatSync = .failed("返回了无法识别的内容（\(page.status)）")
             return
         }
-        var index = ChatLedger.loadIndex()
+        var index = ledger.loadIndex()
         chatCount = list.count
         let changed = list.filter { c in
-            guard let id = c["uuid"] as? String, let updated = c["updated_at"] as? String else { return false }
+            guard let id = c["uuid"] as? String, UUID(uuidString: id) != nil,
+                  let updated = c["updated_at"] as? String else { return false }
             return index[id] != updated
         }
-        var wrote = false
+        var wrote = 0
         var failure: String?
         for c in changed.prefix(Self.chatBatch) {
+            guard current() else { return }
             guard let id = c["uuid"] as? String, let updated = c["updated_at"] as? String else { continue }
             let path = "/api/organizations/\(organization)/chat_conversations/\(id)?tree=True&rendering_mode=messages&render_all_tools=true"
-            guard let reply = await reader.fetch(path) else { failure = "连不上 claude.ai"; break }
+            let response = await reader.fetch(path)
+            guard current() else { return }
+            guard let reply = response else { failure = "连不上 claude.ai"; break }
+            if reply.status == 401 || reply.status == 403 { return needsLogin() }
             if reply.status == 429 { failure = "请求过于频繁，稍后继续"; break }
-            guard reply.status == 200,
-                  let conversation = (try? JSONSerialization.jsonObject(with: Data(reply.text.utf8))) as? [String: Any] else { continue }
-            if ChatLedger.write(conversation: conversation, id: id) {
+            if reply.status == 200,
+               let conversation = try? JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any],
+               ledger.write(conversation: conversation, id: id) {
                 index[id] = updated
-                wrote = true
+                wrote += 1
+            } else {
+                failure = "部分对话未同步，稍后重试"
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
-        if wrote { ChatLedger.saveIndex(index) }
-        let remaining = list.count(where: { c in
-            guard let id = c["uuid"] as? String, let updated = c["updated_at"] as? String else { return false }
-            return index[id] != updated
-        })
-        if let failure {
-            chatSync = .failed(failure)
-        } else {
-            chatSync = .done(.now, remaining: remaining)
-        }
-        if wrote { onChatsUpdated?() }
+        guard current() else { return }
+        if wrote > 0 { ledger.saveIndex(index) }
+        chatSync = failure.map(ChatSync.failed) ?? .done(.now, remaining: changed.count - wrote)
+        if wrote > 0 { onChatsUpdated?() }
+    }
+
+    private func clearScope() {
+        let changed = chatScope != nil
+        organization = nil
+        chatScope = nil
+        chatCount = 0
+        usage = nil
+        chatSync = .idle
+        lastChatSync = .distantPast
+        if changed { onChatsUpdated?(); onChange?() }
     }
 
     func disconnect() async {
-        UserDefaults.standard.set(false, forKey: Self.flag)
-        usage = nil
-        organization = nil
+        guard !disconnecting else { return }
+        disconnecting = true
+        generation &+= 1
+        refreshing = false
+        defaults.set(false, forKey: Self.flag)
+        defaults.removeObject(forKey: Self.loginKey)
         status = .disconnected
-        chatSync = .idle
-        let store = WKWebsiteDataStore.default()
-        let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        let records = await store.dataRecords(ofTypes: types)
-        let ours = records.filter { $0.displayName.contains("claude") || $0.displayName.contains("anthropic") }
-        await store.removeData(ofTypes: types, for: ours)
-        onChange?()
+        lastAttempt = .distantPast
+        clearScope()
+        await reader.disconnect()
+        disconnecting = false
     }
 
-    private func needsLogin(manual: Bool) {
-        organization = nil
-        status = isConnected ? .needsLogin : .disconnected
-        if !manual { onChange?() }
+    private func needsLogin() {
+        generation &+= 1
+        refreshing = false
+        status = .needsLogin
+        defaults.set(false, forKey: Self.flag)
+        defaults.removeObject(forKey: Self.loginKey)
+        clearScope()
     }
 
     private func fail(_ message: String) {
@@ -226,21 +285,37 @@ final class ClaudeAccount {
 
 /// Opens an address in an offscreen web view and returns what the page says.
 @MainActor
-private final class PageReader: NSObject, WKNavigationDelegate {
+private final class PageReader: NSObject, WKNavigationDelegate, ClaudeWebReader {
     private var webView: WKWebView?
     private var httpStatus = 0
     private var busy = false
     private var finish: ((Bool) -> Void)?
 
     /// One page at a time: a navigation would cancel a fetch running in the same view.
-    private func enter() async {
-        while busy { try? await Task.sleep(for: .milliseconds(60)) }
+    private func enter() async -> Bool {
+        while busy {
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return false }
+        }
+        guard !Task.isCancelled else { return false }
         busy = true
+        return true
+    }
+
+    func disconnect() async {
+        webView?.navigationDelegate = nil
+        webView?.stopLoading()
+        webView = nil
+        finish?(false)
+        let store = WKWebsiteDataStore.default()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        let ours = records.filter { $0.displayName.contains("claude") || $0.displayName.contains("anthropic") }
+        await store.removeData(ofTypes: types, for: ours)
     }
 
     func read(_ address: String) async -> (status: Int, text: String)? {
         guard let url = URL(string: address) else { return nil }
-        await enter()
+        guard await enter() else { return nil }
         defer { busy = false }
         let view = webView ?? WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
         webView = view
@@ -264,12 +339,12 @@ private final class PageReader: NSObject, WKNavigationDelegate {
     }
 
     /// Runs a same-origin fetch in the page already open on claude.ai; needs a prior `read` of a claude.ai address.
-    func fetch(_ path: String, headers: [String: String] = [:]) async -> (status: Int, text: String)? {
-        await enter()
+    func fetch(_ path: String) async -> (status: Int, text: String)? {
+        guard await enter() else { return nil }
         defer { busy = false }
-        guard let view = webView else { return nil }
-        let script = "const r = await fetch(path, {credentials: 'include', headers}); return [r.status, await r.text()];"
-        guard let result = try? await view.callAsyncJavaScript(script, arguments: ["path": path, "headers": headers], contentWorld: .page),
+        guard let view = webView, view.url?.host == "claude.ai", view.url?.scheme == "https" else { return nil }
+        let script = "const r = await fetch(path, {credentials: 'include', signal: AbortSignal.timeout(20000)}); return [r.status, await r.text()];"
+        guard let result = try? await view.callAsyncJavaScript(script, arguments: ["path": path], contentWorld: .page),
               let pair = result as? [Any], pair.count == 2,
               let status = pair[0] as? Int, let text = pair[1] as? String else { return nil }
         return (status, text)
@@ -313,7 +388,7 @@ struct ConnectClaudeSheet: View {
 
     private func check() async {
         checking = true
-        await store.account.refresh(manual: true)
+        await store.account.refresh(manual: true, signingIn: true)
         checking = false
         if store.account.status == .connected { dismiss() }
     }

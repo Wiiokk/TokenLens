@@ -53,6 +53,7 @@ struct RequestLogResult {
             if let client = query.client, e.client != client { continue }
             if !term.isEmpty {
                 let fields = [e.model, Pricing.displayName(e.model), e.project, e.branch ?? "", e.kind.label,
+                              e.mode.label, e.mode.effort ?? "", e.mode.speed ?? "",
                               e.sessionId, record.title]
                 guard fields.contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { continue }
             }
@@ -138,11 +139,22 @@ struct RequestsPage: View {
     @Environment(UsageStore.self) private var store
     @Binding var query: RequestLogQuery
     @Binding var result: RequestLogResult
+    @Environment(VisibleDocument.self) private var document: VisibleDocument?
     @Binding var pendingRequest: FeedItem?
     @Binding var browser: RequestBrowserState
     let scrollPosition: RequestTable.ScrollPosition
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        // The attached table keeps its scroll position while a different page
+        // is frontmost. Pause filtering on that page until it becomes visible.
+        // The default page already has a prepared slice. Observe navigation
+        // only when a search, sort or deep link needs reconciliation.
+        let active = (query == RequestLogQuery() && pendingRequest == nil && browser.selection == nil)
+            || document?.page == nil || document?.page == .requests
+        requestTable(active: active)
+    }
+
+    private func requestTable(active: Bool) -> some View {
         let isDefault = query == RequestLogQuery()
         let visible = isDefault ? store.exploration.newestRequests : result
         let ready = isDefault || result.matches(query, generation: store.recordsGeneration)
@@ -155,7 +167,7 @@ struct RequestsPage: View {
         let rows = sameScope ? visible.page(currentPage) : []
         let liveScope = sameScope && currentPage == 0 && query.sort == RequestLogQuery.newestOrder
             ? visible.scope.map { RequestTable.LiveScope(query: query, scope: $0) } : nil
-        VStack(spacing: 10) {
+        return VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $query.client)
                 Spacer()
@@ -177,6 +189,9 @@ struct RequestsPage: View {
             HStack(spacing: 10) {
                 PageSearchField(text: $query.search, prompt: "搜索模型、项目或会话")
                     .frame(minWidth: 100, idealWidth: 205, maxWidth: 240)
+                if query.client != nil || !query.search.isEmpty {
+                    Button("清除筛选") { query.search = ""; query.client = nil }.buttonStyle(.link)
+                }
                 Spacer()
                 Button { changePage(currentPage - 1) } label: { Image(systemName: "chevron.left") }
                     .disabled(!ready || currentPage == 0).accessibilityLabel("上一页")
@@ -193,7 +208,8 @@ struct RequestsPage: View {
                 if new != RequestLogQuery() { pendingRequest = nil }
             }
         }
-        .task(id: SearchKey(query: query, generation: store.recordsGeneration)) {
+        .task(id: active ? SearchKey(query: query, generation: store.recordsGeneration) : nil) {
+            guard active else { return }
             // The shell owns the last result and the export uses the same rows.
             if result.matches(query, generation: store.recordsGeneration) {
                 reconcile(result)
@@ -206,6 +222,9 @@ struct RequestsPage: View {
                 reconcile(current)
                 return
             }
+            if !query.search.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
+            }
             let input = (store.exploration.records, store.settings.displayBook, query, store.recordsGeneration,
                          store.exploration.newestRequests.scope)
             let worker = Task.detached(priority: .userInitiated) {
@@ -217,7 +236,7 @@ struct RequestsPage: View {
             reconcile(output)
         }
         .onChange(of: pendingRequest?.id) { _, target in
-            if target != nil && ready { reconcile(visible) }
+            if active && target != nil && ready { reconcile(visible) }
         }
     }
 
@@ -316,6 +335,21 @@ struct RequestInspector: View {
                     }
                 }
 
+                if let mode = e?.mode, mode != .unknown {
+                    section("运行模式") {
+                        if let effort = mode.effort { row("推理强度", RequestMode.effortLabel(effort)) }
+                        if let thinking = mode.thinking { row("思考", thinking == "disabled" ? "关闭" : thinking == "adaptive" ? "自适应" : "开启") }
+                        if let ms = mode.thinkingMs { row("思考耗时", "\(ms) ms") }
+                        if let speed = mode.speed { row("响应档位", RequestMode.speedLabel(speed)) }
+                        if let requested = mode.requestedSpeed { row("请求档位", RequestMode.speedLabel(requested)) }
+                        if let collaboration = mode.collaboration { row("协作", collaboration) }
+                        if let purpose = mode.purpose { row("用途", purpose) }
+                        if let issue = mode.cacheIssue { row("缓存诊断", RequestMode.cacheLabel(issue)) }
+                        if let n = mode.cacheMissedTokens { row("估计漏读", Fmt.exact(n)) }
+                        if let n = mode.unattributedTokens { row("未归因", Fmt.exact(n)) }
+                        if let evidence = mode.evidence { Text(evidence).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
                 section("费用") {
                     if let e {
                         let charge = book.charge(e)
@@ -343,6 +377,7 @@ struct RequestInspector: View {
                             row("写入 · 30 分钟 / 12 小时", Fmt.exact(writes.thirtyMinutes) + " / " + Fmt.exact(writes.twelveHours))
                         }
                         if let web = e.deepSeekWeb {
+                            if web.blocked > 0 { row("本地拦截", "\(web.blocked) 次") }
                             if web.modelCalls > 0 {
                                 let fee = e.date >= PriceBook.deepSeekSearchChange ? " · 调用费 ¥0" : ""
                                 row("模型内搜索 / 抓取", "\(web.modelSearches) / \(web.modelFetches)" + fee)

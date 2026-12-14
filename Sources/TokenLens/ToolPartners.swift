@@ -23,7 +23,7 @@ struct ToolPartners: Sendable {
         var observed = Set<ExecutionActivityKind>()
         for (index, turn) in turns.enumerated() {
             let tools = turn.activities.filter {
-                $0.threadID == turn.threadID && $0.turnID == turn.id && $0.kind != .model && $0.kind != .compaction && $0.status != "requested"
+                $0.threadID == turn.threadID && $0.turnID == turn.id && $0.kind.countsAsTool && $0.kind != .compaction && $0.status != "requested"
             }
             let types = Array(Set(tools.map(\.kind)))
             guard !types.isEmpty else { continue }

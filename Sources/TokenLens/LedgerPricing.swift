@@ -63,7 +63,7 @@ struct LedgerPricing: Sendable {
 private extension UsageEvent {
     func hasSameBillingInputs(as other: Self) -> Bool {
         date == other.date && vendor == other.vendor && model == other.model && client == other.client
-            && input == other.input && output == other.output && fast == other.fast
+            && input == other.input && output == other.output && fast == other.fast && mode.speed == other.mode.speed
             && cacheRead == other.cacheRead && write5m == other.write5m && write1h == other.write1h
             && openAIWrites == other.openAIWrites && deepSeekWeb == other.deepSeekWeb
             && searches == other.searches && webCalls == other.webCalls

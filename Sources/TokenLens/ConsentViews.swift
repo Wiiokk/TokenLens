@@ -20,9 +20,14 @@ struct ConsentHookInstaller {
         let binary = Self.quote(executable)
         let run = "if test -x " + binary + "; then " + binary + " --claude-consent-hook; fi"
         let whenPending = "if test -f " + Self.quote(marker) + "; then " + run + "; fi"
-        return ["Notification", "PostToolBatch", "Stop", "UserPromptSubmit", "SessionEnd"].map { event in
-            var rule: [String: Any] = ["hooks": [["type": "command", "command": event == "Notification" ? run : whenPending]]]
+        // PermissionRequest is immediate. Notification is a delayed fallback for
+        // prompts (such as sandbox network access) that do not emit that event.
+        let starts = ["Notification", "PermissionRequest", "PreToolUse", "Elicitation"]
+        let ends = ["PostToolUse", "PostToolUseFailure", "PostToolBatch", "ElicitationResult", "Stop", "UserPromptSubmit", "SessionEnd"]
+        return (starts + ends).map { event in
+            var rule: [String: Any] = ["hooks": [["type": "command", "command": starts.contains(event) ? run : whenPending]]]
             if event == "Notification" { rule["matcher"] = "permission_prompt" }
+            if event == "PreToolUse" { rule["matcher"] = "^(AskUserQuestion|ExitPlanMode)$" }
             return (event, rule)
         }
     }
@@ -61,7 +66,7 @@ struct ConsentHookSetup: View {
         HStack(spacing: 7) {
             Label("等待确认", systemImage: "hand.raised")
             Spacer()
-            Button(enabled ? "断开提醒" : "接入权限提醒") {
+            Button(enabled ? "断开提醒" : "接入提问与审批") {
                 do {
                     try installer.setEnabled(!enabled)
                     enabled = try installer.installed()
@@ -69,7 +74,7 @@ struct ConsentHookSetup: View {
                 } catch { self.error = error.localizedDescription }
             }
             .disabled(store.isDemo || !settings.claudeEnabled)
-            .help("在 Claude Code 的用户设置中添加或移除 Token Lens 的权限通知回调。已有终端可重新启动以加载。")
+            .help("在 Claude Code 中接入提问、审批及 MCP 输入提醒，不替你回答或批准。已有终端可重新启动以加载。")
         }
         .font(.mono(10.5)).controlSize(.small)
         .onAppear { do { enabled = try installer.installed() } catch { self.error = error.localizedDescription } }
@@ -108,15 +113,18 @@ extension UsageStore {
     }
 
     var waitingAgents: [AgentSignal] { activeAgents.filter { $0.phase == .waiting } }
+    var scopedActiveAgents: [AgentSignal] { activeAgents.filter { scope.includesSession($0) } }
+    var hasScopedWait: Bool { scopedActiveAgents.contains { $0.phase == .waiting } }
 }
 
 /// One list serves both the status item and the pinned LIVE strip. The list is bounded when many sessions run.
 struct ConsentList: View {
     @Environment(UsageStore.self) private var store
-    private var sessions: [AgentSignal] { store.activeAgents }
+    private var sessions: [AgentSignal] { visibleSessions ?? store.activeAgents }
     let openSession: (ConsentSession) -> Void
     var scrollsInternally = true
     var title = "运行中的会话"
+    var visibleSessions: [AgentSignal]? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -125,7 +133,7 @@ struct ConsentList: View {
             else if scrollsInternally {
                 ScrollView { rows }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: CGFloat(min(4, sessions.count)) * 38)
+                    .frame(height: CGFloat(min(4, sessions.count)) * (sessions.contains { $0.antigravity != nil } ? 52 : 38))
             } else { rows }
         }
     }
@@ -165,6 +173,10 @@ struct ConsentList: View {
                 Text(agent.client.short + " · " + String(agent.session.prefix(8)) +
                      (agent.agents > 0 ? " · \(agent.agents) 个子代理" : ""))
                     .font(.mono(9)).foregroundStyle(.secondary)
+                if let status = agent.antigravity, !status.summary.isEmpty {
+                    Text(status.summary).font(.mono(10)).foregroundStyle(.secondary)
+                        .help(status.detail)
+                }
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 2) {
@@ -199,10 +211,10 @@ struct ConsentLiveButton: View {
                 Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
             }.frame(width: width, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).popover(isPresented: $open) {
-            ConsentList { destination in
+            ConsentList(openSession: { destination in
                 open = false
                 openWindow(value: destination)
-            }.padding(12).frame(width: 305)
+            }, visibleSessions: sessions).padding(12).frame(width: 305)
         }
     }
 }

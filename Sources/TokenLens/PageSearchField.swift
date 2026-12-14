@@ -50,21 +50,33 @@ struct PageSearchField: NSViewRepresentable {
 /// Promotes the tool filter to a compact native menu when the inspector takes part of the viewport.
 struct ClientFilterPicker: View {
     @Binding var client: Client?
+    @Environment(UsageStore.self) private var store
+
+    private var choices: [Client] {
+        let available = store.snapshot.availableClients
+        return Client.allCases.filter { available.contains($0) || $0 == client }
+    }
 
     private var picker: some View {
         Picker("工具", selection: $client) {
             Text("全部工具").tag(Client?.none)
-            ForEach(Client.allCases, id: \.self) { Text($0.short).tag(Client?.some($0)) }
+            ForEach(choices, id: \.self) { Text($0.short).tag(Client?.some($0)) }
         }
         .labelsHidden().accessibilityLabel("筛选工具")
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            GlassSegments("筛选工具", selection: $client, values: [nil] + Client.allCases.map(Optional.some)) {
-                $0?.short ?? "全部工具"
-            }.fixedSize()
-            picker.pickerStyle(.menu).fixedSize()
+        if let fixed = store.scope.client ?? (choices.count == 1 && client == nil ? choices.first : nil) {
+            Label(fixed.short, systemImage: fixed.symbol).foregroundStyle(.secondary)
+        } else if choices.isEmpty {
+            Text("全部工具").foregroundStyle(.secondary)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                GlassSegments("筛选工具", selection: $client, values: [nil] + choices.map(Optional.some)) {
+                    $0?.short ?? "全部工具"
+                }.fixedSize()
+                picker.pickerStyle(.menu).fixedSize()
+            }
         }
     }
 }

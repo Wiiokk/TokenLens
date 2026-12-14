@@ -52,6 +52,87 @@ struct HeatDistribution {
     }
 }
 
+/// The weekly grid is row-major and the calendar is column-major. Stop at a row
+/// boundary instead of unexpectedly jumping to the next week or day.
+enum ActivityGrid {
+    case hours, calendar
+
+    func move(from index: Int, dx: Int, dy: Int, count: Int) -> Int {
+        let row = self == .hours ? index / 48 : index % 7
+        let column = self == .hours ? index % 48 : index / 7
+        guard (0..<7).contains(row + dy), column + dx >= 0 else { return index }
+        if self == .hours && column + dx >= 48 { return index }
+        let next = index + (self == .hours ? dx + dy * 48 : dx * 7 + dy)
+        return (0..<count).contains(next) ? next : index
+    }
+}
+
+private struct ActivityNavigation: ViewModifier {
+    let grid: ActivityGrid
+    let count: Int
+    let index: Int?
+    let initial: Int
+    let label: String
+    let value: String
+    let select: (Int?) -> Void
+    var open: ((Int) -> Void)?
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focusable(count > 0)
+            .focused($focused)
+            .onChange(of: focused) { _, active in
+                if active && index == nil && count > 0 { select(initial) }
+                if !active { select(nil) }
+            }
+            .onKeyPress(.leftArrow) { move(-1, 0) }
+            .onKeyPress(.rightArrow) { move(1, 0) }
+            .onKeyPress(.upArrow) { move(0, -1) }
+            .onKeyPress(.downArrow) { move(0, 1) }
+            .onKeyPress(.return) {
+                guard let open, let index, (0..<count).contains(index) else { return .ignored }
+                open(index)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                select(nil)
+                focused = false
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(value)
+            .accessibilityAdjustableAction { direction in
+                guard count > 0 else { return }
+                switch direction {
+                case .increment: select(min(count - 1, (index ?? initial) + 1))
+                case .decrement: select(max(0, (index ?? initial) - 1))
+                @unknown default: break
+                }
+            }
+    }
+
+    private func move(_ x: Int, _ y: Int) -> KeyPress.Result {
+        guard count > 0 else { return .ignored }
+        select(grid.move(from: index ?? initial, dx: x, dy: y, count: count))
+        return .handled
+    }
+}
+
+private extension HeatCell {
+    var timeLabel: String {
+        let day = ["一", "二", "三", "四", "五", "六", "日"][weekday]
+        let from = String(format: "%02d:%02d", hour, slot % 2 * 30)
+        let to = String(format: "%02d:%02d", (slot + 1) / 2, (slot + 1) % 2 * 30)
+        return "周\(day) \(from)–\(to)"
+    }
+}
+
+private func activityDescription(_ time: String, _ tokens: Int, _ requests: Int, _ amount: PricedAmount) -> String {
+    "\(time)，\(Fmt.exact(tokens)) Token，\(requests) 次请求，\(Fmt.coveredMoney(amount))"
+}
+
 struct ActivityPage: View {
     @Environment(UsageStore.self) private var store
     @AppStorage("heatMetric") private var metric: HeatMetric = .tokens
@@ -64,10 +145,15 @@ struct ActivityPage: View {
     var body: some View {
         let cells = store.snapshot.heat
         let distribution = HeatDistribution(cells: cells, metric: metric)
+        let days = store.snapshot.calendar
+        let period = Fmt.span(store.snapshot.interval)
+        let dateRange = days.first.map { $0.date.formatted(.dateTime.year().month().day()) } ?? ""
+        let calendarRange = days.last.map { "近 52 周 · " + dateRange + " 至 " + $0.date.formatted(.dateTime.month().day()) } ?? "近 52 周"
+        let lastActiveIndex = days.lastIndex { $0.requests > 0 } ?? max(0, days.count - 1)
         ScrollView {
             VStack(spacing: 12) {
                 GlassCard {
-                    CardHeader(title: "活跃热力图", subtitle: "星期 × 半小时，颜色越深越多", symbol: "square.grid.3x3.fill") {
+                    CardHeader(title: "活跃热力图", subtitle: period + " · 每格半小时", symbol: "square.grid.3x3.fill") {
                         GlassSegments("指标", selection: $metric, values: HeatMetric.allCases, label: \.label)
                             .frame(width: 180)
                         .interactionMotion(value: metric)
@@ -76,13 +162,19 @@ struct ActivityPage: View {
                         HeatmapCanvas(cells: cells, metric: metric, peak: distribution.peak, hovered: $hovered, elapsed: elapsed)
                     }
                         .frame(height: 7 * HeatmapCanvas.cellH + 16)
-                        .help("悬停查看该时段用量")
+                        .modifier(ActivityNavigation(grid: .hours, count: cells.count, index: hovered?.id,
+                            initial: 0, label: "活跃热力图，" + period,
+                            value: (hovered ?? cells.first).map { activityDescription($0.timeLabel, $0.tokens, $0.requests, $0.amount) } ?? "暂无数据",
+                            select: { i in hovered = i.map { cells[$0] } }))
+                        .help("悬停或用方向键查看该时段用量")
                     HStack {
                         if let h = hovered {
-                            let from = String(format: "%02d:%02d", h.hour, h.slot % 2 * 30)
-                            let to = String(format: "%02d:%02d", (h.slot + 1) / 2, (h.slot + 1) % 2 * 30)
-                            activityReadout("周\(weekdays[h.weekday]) \(from)–\(to)", tokens: h.tokens, requests: h.requests, amount: h.amount)
+                            activityReadout(h.timeLabel, tokens: h.tokens, requests: h.requests, amount: h.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
+                        } else if !cells.contains(where: { $0.requests > 0 || $0.tokens > 0 }) {
+                            Text("所选时段没有活动记录").font(.caption).foregroundStyle(.secondary)
+                        } else if metric == .cost && cells.contains(where: { $0.amount.unpriced > 0 }) {
+                            Text("已计金额 · 斜线标记待核时段").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()
@@ -90,27 +182,39 @@ struct ActivityPage: View {
                 }
 
                 GlassCard {
-                    let days = store.snapshot.calendar
                     let dayPeak = max(0.0001, days.map(metric.value).max() ?? 1)
-                    CardHeader(title: "每日热力图", subtitle: "最近一年，每格一天", symbol: "calendar") {
+                    CardHeader(title: "每日热力图", subtitle: calendarRange, symbol: "calendar") {
                         Button { atlas = true } label: { Label("月度星图", systemImage: "sparkle.magnifyingglass") }
                             .controlSize(.small)
                         let active = days.filter { $0.requests > 0 }.count
                         RollingNumber("活跃 \(active) 天", value: Double(active)).font(.mono(11)).foregroundStyle(.secondary)
                         Button {
-                            replayDay = days.last(where: { $0.requests > 0 }) ?? DayCell(date: .now)
+                            if !days.isEmpty { replayDay = hoveredDay ?? days[lastActiveIndex] }
                         } label: { Label("回放一天", systemImage: "play.rectangle") }
                             .controlSize(.small)
+                            .disabled(days.isEmpty)
                     }
                     Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)") { elapsed in
                         CalendarCanvas(days: days, metric: metric, peak: dayPeak, hovered: $hoveredDay, elapsed: elapsed) { replayDay = $0 }
                     }
                         .frame(height: 14 + 7 * CalendarCanvas.cell)
-                        .help("悬停查看用量，点击回放当天的项目与会话")
+                        .modifier(ActivityNavigation(grid: .calendar, count: days.count,
+                            index: days.firstIndex { $0.date == hoveredDay?.date }, initial: lastActiveIndex,
+                            label: "每日热力图，" + calendarRange,
+                            value: (hoveredDay ?? (days.isEmpty ? nil : days[lastActiveIndex])).map {
+                                activityDescription($0.date.formatted(date: .abbreviated, time: .omitted), $0.tokens, $0.requests, $0.amount)
+                            } ?? "暂无数据",
+                            select: { i in hoveredDay = i.map { days[$0] } }, open: { replayDay = days[$0] }))
+                        .accessibilityAction {
+                            if !days.isEmpty { replayDay = hoveredDay ?? days[lastActiveIndex] }
+                        }
+                        .help("用方向键选择日期，按回车或点击回放当天")
                     HStack {
                         if let d = hoveredDay {
                             activityReadout(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)), tokens: d.tokens, requests: d.requests, amount: d.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
+                        } else if metric == .cost && days.contains(where: { $0.amount.unpriced > 0 }) {
+                            Text("已计金额 · 斜线标记待核日期").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()
@@ -132,12 +236,24 @@ struct ActivityPage: View {
         }
         .lensSheet(item: $replayDay) { DayReplayView(day: $0.date) }
         .lensSheet(isPresented: $atlas) { ProjectAtlasView() }
+        .onChange(of: store.analysisGeneration) {
+            if let id = hovered?.id { hovered = cells.first { $0.id == id } }
+            if let date = hoveredDay?.date { hoveredDay = days.first { $0.date == date } }
+        }
     }
 }
 
 /// Shared heat colour: square-root scale so a few huge hours don't wash out the rest.
 func heatColor(_ v: Double, peak: Double) -> Color {
     v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * sqrt(v / peak))
+}
+
+private func drawPending(_ rect: CGRect, in context: inout GraphicsContext) {
+    guard rect.width > 3 && rect.height > 3 else { return }
+    var slash = Path()
+    slash.move(to: CGPoint(x: rect.minX + 1, y: rect.maxY - 1))
+    slash.addLine(to: CGPoint(x: rect.maxX - 1, y: rect.minY + 1))
+    context.stroke(slash, with: .color(.primary.opacity(0.68)), lineWidth: 1)
 }
 
 private func activityReadout(_ time: String, tokens: Int, requests: Int, amount: PricedAmount) -> some View {
@@ -190,6 +306,7 @@ struct HeatmapCanvas: View {
                     let grow = Motion.spring(elapsed - 0.5 * (Double(slot) / 48 + Double(d) / 7) / 2)
                     let shown = rect.insetBy(dx: rect.width / 2 * (1 - grow), dy: rect.height / 2 * (1 - grow))
                     ctx.fill(Path(roundedRect: shown, cornerRadius: 2), with: .color(heatColor(metric.value(cell), peak: peak)))
+                    if metric == .cost, cell.amount.unpriced > 0 { drawPending(shown, in: &ctx) }
                     if hovered?.id == cell.id {
                         ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 3),
                                    with: .color(.primary.opacity(0.7)), lineWidth: 1.2)
@@ -219,7 +336,8 @@ struct HeatmapCanvas: View {
 
 }
 
-/// GitHub-style grid: one column per week, Monday on top, small fixed-size squares.
+/// One column per week, Monday on top. Draw and hit-test at the same width, even
+/// in narrow windows where a full year of square cells would clip the latest day.
 struct CalendarCanvas: View {
     let days: [DayCell]
     let metric: HeatMetric
@@ -231,9 +349,15 @@ struct CalendarCanvas: View {
     private let labelWidth: CGFloat = 22
     private let top: CGFloat = 14
 
+    private func columnWidth(for width: CGFloat) -> CGFloat {
+        let weeks = max(1, (days.count + 6) / 7)
+        return min(Self.cell, max(1, (width - labelWidth) / CGFloat(weeks)))
+    }
+
     var body: some View {
         Canvas { ctx, size in
             let c = Self.cell
+            let w = columnWidth(for: size.width)
             for (row, label) in [(0, "一"), (2, "三"), (4, "五"), (6, "日")] {
                 ctx.draw(Text(label).font(.mono(9)).foregroundStyle(.secondary),
                          at: CGPoint(x: 8, y: top + CGFloat(row) * c + c / 2), anchor: .center)
@@ -242,34 +366,42 @@ struct CalendarCanvas: View {
             var lastMonth = -1
             for (i, day) in days.enumerated() {
                 let col = i / 7, row = i % 7
-                let rect = CGRect(x: labelWidth + CGFloat(col) * c, y: top + CGFloat(row) * c, width: c - 2.5, height: c - 2.5)
+                let rect = CGRect(x: labelWidth + CGFloat(col) * w, y: top + CGFloat(row) * c,
+                                  width: max(1, w - 2.5), height: c - 2.5)
                 let grow = Motion.spring(elapsed - 0.55 * Double(i) / Double(max(1, days.count - 1)))
                 let shown = rect.insetBy(dx: rect.width / 2 * (1 - grow), dy: rect.height / 2 * (1 - grow))
                 ctx.fill(Path(roundedRect: shown, cornerRadius: 2), with: .color(heatColor(metric.value(day), peak: peak)))
+                if metric == .cost, day.amount.unpriced > 0 { drawPending(shown, in: &ctx) }
                 if hovered?.id == day.id {
                     ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 3),
                                with: .color(.primary.opacity(0.7)), lineWidth: 1.2)
                 }
                 let month = cal.component(.month, from: day.date)
-                if row == 0, month != lastMonth {
+                if row == 0, month != lastMonth, rect.minX + 20 < size.width {
                     ctx.draw(Text("\(month)月").font(.mono(9)).foregroundStyle(.secondary),
                              at: CGPoint(x: rect.minX, y: 5), anchor: .leading)
                     lastMonth = month
                 }
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { point in if let day = hit(point) { openDay(day) } }
-        .onContinuousHover { phase in
-            guard case .active(let point) = phase else { hovered = nil; return }
-            let day = hit(point)
-            if hovered?.id != day?.id { hovered = day }
+        .overlay {
+            GeometryReader { geo in
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { point in
+                        if let day = hit(point, width: geo.size.width) { openDay(day) }
+                    }
+                    .onContinuousHover { phase in
+                        guard case .active(let point) = phase else { hovered = nil; return }
+                        let day = hit(point, width: geo.size.width)
+                        if hovered?.id != day?.id { hovered = day }
+                    }
+            }
         }
     }
 
-    private func hit(_ p: CGPoint) -> DayCell? {
+    private func hit(_ p: CGPoint, width: CGFloat) -> DayCell? {
         guard p.x >= labelWidth, p.y >= top else { return nil }
-        let col = Int((p.x - labelWidth) / Self.cell), row = Int((p.y - top) / Self.cell)
+        let col = Int((p.x - labelWidth) / columnWidth(for: width)), row = Int((p.y - top) / Self.cell)
         let i = col * 7 + row
         guard row < 7, days.indices.contains(i) else { return nil }
         return days[i]

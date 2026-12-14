@@ -62,6 +62,14 @@ enum OnlinePricing {
             if line.hasPrefix("#") { break }
             guard !line.isEmpty else { continue }
             guard line.first == "|", line.last == "|" else {
+                // A background-window discount note now separates Standard from Fast.
+                // Only accept it after the table, immediately before a verified tier boundary.
+                if !rules.isEmpty, !line.contains("|"), line.contains("eligible background requests"),
+                   line.contains("below Standard") {
+                    let next = lines.dropFirst(index + 1).lazy.filter { !$0.isEmpty }.prefix(2)
+                    guard next.elementsEqual(["Fast", "### Fast pricing data"]) else { throw Failure.format }
+                    break
+                }
                 // The publisher puts a plain tab label immediately before the next tier's heading.
                 let next = lines.dropFirst(index + 1).first { !$0.isEmpty }
                 guard next == "### \(line) pricing data" else { throw Failure.format }

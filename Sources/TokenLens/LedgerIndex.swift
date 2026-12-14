@@ -66,7 +66,8 @@ struct LedgerIndex: Sendable {
         var quotaWork: [CodexWorkReceipt]?
         // Version 2 prices Codex usage with the model attached to each response.
         var billingSchema = 2
-        var providerExecutionSchema: Int? = 1
+        // Per-response modes and Harness decisions must be reconstructed from the transcript.
+        var providerExecutionSchema: Int? = 2
         let identity: LedgerFileIdentity
         let modified: Date
         let offset: Int
@@ -126,7 +127,7 @@ struct LedgerIndex: Sendable {
         guard SHA256.hash(data: payload).elementsEqual(data.prefix(32)),
               let entry = try? JSONDecoder().decode(Entry.self, from: payload),
               entry.billingSchema == 2 || (kind != .codex && entry.billingSchema == 1),
-              (kind != .antigravity && kind != .claudeCode) || entry.providerExecutionSchema == 1,
+              entry.providerExecutionSchema == 2,
               identity == nil || kind != .codex || entry.quotaSchema == Entry.currentQuotaSchema,
               kind != .codex || entry.codex?.waits?.needsQuestionReplay != true,
               kind != .harness || entry.harness != nil,
@@ -146,25 +147,38 @@ struct LedgerIndex: Sendable {
         save(data, to: file(path, kind: kind))
     }
 
-    private func save(_ data: Data, to url: URL) {
+    @discardableResult
+    private func save(_ data: Data, to url: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
             try data.write(to: url, options: .atomic)
-        } catch { /* Disk caches are optional. A read failure falls back to the source. */ }
+            return true
+        } catch { return false }
     }
 
-    private struct Stamp: Codable { let config: LoadConfig; let at: Date }
+    private struct Stamp: Codable {
+        let config: LoadConfig
+        let at: Date
+        // File identities in entries are hashed. Keep a local catalogue so a missing
+        // directory can be restored without scanning unrelated accounts or clients.
+        let locations: [String: [String]]?
+    }
+
+    func previousLocations() -> [String: [String]] {
+        guard let data = try? Data(contentsOf: directory.appending(path: "last-scan")),
+              let marker = try? JSONDecoder().decode(Stamp.self, from: data) else { return [:] }
+        return marker.locations ?? [:]
+    }
     func previousScan(config: LoadConfig) -> Date? {
         guard let data = try? Data(contentsOf: directory.appending(path: "last-scan")),
               let marker = try? JSONDecoder().decode(Stamp.self, from: data), marker.config == config else { return nil }
         return marker.at
     }
 
-    func finish(config: LoadConfig, at date: Date, keeping paths: Set<String>) {
-        if let data = try? JSONEncoder().encode(Stamp(config: config, at: date)) {
-            save(data, to: directory.appending(path: "last-scan"))
-        }
+    func finish(config: LoadConfig, at date: Date, keeping paths: Set<String>, locations: [String: [String]] = [:]) {
+        guard let data = try? JSONEncoder().encode(Stamp(config: config, at: date, locations: locations)) else { return }
+        guard save(data, to: directory.appending(path: "last-scan")) else { return }
         // An index is exclusive to one application/configuration. Disabled or deleted sources must disappear.
         guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
         for url in urls where url.pathExtension == "entry" && !paths.contains(url.lastPathComponent) {

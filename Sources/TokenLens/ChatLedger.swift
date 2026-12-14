@@ -1,18 +1,31 @@
 import Foundation
 
+extension UsageEvent {
+    // Older transcripts stored Fast as a boolean. Newer ones include the served tier.
+    var usesClaudeFast: Bool { mode.speed.map { $0 == "fast" } ?? fast }
+}
+
 /// Claude chat (claude.ai and the apps) keeps nothing on this machine and reports no token counts, so each reply
 /// is estimated from its length and stored here, one file per conversation. Only numbers and the title are kept.
-enum ChatLedger {
-    static let directory = URL.applicationSupportDirectory.appending(path: "Token Lens/claude-chat", directoryHint: .isDirectory)
-    private static let indexFile = URL.applicationSupportDirectory.appending(path: "Token Lens/claude-chat-index-v2.json")
+struct ChatLedger {
+    // The older shared folder has no reliable owner. Leave it untouched and resync
+    // into the authenticated scope instead of assigning its contents to the next login.
+    static let root = URL.applicationSupportDirectory.appending(path: "Token Lens/claude-chat-v3", directoryHint: .isDirectory)
+    let directory: URL
+    private var indexFile: URL { directory.appending(path: "index.json") }
+
+    init?(scope: String?, root: URL = Self.root) {
+        guard let scope, scope.utf8.count == 64, scope.allSatisfy(\.isHexDigit) else { return nil }
+        directory = root.appending(path: scope, directoryHint: .isDirectory)
+    }
 
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: "chatEnabled") as? Bool ?? true }
 
-    static func loadIndex() -> [String: String] {
+    func loadIndex() -> [String: String] {
         (try? Data(contentsOf: indexFile)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
     }
 
-    static func saveIndex(_ index: [String: String]) {
+    func saveIndex(_ index: [String: String]) {
         try? JSONEncoder().encode(index).write(to: indexFile, options: .atomic)
     }
 
@@ -108,11 +121,12 @@ enum ChatLedger {
         return out.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
     }
 
-    static func write(conversation: [String: Any], id: String) -> Bool {
-        guard UUID(uuidString: id) != nil, conversation["chat_messages"] is [[String: Any]] else { return false }
+    func write(conversation: [String: Any], id: String) -> Bool {
+        guard UUID(uuidString: id) != nil, conversation["chat_messages"] is [[String: Any]],
+              conversation["uuid"] == nil || conversation["uuid"] as? String == id else { return false }
         let title = conversation["name"] as? String ?? ""
         var body = Data()
-        for t in turns(in: conversation) {
+        for t in Self.turns(in: conversation) {
             let row: [String: Any] = ["id": t.id, "at": t.at.timeIntervalSince1970, "conv": id, "title": title, "model": t.model,
                                       "in": t.input, "out": t.output, "read": t.cacheRead, "think": t.thinking, "search": t.searches]
             guard let line = try? JSONSerialization.data(withJSONObject: row) else { continue }
@@ -120,7 +134,8 @@ enum ChatLedger {
             body.append(0x0A)
         }
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
             try body.write(to: directory.appending(path: id + ".jsonl"), options: .atomic)
             return true
         } catch {
@@ -167,16 +182,26 @@ enum DesktopPlanHistory {
         let known = ClaudePlan.organizationId()
         if let cached, cached.modified == modified, cached.organization == known { return cached.samples }
         let obj = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        let samples: [PlanSample] = (obj?["samples"] as? [[String: Any]] ?? []).compactMap { row in
+        let rows = obj?["samples"] as? [[String: Any]] ?? []
+        let samples = scopedSamples(rows, organization: known)
+        cached = (modified, known, samples)
+        return samples
+    }
+
+    static func scopedSamples(_ rows: [[String: Any]], organization: String?) -> [PlanSample] {
+        // Desktop history has organization IDs only. Do not merge anonymous rows
+        // or pick a workspace arbitrarily when several were used on this Mac.
+        let organizations = Set(rows.compactMap { $0["org"] as? String }.filter { !$0.isEmpty })
+        guard let target = organization ?? (organizations.count == 1 ? organizations.first : nil) else { return [] }
+        let key = LedgerIndex.key(target)
+        return rows.compactMap { row -> PlanSample? in
             guard let t = row["t"] as? Double, let u = row["u"] as? [String: Any], !u.isEmpty else { return nil }
-            if let known, let org = row["org"] as? String, org != known { return nil }
+            guard row["org"] as? String == target else { return nil }
             let fiveHour = OfficialUsage.percent(u["fh"]), sevenDay = OfficialUsage.percent(u["sd"])
             guard fiveHour != nil || sevenDay != nil else { return nil }
             return PlanSample(date: Date(timeIntervalSince1970: t / 1000), fiveHour: fiveHour, sevenDay: sevenDay,
-                              accountKey: (row["org"] as? String).map(LedgerIndex.key))
+                              accountKey: key)
         }.sorted { $0.date < $1.date }
-        cached = (modified, known, samples)
-        return samples
     }
 }
 

@@ -62,12 +62,12 @@ extension AntigravityQuota {
             if let fraction = bucket.fraction, fraction.isFinite, (0...1).contains(fraction) {
                 let window = bucket.window ?? bucket.id.split(separator: "-").last.map(String.init)
                 let minutes = window == "5h" ? 300 : window == "weekly" ? 10_080 : nil
-                percentages.append(QuotaReading(source: "Antigravity CLI", account: nil, window: bucket.id, minutes: minutes,
+                percentages.append(QuotaReading(source: "Antigravity CLI", account: accountKey, window: bucket.id, minutes: minutes,
                     date: observed, used: (1 - fraction) * 100, reset: bucket.reset, direct: source == .usageCommand, windowLabel: bucket.label))
             }
             if let remaining = bucket.amount, remaining.isFinite, remaining >= 0 {
                 counts.append(QuotaCountReading(window: bucket.id, label: bucket.label, date: observed,
-                    remaining: remaining, reset: bucket.reset, source: sourceLabel))
+                    remaining: remaining, reset: bucket.reset, source: sourceLabel + (accountKey.map { " · " + $0.prefix(6) } ?? " · 未识别账户")))
             }
         }
         return (percentages, counts)

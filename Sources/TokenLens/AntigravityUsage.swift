@@ -77,6 +77,11 @@ struct AntigravityStep: Codable {
     var capturedFailure: Bool?
     var capturedChildren: [String]?
     var observedCompletion: Bool?
+    var thinkingLevel: String?
+    var reasoningEffort: String?
+    var serviceTier: String?
+    var speed: String?
+    var configuredLevel: String?
 
     var valid: Bool {
         guard let inputTokens, let outputTokens else { return false }
@@ -91,6 +96,18 @@ struct AntigravityStep: Codable {
 enum AntigravityParser {
     static let unknownModel = "antigravity-unknown"
     private static let rowTypes = ["PLANNER_RESPONSE", "CHECKPOINT", "USER_INPUT", "TOKENLENS_TOOL", "TOKENLENS_TURN_END"].map { Data(("\"" + $0 + "\"").utf8) }
+
+    /// Only the selector's documented model/level combinations count as evidence.
+    static func level(in raw: String?) -> String? {
+        guard let raw else { return nil }
+        let model = GooglePricing.modelID(raw)
+        if GooglePricing.pricingID(model) != model {
+            return model.split(separator: "-").last.flatMap { RequestMode.level(String($0)) }
+        }
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard GooglePricing.displayName(model) != nil, let opening = name.lastIndex(of: "("), name.last == ")" else { return nil }
+        return RequestMode.level(String(name[name.index(after: opening)..<name.index(before: name.endIndex)]))
+    }
 
     static func parse(_ data: Data, into p: inout FileParse) {
         guard let session = p.antigravitySession else { return }
@@ -149,8 +166,24 @@ enum AntigravityParser {
                                    input: input, output: output, write5m: 0, write1h: 0,
                                    cacheRead: row.cacheReadTokens ?? 0, fast: false)
             event.turnID = p.antigravityTurnID
+            if let level = RequestMode.level(row.thinkingLevel) ?? RequestMode.level(row.reasoningEffort) {
+                event.mode.setEffort(level, source: "步骤思考档", at: date)
+            } else if let level = RequestMode.level(row.configuredLevel) {
+                event.mode.setEffort(level, source: "CLI 会话设置", at: date)
+            } else if let level = level(in: row.model) {
+                event.mode.setEffort(level, source: "步骤模型 ID", at: date)
+            }
+            if let speed = RequestMode.tier(row.speed) ?? RequestMode.tier(row.serviceTier) {
+                event.mode.speed = speed
+                event.mode.speedSource = "步骤回执"
+            }
+            if let id = event.turnID, row.type == "PLANNER_RESPONSE" {
+                if model != unknownModel { p.execution.turns[id]?.model = model }
+                if let level = event.mode.effort { p.execution.turns[id]?.effort = level }
+            }
             if row.type == "CHECKPOINT" { event.kind = .compaction }
             event.thinking = row.thinkingTokens ?? 0
+            if event.thinking > 0 { event.mode.thinking = "enabled" }
             event.latencyMs = milliseconds.map { Int($0.rounded()) }
             if row.observedCompletion == true, let milliseconds {
                 p.execution.activities[key] = ExecutionActivity(id: key, threadID: sid, turnID: turn,
@@ -197,6 +230,16 @@ enum AntigravityParser {
         if event.thinking == 0 { event.thinking = capture.thinking }
         if event.latencyMs == nil { event.latencyMs = capture.latencyMs }
         if event.turnID == nil { event.turnID = capture.turnID }
+        if event.model == capture.model || GooglePricing.pricingID(event.model) == GooglePricing.pricingID(capture.model) {
+            if event.mode.effort == nil, let level = capture.mode.effort {
+                event.mode.setEffort(level, source: capture.mode.effortSource ?? "CLI 步骤", at: capture.mode.effortDate)
+            }
+            if event.mode.speed == nil {
+                event.mode.speed = capture.mode.speed
+                event.mode.speedSource = capture.mode.speedSource
+            }
+            if event.thinking > 0 { event.mode.thinking = "enabled" }
+        }
     }
 }
 
@@ -215,7 +258,12 @@ enum AntigravityCapture {
         let conversationId: String
         var status: String?
     }
-    private struct Configuration: Decodable { var model: String?; var cwd: String? }
+    private struct Configuration: Decodable {
+        var model: String?
+        var cwd: String?
+        var thinkingLevel: String?
+        var reasoningEffort: String?
+    }
     private struct Update: Decodable {
         let conversationId: String
         let stepIndex: Int
@@ -226,6 +274,10 @@ enum AntigravityCapture {
         var toolName: String?
         var toolInfo: ToolInfo?
         var subagentInfo: Subagents?
+        var reasoningEffort: String?
+        var thinkingLevel: String?
+        var serviceTier: String?
+        var speed: String?
     }
     private struct ToolInfo: Decodable {
         struct Failure: Decodable {}
@@ -290,6 +342,12 @@ enum AntigravityCapture {
             let project = config?.cwd.map { UsageLoader.projectName(cwd: $0) }.flatMap { $0.utf8.count <= 255 ? $0 : nil }
             var row = AntigravityStep(stepIndex: step.stepIndex, type: "", status: "DONE", createdAt: formatter.string(from: clock()),
                                       model: model, project: project, durationSeconds: step.durationSeconds, observedCompletion: true)
+            row.thinkingLevel = RequestMode.level(step.thinkingLevel) ?? RequestMode.level(step.reasoningEffort)
+            if step.model == nil {
+                row.configuredLevel = RequestMode.level(config?.thinkingLevel) ?? RequestMode.level(config?.reasoningEffort)
+                    ?? AntigravityParser.level(in: config?.model)
+            }
+            row.speed = RequestMode.tier(step.speed) ?? RequestMode.tier(step.serviceTier)
             switch step.stepType {
             case "user_input":
                 row.type = "USER_INPUT"

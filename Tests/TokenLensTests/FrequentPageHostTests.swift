@@ -118,7 +118,7 @@ struct FrequentPageHostTests {
         }
     }
 
-    @Test func switchingReusesVisitedNativeContentAndOnlyExposesTheSelectedPage() throws {
+    @Test func switchingReusesVisitedNativeContentAndOnlyExposesTheSelectedPage() async throws {
         _ = NSApplication.shared
         let route = Route()
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 400),
@@ -146,14 +146,17 @@ struct FrequentPageHostTests {
         #expect(window.firstResponder !== dashboard && dashboard.currentEditor() == nil)
         route.selection = .requests
         let requests = try current(.requests)
-        #expect(dashboard.window == nil)
+        #expect(dashboard.isHiddenOrHasHiddenAncestor || dashboard.window == nil)
         route.selection = .trends
         let trends = try current(.trends)
         #expect(requests.window === window && requests.isHiddenOrHasHiddenAncestor)
         route.reduced = true
         route.selection = .overview
         let restored = try current(.overview)
+        #expect(trends.isHiddenOrHasHiddenAncestor || trends.window == nil)
+        try await Task.sleep(for: .milliseconds(1150))
         #expect(trends.window == nil)
+        #expect(requests.isHiddenOrHasHiddenAncestor && requests.window === window)
         #expect(restored === dashboard)
         #expect(restored.stringValue == "remember selection")
         #expect(restored.toolTip == "quiet")

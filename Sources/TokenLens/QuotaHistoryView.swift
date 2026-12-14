@@ -24,6 +24,7 @@ struct QuotaHistoryView: View {
         let root: String
         let account: String?
         let enabled: Bool
+        var webScope: String?
     }
     private struct Revision: Equatable {
         let scope: HistoryScope
@@ -35,12 +36,13 @@ struct QuotaHistoryView: View {
 
     private var historyScope: HistoryScope {
         if provider == .antigravity {
-            return .init(provider: provider, days: days, root: store.settings.antigravityPath, account: nil,
+            return .init(provider: provider, days: days, root: store.settings.antigravityPath, account: store.antigravityQuota?.accountKey,
                          enabled: store.settings.antigravityEnabled)
         }
         if provider == .claude {
             return .init(provider: provider, days: days, root: ClaudeCodeQuota.profile.path,
-                         account: store.account.cliQuota?.account, enabled: store.settings.claudeEnabled)
+                         account: store.account.cliQuota?.account, enabled: store.settings.claudeEnabled,
+                         webScope: store.account.chatScope)
         }
         let codex = provider == .chatgpt
         return .init(provider: provider, days: days, root: codex ? store.quotaRoot : "",
@@ -76,7 +78,7 @@ struct QuotaHistoryView: View {
                     }
                     if !history.counts.isEmpty && (showCounts || history.readings.isEmpty) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("CLI 未提供账户标识 · 剩余额度数").font(.caption).foregroundStyle(.secondary)
+                            Text("剩余额度数").font(.caption).foregroundStyle(.secondary)
                             Table(history.counts) {
                                 TableColumn("观测时间") { Text(Fmt.stamp($0.date)) }
                                 TableColumn("额度窗口", value: \.label)
@@ -337,7 +339,7 @@ struct QuotaHistoryView: View {
 
     private func sourceLabel(_ r: QuotaReading) -> String {
         if store.isDemo { return "演示账户" }
-        if r.source == "Antigravity CLI" { return "Antigravity CLI · 账户标识未上报" }
+        if r.source == "Antigravity CLI", r.account == nil { return "Antigravity CLI · 账户标识未上报" }
         let name = URL(fileURLWithPath: r.source).lastPathComponent
         let origin = r.source.hasPrefix("/") ? name + " " + String(LedgerIndex.key(r.source).prefix(4)) : name
         return origin + (r.account.map { " · " + String($0.prefix(6)) } ?? " · 账户未知")

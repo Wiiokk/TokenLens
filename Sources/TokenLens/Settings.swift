@@ -93,6 +93,8 @@ final class AppSettings {
 
     private(set) var priceBook = PriceBook(rules: [], usdToCny: 1, display: .usd)
     private(set) var pricingRevision = 0
+    var requestedPriceModel: String?
+    private(set) var observedPrices: [ObservedPrices] = []
     private var publishedBook: PriceBook?
     var displayBook: PriceBook { publishedBook ?? priceBook }
 
@@ -184,17 +186,26 @@ final class AppSettings {
         planCalibratedAt = d.object(forKey: "planCalibratedAt") as? Date
         planBillingDay = d.object(forKey: "planBillingDay") as? Int ?? 0
         harnessPath = d.string(forKey: "harnessPath") ?? Self.home + "/.dsh"
+        let version = d.integer(forKey: "priceRulesVersion")
+        let currentRulesVersion = 6
         if let data = d.data(forKey: "rules"), let saved = try? JSONDecoder().decode([PriceRule].self, from: data) {
-            let version = d.integer(forKey: "priceRulesVersion")
             var updated = version < 1 ? Pricing.migrate(saved, addMissingTerra: false) : saved
             if version < 2 { updated = Pricing.migrateProviders(updated) }
             if version < 3 { updated = Pricing.migrateRetention(updated) }
+            if version < 4 { updated = Pricing.migrateAstra63(updated) }
+            if version < 5 { updated = Pricing.migrateClaude52(updated) }
+            if version < 6 { updated = Pricing.migrateOpenAIDecember(updated) }
             rules = updated
-            if version < 3, let migrated = try? JSONEncoder().encode(updated) { d.set(migrated, forKey: "rules") }
+            if version < currentRulesVersion, let migrated = try? JSONEncoder().encode(updated) {
+                d.set(migrated, forKey: "rules")
+                d.set(currentRulesVersion, forKey: "priceRulesVersion")
+            }
         } else {
             rules = Pricing.defaults
+            if d.object(forKey: "rules") == nil && version < currentRulesVersion {
+                d.set(currentRulesVersion, forKey: "priceRulesVersion")
+            }
         }
-        d.set(3, forKey: "priceRulesVersion")
         autoUpdatePrices = d.bool(forKey: "autoUpdatePrices")
         if let data = d.data(forKey: "officialOpenAIPricing"),
            let cache = try? JSONDecoder().decode(PriceCache.self, from: data),
@@ -229,12 +240,23 @@ final class AppSettings {
         glassPanels = d.object(forKey: "glassPanels") as? Bool ?? true
         gridBackdrop = d.object(forKey: "gridBackdrop") as? Bool ?? true
         menuBarMode = MenuBarMode(rawValue: d.string(forKey: "menuBarMode") ?? "") ?? .tokens
+        if let data = d.data(forKey: "observedPriceBooks"),
+           let snapshots = try? JSONDecoder().decode([ObservedPrices].self, from: data) {
+            observedPrices = snapshots
+        }
         rebuildPriceBook()
         syncFormatting()
     }
 
     private func rebuildPriceBook() {
         priceBook = PriceBook(rules: rules, usdToCny: usdToCny, display: currency, online: onlinePrices)
+        let current = ObservedPrices(date: .now, local: rules, online: onlinePrices)
+        if observedPrices.last?.matches(current) != true {
+            observedPrices = Array((observedPrices + [current]).suffix(24))
+            if let data = try? JSONEncoder().encode(observedPrices) {
+                defaults.set(data, forKey: "observedPriceBooks")
+            }
+        }
         pricingRevision += 1
     }
 

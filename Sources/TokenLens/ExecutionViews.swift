@@ -27,6 +27,12 @@ private enum ExecutionFormat {
         case "completed", "complete", "succeeded", "success": "完成"
         case "failed", "error": "失败"
         case "requested": "已发起"
+        case "blocked": "本地拦截"
+        case "retried": "已重试"
+        case "pending": "待回复"
+        case "answered": "已回复"
+        case "titlesent": "标题请求已发出"
+        case "searchsent": "搜索请求已发出"
         case "unlinked": "独立请求"
         case "recorded": "已记录"
         case "branched": "多分支"
@@ -39,7 +45,7 @@ private enum ExecutionFormat {
         value.isEmpty || value == "unknown" || value == "gpt-unknown" ? "模型未记录" : Pricing.displayName(value)
     }
     static func effort(_ value: String) -> String {
-        value.isEmpty || value == "unknown" ? "强度未记录" : value
+        value.isEmpty || value == "unknown" ? "强度未记录" : RequestMode.effortLabel(value)
     }
     static func tokens(_ totals: Totals) -> String { totals.requests > 0 ? Fmt.tokens(totals.total) : "—" }
     static func money(_ totals: Totals) -> String {
@@ -242,6 +248,27 @@ struct ExecutionScoreCard: View {
                 TagLabel(text: turn.isPartial ? "部分轮次" : ExecutionFormat.status(turn.status))
             }
             readouts
+            if turn.activities.contains(where: { $0.kind == .retry || $0.kind == .auxiliary || $0.status == "blocked" }) {
+                HStack(spacing: 12) {
+                    let counts = Dictionary(grouping: turn.activities, by: \.status)
+                    ForEach(["retried", "blocked", "titleSent", "searchSent"], id: \.self) { kind in
+                        if let rows = counts[kind] {
+                            RollingNumber(ExecutionFormat.status(kind) + " \(rows.count) 次")
+                        }
+                    }
+                }.font(.mono(10)).foregroundStyle(.secondary)
+                    .help("辅助请求仅有发送记录时，不补算 Token 或费用。")
+            }
+            if turn.measuredThinkingMs != nil || !turn.actualSpeeds.isEmpty {
+                HStack(spacing: 12) {
+                    if let ms = turn.measuredThinkingMs {
+                        RollingNumber("思考累计 " + ExecutionFormat.duration(ms) + " · \(turn.measuredThinkingCount) 条有记录")
+                    }
+                    if !turn.actualSpeeds.isEmpty {
+                        Text("响应速度 " + turn.actualSpeeds.sorted().map(RequestMode.speedLabel).joined(separator: " / "))
+                    }
+                }.font(.mono(10)).foregroundStyle(.secondary)
+            }
             ExecutionScore(layout: layout, selectedID: $selectedActivityID)
                 .help("点击时间片段查看活动类型、耗时和状态")
             activityDetail
@@ -324,6 +351,8 @@ private extension ExecutionActivityKind {
         case .agent: Color(light: 0x078494, dark: 0x46BDCA)
         case .image: Palette.series(4)
         case .plan: Palette.series(1)
+        case .retry, .question: Palette.warning
+        case .auxiliary: Palette.series(5)
         case .other: Palette.other
         }
     }
@@ -943,7 +972,7 @@ private struct ExecutionMatrixCard: View {
     @ViewState private var selectedID: String?
     private var models: [String] { Set(snapshot.matrix.map(\.model)).sorted() }
     private var efforts: [String] {
-        let rank = ["minimal", "low", "medium", "high", "xhigh", "ultra", "unknown"]
+        let rank = ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "mixed", "unknown"]
         return Set(snapshot.matrix.map(\.effort)).sorted {
             (rank.firstIndex(of: $0) ?? 99, $0) < (rank.firstIndex(of: $1) ?? 99, $1)
         }
@@ -986,7 +1015,7 @@ private struct ExecutionMatrixCard: View {
         HStack(spacing: 5) {
             Text("模型").frame(width: 155, alignment: .leading)
             ForEach(efforts, id: \.self) { effort in
-                Text(effort == "unknown" ? "未记录" : effort).frame(width: 106)
+                Text(RequestMode.effortLabel(effort)).frame(width: 106)
             }
         }.font(.mono(10)).foregroundStyle(.secondary)
     }

@@ -36,6 +36,34 @@ struct OnlineIntegrationTests {
         #expect(book.rule(for: "未知模型-😀") == nil)
     }
 
+    @MainActor @Test func astra63MigratesOnceAndKeepsUserChoices() async throws {
+        let suite = "test.tokenlens.prices." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "gpt-6.3-astra"
+        let old = Pricing.defaults.filter { $0.key != key }
+        defaults.set(3, forKey: "priceRulesVersion")
+        defaults.set(try JSONEncoder().encode(old), forKey: "rules")
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.hasCustomRules)
+        #expect(settings.priceBook.rule(for: key)?.input == 8)
+        #expect(AppSettings(defaults: defaults).rules == settings.rules)
+        await settings.refreshOnlinePrices { [rate(key, input: 9)] }
+        #expect(settings.priceBook.rule(for: key)?.input == 9)
+        settings.rules.removeAll { $0.key == key }
+        #expect(AppSettings(defaults: defaults).priceBook.rule(for: key) == nil)
+
+        var wildcard = rate("6.3-astra", input: 12)
+        wildcard.match = .contains
+        for custom in [rate(key, input: 11), wildcard] {
+            defaults.set(3, forKey: "priceRulesVersion")
+            defaults.set(try JSONEncoder().encode(old + [custom]), forKey: "rules")
+            let migrated = AppSettings(defaults: defaults)
+            #expect(migrated.rules == old + [custom])
+            #expect(migrated.priceBook.rule(for: key) == custom)
+        }
+    }
+
     @MainActor @Test func cacheIsAtomicAndFailuresKeepLastValidTable() async throws {
         let suite = "test.tokenlens.prices." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

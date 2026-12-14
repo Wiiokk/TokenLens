@@ -23,19 +23,23 @@ struct SettingsView: View {
 }
 
 struct OpenPriceSettingsButton: View {
+    var model: String? = nil
+    @Environment(AppSettings.self) private var settings
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         Button {
+            settings.requestedPriceModel = model
             AppPreferences.defaults.set(SettingsTab.prices.rawValue, forKey: "settingsTab")
             openSettings()
-        } label: { Label("查价与规则…", systemImage: "tag") }
+        } label: { Label(model == nil ? "查价与规则…" : "查价", systemImage: "tag") }
         .controlSize(.small)
     }
 }
 
 struct GeneralSettings: View {
     @Environment(UsageStore.self) private var store
+    @ViewState private var editingFee = false
     @ViewState private var logError: String?
     @Environment(AppSettings.self) private var settings
     @ViewState private var updating = false
@@ -52,9 +56,21 @@ struct GeneralSettings: View {
                 Picker("套餐", selection: $settings.planOverride) {
                     ForEach(ClaudePlan.allCases) { Text($0.label).tag($0) }
                 }
-                LabeledContent("实际月费（USD）") {
-                    TextField("按官方价", value: $settings.planPriceUSD, format: .number.precision(.fractionLength(0...2)))
-                        .frame(width: 90).multilineTextAlignment(.trailing)
+                LabeledContent("月费（USD）") {
+                    let custom = Binding<Bool>(get: { editingFee || settings.planPriceUSD > 0 }, set: { flag in
+                        editingFee = flag
+                        if !flag { settings.planPriceUSD = 0 }
+                    })
+                    HStack(spacing: 8) {
+                        if custom.wrappedValue {
+                            TextField("输入月费", value: $settings.planPriceUSD, format: .number.precision(.fractionLength(0...2)))
+                                .labelsHidden().frame(width: 96).multilineTextAlignment(.trailing)
+                        } else {
+                            let list = (settings.planOverride == .auto ? store.plan.plan : settings.planOverride).monthlyUSD
+                            Text(list > 0 ? Fmt.money(list, currency: .usd) : "价格未知").foregroundStyle(.secondary).fixedSize()
+                        }
+                        GlassSegments("月费来源", selection: custom, values: [false, true]) { $0 ? "自定义" : "自动" }.fixedSize()
+                    }
                 }
                 ClaudeConnectionRow()
                 Picker("账单日", selection: $settings.planBillingDay) {
@@ -374,6 +390,13 @@ struct PriceSettings: View {
             Text("你修改或新增的本地价格规则都会被替换。")
         }
         .lensSheet(isPresented: $showImpact) { OfficialImpactSheet() }
+        .onChange(of: settings.requestedPriceModel, initial: true) { _, model in
+            guard let model else { return }
+            query = settings.displayBook.rule(for: model)?.key ?? model
+            vendor = nil
+            showOnline = settings.displayBook.onlinePriceIsEffective(for: model)
+            settings.requestedPriceModel = nil
+        }
     }
 
     private func header(_ s: String, width: CGFloat?) -> some View {

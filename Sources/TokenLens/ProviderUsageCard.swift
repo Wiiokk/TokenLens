@@ -1,6 +1,12 @@
 import SwiftUI
 
 extension Fmt {
+    static func quotaPercentage(_ fraction: Double) -> String {
+        if fraction > 0 && fraction < 0.0001 { return "<0.01%" }
+        if fraction < 1 && fraction > 0.9999 { return ">99.99%" }
+        return (fraction * 100).formatted(.number.precision(.fractionLength(0...2))) + "%"
+    }
+
     static func quotaResetText(_ d: Date) -> String {
         Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
             : d.formatted(.dateTime.month(.defaultDigits).day().weekday(.abbreviated).hour().minute())
@@ -28,7 +34,7 @@ struct CodexQuotaGauge: View {
     let now: Date
     var measuredAt: Date?
     var estimate: CodexQuotaEstimate?
-    var separateEstimate = false
+    var showsCalibration = false
     var boostEnabled = false
     var showsHundredths = false
     var calibrationLabel = "额度样本不足"
@@ -41,14 +47,13 @@ struct CodexQuotaGauge: View {
     @Environment(\.locale) private var locale
 
     private var expired: Bool { window.expired(at: now) }
-    private var remaining: Double { separateEstimate ? window.remainingPercent : estimate?.remaining ?? window.remainingPercent }
+    private var remaining: Double { estimate?.remaining ?? window.remainingPercent }
     private var color: Color {
         expired ? .secondary : remaining <= 10 ? Palette.critical
             : remaining <= 30 ? Palette.warning : Vendor.openai.color
     }
     private var measuredText: String {
-        let percent = window.remainingPercent
-        return Fmt.percent(percent / 100, digits: percent.rounded() == percent ? 0 : 1)
+        Fmt.quotaPercentage(window.remainingPercent / 100)
     }
 
     private var resetText: String {
@@ -74,36 +79,16 @@ struct CodexQuotaGauge: View {
                 Group {
                     if expired { Text("待更新") }
                     else {
-                        readout(estimate: separateEstimate ? nil : estimate)
+                        readout(estimate: estimate)
                     }
                 }
-                .font(.mono(compact ? 17 : 23, weight: .semibold)).monospacedDigit()
+                .font(.mono(compact ? 18 : 23, weight: .semibold)).monospacedDigit()
                 .help(readingHelp)
                 if !expired {
-                    Text(separateEstimate || estimate == nil ? "实测剩余" : "估余")
-                        .font(.mono(9.5, weight: .medium))
-                        .foregroundStyle(separateEstimate || estimate == nil ? Color.secondary : estimateColor)
+                    Text(estimate == nil ? "实测剩余" : retainedEstimate ? "上次估余" : "估余")
+                        .font(.mono(10, weight: .medium))
+                        .foregroundStyle(estimate == nil ? Color.secondary : estimateColor)
                 }
-            }
-            if separateEstimate && !expired && window.remainingPercent > 0 {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("估余").foregroundStyle(boostEnabled && estimate != nil ? BoostStyle.tint : Color.secondary)
-                    if let estimate {
-                        readout(estimate: estimate).foregroundStyle(estimateColor)
-                        if retainedEstimate {
-                            Image(systemName: syncingRequests ? "arrow.triangle.2.circlepath" : "clock")
-                                .font(.caption2).foregroundStyle(.secondary)
-                                .accessibilityLabel(syncingRequests ? "正在同步请求记录，显示上次估余" : "上次估余")
-                        }
-                    } else {
-                        Text(calibrationLabel)
-                            .foregroundStyle(.secondary)
-                            .contentTransition(.opacity)
-                            .animation(reducedMotion || motionDisabled ? nil : .easeOut(duration: 0.16), value: calibrationLabel)
-                    }
-                }
-                .font(.mono(compact ? 12 : 14, weight: .semibold))
-                .help(readingHelp)
             }
             MeterBar(fraction: expired ? 0 : remaining / 100, color: color, height: compact ? 3 : 4)
                 .frame(maxWidth: compact ? 192 : .infinity)
@@ -111,7 +96,7 @@ struct CodexQuotaGauge: View {
             if showDetails, let measuredAt {
                 let timestamp = measuredAt.formatted(.dateTime.hour().minute().second())
                 if let estimate {
-                    Text(separateEstimate ? "实测 " + timestamp : "上次实测 " + measuredText + " · " + timestamp)
+                    Text("上次实测 " + measuredText + " · " + timestamp)
                         .font(.mono(9)).foregroundStyle(.secondary)
                         .help("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard))
                     if abs(estimate.anchor.timeIntervalSince(measuredAt)) >= 1 {
@@ -126,6 +111,12 @@ struct CodexQuotaGauge: View {
             if showDetails {
                 Text(resetText)
                     .font(.mono(9)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if showsCalibration && !expired && window.remainingPercent > 0 && estimate == nil {
+                    Text(calibrationLabel)
+                        .font(.mono(10)).foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
+                        .animation(reducedMotion || motionDisabled ? nil : .easeOut(duration: 0.16), value: calibrationLabel)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -161,7 +152,7 @@ extension CodexQuotaEstimate {
     /// Until later evidence can resolve a fraction, a sub-point movement cannot
     /// distinguish the estimate from the last integer reading.
     func displayable(against measured: Double, at now: Date) -> Self? {
-        guard now < validUntil, showsFractionalRemaining || measured - remaining >= 1 else { return nil }
+        guard now < validUntil, beatsBaseline, showsFractionalRemaining || measured - remaining >= 1 else { return nil }
         return self
     }
 }
@@ -179,7 +170,8 @@ struct QuotaNumberPlaces: Equatable {
     init(measured: Double, estimate: CodexQuotaEstimate?, locale: Locale, boosted: Bool = false) {
         let remaining = estimate?.remaining ?? measured
         let showsTenths = estimate?.showsFractionalRemaining ?? (measured.rounded() != measured)
-        let precision = showsTenths ? (boosted && estimate != nil ? 2 : 1) : 0
+        let measuredHundredths = estimate == nil && abs(measured * 10 - (measured * 10).rounded()) > 0.000001
+        let precision = showsTenths ? ((boosted && estimate != nil) || measuredHundredths ? 2 : 1) : 0
         let number = remaining.formatted(.number.grouping(.never).precision(.fractionLength(precision)).locale(locale))
         let digits = number.filter(\.isNumber)
         estimated = estimate != nil

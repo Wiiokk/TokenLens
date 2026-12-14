@@ -101,7 +101,7 @@ struct CodexQuotaOutlook: View {
                     observed: visible.observed, reset: visible.window.resetsAt)
                 VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
-                                    separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
+                                    showsCalibration: report.id == "codex" && visible.window.minutes == 10_080,
                                     boostEnabled: store.boost.enabled, showsHundredths: highPrecision,
                                     calibrationLabel: label,
                                     syncingRequests: syncing, retainedEstimate: retained,
@@ -118,13 +118,14 @@ struct CodexQuotaOutlook: View {
                             content(forecast, projection, at: clock)
                         }
                     }
-                    if expanded && explainsForecast {
+                    if expanded {
                         if let pending = next.pending {
                             Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
-                                .font(.mono(9)).foregroundStyle(.secondary)
+                                .font(.mono(10.5)).foregroundStyle(.secondary)
                         } else if let fit = forecast.estimate {
-                            Text("校准 \(fit.intervals) 段 · 后续验证 \(fit.validationIntervals) 段 · 新增 \(fit.requests) 次请求")
-                                .font(.mono(9)).foregroundStyle(.secondary)
+                            Text("校准 \(fit.intervals) 段 · 验证 \(fit.validationIntervals) 段" +
+                                 (fit.validationError.map { " · 加权偏差 " + $0.formatted(.number.precision(.fractionLength(2))) + " 个百分点" } ?? ""))
+                                .font(.mono(10.5)).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -204,7 +205,7 @@ struct CodexQuotaOutlook: View {
             return unit + Fmt.percent($0 / 100, digits: 1)
         }
         let headline: String = switch projection.outcome {
-        case .beforeReset(let end): end <= now ? "估计接近用尽" : "按近期用量，约 " + Self.duration(end.timeIntervalSince(now)) + "后用尽"
+        case .beforeReset(let end): end <= now ? "估计接近用尽" : (menu ? "约 " : "按近期用量，约 ") + Self.duration(end.timeIntervalSince(now)) + "后用尽"
         case .atReset(let remaining): "重置前预计余 " + Fmt.percent(remaining / 100, digits: 0)
         case .steady: "近期额度持平"
         case .exhausted: "本窗口已用尽"
@@ -223,7 +224,7 @@ struct CodexQuotaOutlook: View {
                 Text(headline).font(.mono(9.5, weight: .medium))
                     .foregroundStyle(projection.outcome == nil ? .secondary : .primary)
             }
-            if expanded && explainsForecast, let detail { Text(detail).font(.mono(9)).foregroundStyle(.secondary) }
+            if expanded && explainsForecast, let detail { Text(detail).font(.mono(10.5)).foregroundStyle(.secondary) }
         }
         .fixedSize(horizontal: false, vertical: true)
         .help(detail ?? headline)
@@ -394,7 +395,7 @@ extension CodexQuotaForecast {
         if computing { return "正在计算估余" }
         if let estimate {
             if date >= estimate.validUntil { return "等待新读数" }
-            return estimate.workWeight < 0.6 ? "回测偏差较大" : "等待更清晰的变化"
+            return !estimate.beatsBaseline || estimate.workWeight < 0.6 ? "回测偏差较大" : "等待更清晰的变化"
         }
         switch waitingReason {
         case .insufficientSteps: return "正在积累额度样本"

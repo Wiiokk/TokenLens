@@ -39,6 +39,11 @@ struct FlowFocusTests {
         #expect(edgeFocus.nodes["c:output"] == 20 && edgeFocus.nodes["c:input"] == 30)
         #expect(edgeFocus.nodes["c:cacheRead"] == nil)
         #expect(edgeFocus.nodes[beta.id] == nil)
+        #expect(graph.contribution(of: edge, in: focus).fraction == 0.5)
+        #expect(graph.contribution(of: alpha, in: focus).denominator == 100)
+        #expect(graph.contribution(of: other, in: focus).fraction == 0)
+        #expect(graph.contribution(of: alpha, in: nil).denominator == graph.total)
+        #expect(graph.contribution(of: alpha, in: FlowFocus()).fraction == nil)
     }
 
     @Test func reverseFocusPreservesTrueContributionsAndMonetaryCoverage() throws {

@@ -149,7 +149,14 @@ struct RequestTable: NSViewRepresentable {
 
         static let all = [
             Self("time", "时间", 88, 118, .init(\.date)) { RequestsPage.stamp($0.date) },
-            Self("kind", "类型", 40, 56, .init(\.kindName)) { $0.kind.isHidden ? $0.kindName : "—" },
+            Self("kind", "类型 / 档位", 52, 75, .init(\.kindName)) {
+                if $0.kind.isHidden { return $0.kindName }
+                guard let mode = $0.event?.mode else { return "—" }
+                let effort = mode.effort.map(RequestMode.effortLabel)
+                let fast = mode.speed.flatMap { ["fast", "priority", "ultrafast"].contains($0) ? RequestMode.speedLabel($0) : nil }
+                let label = [effort, fast].compactMap { $0 }.joined(separator: " · ")
+                return label.isEmpty ? "—" : label
+            },
             Self("model", "模型", 90, 108, .init(\.model), text: \.model),
             Self("client", "工具", 70, 96, .init(\.clientName), hidden: true, text: \.clientName),
             Self("project", "项目", 80, 116, .init(\.project), text: \.project),
@@ -335,7 +342,7 @@ struct RequestTable: NSViewRepresentable {
             let color: NSColor
             switch field.id {
             case "time", "client": color = .secondaryLabelColor
-            case "kind": color = row.kind.isHidden ? NSColor(row.kind == .background ? Palette.other : Palette.series[4]) : .tertiaryLabelColor
+            case "kind": color = row.kind.isHidden ? NSColor(row.kind == .background ? Palette.other : Palette.series[4]) : (text == "—" ? .tertiaryLabelColor : .secondaryLabelColor)
             default: color = .labelColor
             }
             cell.showText(id: row.id, text: text, number: field.number?(row), label: field.title,
@@ -373,7 +380,7 @@ struct RequestTable: NSViewRepresentable {
 private extension FeedItem {
     func sameTableValues(as other: Self) -> Bool {
         date == other.date && client == other.client && vendor == other.vendor && model == other.model &&
-        project == other.project && branch == other.branch && kind == other.kind && prompt == other.prompt &&
+        event?.mode == other.event?.mode && project == other.project && branch == other.branch && kind == other.kind && prompt == other.prompt &&
         input == other.input && cacheRead == other.cacheRead && cacheWrite == other.cacheWrite &&
         output == other.output && thinking == other.thinking && latencyMs == other.latencyMs && charge == other.charge
     }

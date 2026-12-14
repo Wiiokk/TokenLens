@@ -10,12 +10,19 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     let requests: Int
     let validUntil: Date
     var validationIntervals = 0
+    var validationError: Double? = nil
+    var baselineError: Double? = nil
+
+    var beatsBaseline: Bool {
+        guard let validationError, let baselineError else { return true }
+        return validationError < baselineError
+    }
     var recentWeight = 0.0
     var workWeight = 1.0
     var weeklyCalibrationPoints = 0.0
 
     var showsFractionalRemaining: Bool {
-        Self.supportsFractions(weeklyPoints: weeklyCalibrationPoints, validationIntervals: validationIntervals, workWeight: workWeight)
+        beatsBaseline && Self.supportsFractions(weeklyPoints: weeklyCalibrationPoints, validationIntervals: validationIntervals, workWeight: workWeight)
     }
 
     // The displayed precision and the smallest modelled change use the same evidence.
@@ -213,7 +220,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             checks.append(check)
         }
 
-        func weights(for pending: Volume, weeklyRate: Double?) -> (count: Int, recent: Double, work: Double) {
+        func weights(for pending: Volume, weeklyRate: Double?) -> (count: Int, recent: Double, work: Double, error: Double?, baseline: Double?) {
             var long = 0.0, recent = 0.0, frozen = 0.0, mass = 0.0, count = 0
             for check in checks where pending.matches(check.work) {
                 // For weekly interpolation, judge forecasts made by the current rate
@@ -226,13 +233,13 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                 mass = mass * 0.75 + 1
                 count += 1
             }
-            guard count >= 3 else { return (count, 0, 1) }
+            guard count >= 3 else { return (count, 0, 1, nil, nil) }
             // Prefer the long fit unless its shorter peer has actually beaten it.
             let weight = min(0.85, max(0, (long - recent) / max(0.10 * mass, long)))
             let error = long * (1 - weight) + recent * weight
             // Shrink toward the measured anchor when leaving it unchanged did better.
             let trust = min(1, (frozen + 0.10 * mass) / (error + 0.10 * mass))
-            return (count, weight, trust)
+            return (count, weight, trust, error / mass, frozen / mass)
         }
     }
 
@@ -444,7 +451,8 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         guard now < validUntil else { return .waiting(.staleMeasurement) }
         return .estimated(Self(remaining: max(0, 100 - latest.used - spent), anchor: anchor.date, lastWork: lastWork,
                     intervals: rates.intervals, requests: pending.requests, validUntil: validUntil,
-                    validationIntervals: weights.count, recentWeight: weights.recent, workWeight: weights.work,
+                    validationIntervals: weights.count, validationError: weights.error, baselineError: weights.baseline,
+                    recentWeight: weights.recent, workWeight: weights.work,
                     weeklyCalibrationPoints: weeklyPoints))
     }
 }

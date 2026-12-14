@@ -119,7 +119,9 @@ private struct PriceRuleIndex: Sendable {
                 containsRules.append((key, rule))
             } else if exact[key] == nil {
                 exact[key] = rule
-                if rule.vendor == .anthropic || rule.vendor == .other { legacyPrefixes.append((key, rule)) }
+                // A numeric suffix in a Claude ID can be a new, separately priced release.
+                // Only validated dated snapshots may inherit a Claude base rule.
+                if rule.vendor == .other && !key.hasPrefix("claude-") { legacyPrefixes.append((key, rule)) }
             }
         }
         legacyPrefixes.sort { $0.key.count > $1.key.count }
@@ -213,8 +215,37 @@ struct PriceBook: Sendable {
         return Double(e.cacheWrite) * input
     }
 
+    // Only the served tier can affect the bill. Older receipts stored an explicit Fast flag.
+    // Unknown premium tiers must not silently inherit a standard token price.
+    private func servedFactor(_ rule: PriceRule, _ event: UsageEvent) -> Double? {
+        guard rule.vendor == event.vendor else { return 1 }
+        let speed = event.mode.speed ?? (event.fast ? "fast" : "standard")
+        switch (event.vendor, speed) {
+        case (.anthropic, "fast"): return 2
+        case (.openai, "fast"), (.openai, "priority"):
+            switch rule.key {
+            case "gpt-5.5": return 2.5
+            case "gpt-4.1", "gpt-4.1-mini": return 1.75
+            case "gpt-4o": return 1.7
+            case "gpt-4o-mini": return 5.0 / 3
+            case "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+                 "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra",
+                 "gpt-5.6-luna", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-5.1": return 2
+            default: return nil
+            }
+        case (.openai, "ultrafast"):
+            if rule.key == "gpt-6-astra" || rule.key == "gpt-6.1-sol" { return 6 }
+            guard ["gpt-6.2-astra", "gpt-6.2-sol"].contains(rule.key) else { return nil }
+            // End of introductory pricing, 2027-03-01 00:00 Pacific.
+            return event.date.timeIntervalSince1970 < 1_803_888_000 ? 3 : 6
+        case (.openai, "batch") where rule.key.hasPrefix("gpt-6"): return 0.5
+        case (.openai, "batch"), (.openai, "flex"), (.openai, "scale"): return nil
+        default: return 1
+        }
+    }
+
     private func tokenMultiplier(_ rule: PriceRule, for event: UsageEvent) -> Double {
-        var factor = event.fast ? 2.0 : 1.0
+        var factor = servedFactor(rule, event) ?? 1
         if let discount = rule.offPeakFactor, !Self.isDeepSeekPeak(event.date) { factor *= discount }
         if let change = rule.rateChangeAt, event.date >= change { factor *= rule.rateChangeFactor ?? 1 }
         return factor
@@ -228,7 +259,7 @@ struct PriceBook: Sendable {
     }
 
     private func charges(_ e: UsageEvent, upperBound: Bool = false) -> Charges? {
-        guard let rule = rule(for: e.model) else { return nil }
+        guard let rule = rule(for: e.model), servedFactor(rule, e) != nil else { return nil }
         let long = rule.longThreshold.map { e.promptSize > $0 } ?? false
         let input = long ? rule.longInput ?? rule.input : rule.input
         let output = long ? rule.longOutput ?? rule.output : rule.output
@@ -300,7 +331,7 @@ struct PriceBook: Sendable {
     private func partialComponents(_ e: UsageEvent) -> [CostPart] {
         var parts: [CostPart] = []
         let rule = rule(for: e.model)
-        if let rule {
+        if let rule, servedFactor(rule, e) != nil {
             let long = rule.longThreshold.map { e.promptSize > $0 } ?? false
             let multiplier = tokenMultiplier(rule, for: e) / 1_000_000
             let input = long ? rule.longInput ?? rule.input : rule.input
@@ -375,7 +406,9 @@ struct PriceBook: Sendable {
         if pendingSearchFee(e) { out.append("搜索费用待确认") }
         if r.offPeakFactor != nil { out.append(Self.isDeepSeekPeak(e.date) ? "高峰价" : "闲时 5 折") }
         if let change = r.rateChangeAt, e.date >= change { out.append("促销结束后标准价") }
-        if e.fast { out.append("快速模式 ×2") }
+        if let factor = servedFactor(r, e) {
+            if factor != 1 { out.append(RequestMode.speedLabel(e.mode.speed ?? "fast") + " ×" + factor.formatted()) }
+        } else { out.append("响应档位价格待核") }
         if let t = r.longThreshold, e.promptSize > t { out.append("长上下文价（>\(t / 1000)K）") }
         if e.write1h > 0 && r.vendor == .anthropic && (long ? r.longCacheWrite ?? r.cacheWrite : r.cacheWrite) == nil {
             out.append("1 小时缓存写 ×2")
@@ -385,7 +418,7 @@ struct PriceBook: Sendable {
 
     /// Money the cache saved on this request: cache reads billed at the cache price instead of the input price.
     func savings(_ e: UsageEvent) -> Double {
-        guard e.cacheRead > 0, let r = rule(for: e.model) else { return 0 }
+        guard e.cacheRead > 0, let r = rule(for: e.model), servedFactor(r, e) != nil else { return 0 }
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
         let pin = long ? (r.longInput ?? r.input) : r.input
         guard let pread = r.cacheReadRate(long: long) else { return 0 }
@@ -430,10 +463,67 @@ struct PriceBook: Sendable {
 }
 
 enum Pricing {
+    // https://platform.claude.com/docs/en/about-claude/pricing — checked 2026-12-12.
+    static let claude52 = ["claude-fable-5-2", "claude-mythos-5-2"].map {
+        PriceRule(pattern: $0, vendor: .anthropic, input: 8, output: 40, cacheRead: 0.20)
+    }
+    static let sonnet55 = PriceRule(pattern: "claude-sonnet-5-5", vendor: .anthropic, input: 2, output: 10, cacheRead: 0.10)
+
+    static func migrateClaude52(_ saved: [PriceRule]) -> [PriceRule] {
+        var previous = sonnet55
+        previous.cacheRead = 0.20
+        var result = saved.map { rule in
+            guard rule.hasSameTerms(as: previous) else { return rule }
+            var updated = sonnet55
+            updated.id = rule.id
+            return updated
+        }
+        let existing = PriceRuleIndex(saved)
+        result.insert(contentsOf: claude52.filter { existing.lookup($0.key) == nil },
+                      at: saved.firstIndex { $0.vendor == .anthropic } ?? saved.endIndex)
+        return result
+    }
+
     /// Haiku 5.5 bills prompts over 100K tokens at $0.50 / $2.50 (cache reads assumed at the same 10%).
     static let haiku55 = PriceRule(pattern: "claude-haiku-5-5", vendor: .anthropic, input: 0.1, output: 0.5, cacheRead: 0.01,
                                    longThreshold: 100_000, longInput: 0.5, longOutput: 2.5, longCacheRead: 0.05,
                                    note: "超过 100K 输入按 $0.50 / $2.50")
+
+    /// Standard text rates, verified 2026-12-12 at developers.openai.com/api/docs/models/gpt-6.3-astra.
+    static let astra63 = PriceRule(pattern: "gpt-6.3-astra", vendor: .openai, input: 8, output: 40, cacheRead: 0.40,
+                                   cacheWrite: 10, longThreshold: 272_000, longInput: 16, longOutput: 60,
+                                   longCacheRead: 0.80, longCacheWrite: 20, cacheWrite12h: 20, longCacheWrite12h: 40,
+                                   note: "标准 API 等价，输入超过 272K 时整条请求按长上下文计价")
+
+    // Only migrate untouched factory rows. Identities are stable and explicit
+    // wildcard overrides continue to own any new model they already cover.
+    static func migrateOpenAIDecember(_ saved: [PriceRule]) -> [PriceRule] {
+        var updated = saved.map { old -> PriceRule in
+            guard let latest = defaults.first(where: { $0.key == old.key }),
+                  latest.vendor == .openai, latest.cacheWrite != nil,
+                  latest.key != terra61.key, latest.key != astra63.key else { return old }
+            var previous = latest
+            previous.cacheWrite = nil
+            previous.cacheWrite12h = nil
+            previous.longCacheWrite = nil
+            previous.longCacheWrite12h = nil
+            if old.key == "gpt-5.6-sol" {
+                previous.input = 4; previous.output = 20; previous.cacheRead = 0.40
+                previous.longInput = 8; previous.longOutput = 30; previous.longCacheRead = 0.80
+                previous.note = "官网标注为促销价，至少到 2026-11-21"
+            }
+            guard previous.hasSameTerms(as: old) else { return old }
+            var replacement = latest
+            replacement.id = old.id
+            return replacement
+        }
+        let existing = PriceRuleIndex(saved)
+        let additions = defaults.filter { ["gpt-6.2-astra", "gpt-6.2-sol"].contains($0.key) && existing.lookup($0.key) == nil }
+        let position = updated.firstIndex { $0.key == astra63.key }.map { $0 + 1 }
+            ?? updated.firstIndex { $0.vendor == .openai } ?? updated.endIndex
+        updated.insert(contentsOf: additions, at: position)
+        return updated
+    }
 
     /// Verified 2026-11-14: developers.openai.com/api/docs/models/gpt-6.1-terra.
     static let terra61 = PriceRule(pattern: "gpt-6.1-terra", vendor: .openai, input: 1, output: 5, cacheRead: 0.05,
@@ -468,6 +558,14 @@ enum Pricing {
         }
     }
 
+    /// Preserve explicit and wildcard overrides. Match the factory order for an unedited table.
+    static func migrateAstra63(_ saved: [PriceRule]) -> [PriceRule] {
+        guard PriceRuleIndex(saved).lookup(astra63.key) == nil else { return saved }
+        var updated = saved
+        updated.insert(astra63, at: saved.firstIndex { $0.vendor == .openai } ?? saved.endIndex)
+        return updated
+    }
+
     private static let legacyDeepSeekFallback = PriceRule(pattern: "deepseek", match: .contains, vendor: .deepseek, currency: .cny,
         input: 2, output: 8, cacheRead: 0.04, cacheWrite: 2, offPeakFactor: 0.5, note: "未列出的 DeepSeek 模型，按 Flash 估算")
 
@@ -489,29 +587,36 @@ enum Pricing {
         }
         func g(_ id: String, _ i: Double, _ r: Double, _ o: Double,
                long: (Double, Double, Double)? = nil, note: String = "") -> PriceRule {
-            PriceRule(pattern: id, vendor: .openai, input: i, output: o, cacheRead: r,
-                      longThreshold: long == nil ? nil : 272_000,
-                      longInput: long?.0, longOutput: long?.2, longCacheRead: long?.1, note: note)
+            let retention = id.hasPrefix("gpt-6") || id.hasPrefix("gpt-5.6-")
+            return PriceRule(pattern: id, vendor: .openai, input: i, output: o, cacheRead: r,
+                      cacheWrite: retention ? i * 1.25 : nil, longThreshold: long == nil ? nil : 272_000,
+                      longInput: long?.0, longOutput: long?.2, longCacheRead: long?.1,
+                      longCacheWrite: retention ? long.map { $0.0 * 1.25 } : nil,
+                      cacheWrite12h: retention ? i * 2.5 : nil,
+                      longCacheWrite12h: retention ? long.map { $0.0 * 2.5 } : nil, note: note)
         }
         func d(_ id: String, hit: Double, miss: Double, out: Double, note: String) -> PriceRule {
             PriceRule(pattern: id, vendor: .deepseek, currency: .cny, input: miss, output: out, cacheRead: hit,
                       cacheWrite: miss, offPeakFactor: 0.5, note: note)
         }
-        return [
+        return claude52 + [
             // Anthropic (USD)
             a("claude-fable-5-1", 10, 50, 0.25), a("claude-mythos-5-1", 10, 50, 0.25),
             a("claude-fable-5", 10, 50, 1.0), a("claude-mythos-5", 10, 50, 1.0),
             a("claude-opus-5-5", 4, 20, 0.20), a("claude-opus-5", 5, 25, 0.5),
             a("claude-opus-4-8", 5, 25, 0.5), a("claude-opus-4-7", 5, 25, 0.5), a("claude-opus-4-6", 5, 25, 0.5),
-            a("claude-sonnet-5-5", 2, 10, 0.20), a("claude-sonnet-5", 2, 10, 0.20), a("claude-sonnet-4-6", 3, 15, 0.3),
+            sonnet55, a("claude-sonnet-5", 2, 10, 0.20), a("claude-sonnet-4-6", 3, 15, 0.3),
             haiku55, a("claude-haiku-4-5", 1, 5, 0.1),
             // OpenAI (USD, Standard tier; >272K prompt uses long-context prices)
+            astra63,
+            g("gpt-6.2-astra", 8, 0.40, 40, long: (16, 0.80, 60)),
+            g("gpt-6.2-sol", 2, 0.10, 10, long: (4, 0.20, 15)),
             g("gpt-6-astra", 10, 1, 50, long: (20, 2, 75)),
             terra61,
             g("gpt-6.1-sol", 2, 0.10, 10, long: (4, 0.20, 15)),
             g("gpt-6-sol", 2, 0.20, 10, long: (4, 0.40, 15)),
             g("gpt-6-luna", 0.10, 0.01, 0.50, long: (0.20, 0.02, 0.75)),
-            g("gpt-5.6-sol", 4, 0.40, 20, long: (8, 0.80, 30), note: "官网标注为促销价，至少到 2026-11-21"),
+            g("gpt-5.6-sol", 5, 0.50, 30, long: (10, 1, 45)),
             g("gpt-5.6-terra", 2, 0.20, 12, long: (4, 0.40, 18)),
             g("gpt-5.6-luna", 0.20, 0.02, 1.20, long: (0.40, 0.04, 1.80)),
             g("gpt-5.5", 5, 0.50, 30, long: (10, 1, 45)),

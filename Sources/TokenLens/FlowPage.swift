@@ -106,6 +106,11 @@ struct FlowPage: View {
                 }
             }.padding(16)
         }
+        .onKeyPress(.escape) {
+            guard store.flowSelection != nil else { return .ignored }
+            select(nil)
+            return .handled
+        }
         .onChange(of: store.flowsGeneration) { _, _ in offset = 0 }
         .onChange(of: metric) { _, next in
             offset = 0
@@ -154,35 +159,51 @@ struct FlowPage: View {
             GlassSegments("度量", selection: $metric, values: FlowMetric.allCases, label: \.label)
                 .interactionMotion(value: metric)
             Toggle(isOn: $table) { Label("流向明细", systemImage: "tablecells").labelStyle(.iconOnly) }
-                .toggleStyle(.button).help("切换可用键盘浏览的流向明细")
+                .toggleStyle(.button).keyboardShortcut("t", modifiers: [.command, .option])
+                .help("切换流向图与明细（⌥⌘T）")
                 .interactionMotion(value: table)
         }.fixedSize()
     }
 
     private var flowTable: some View {
-        VStack(spacing: 0) {
+        let focus = store.flowSelection.map { graph.focus(for: $0) }
+        let labels = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.label) })
+        return VStack(spacing: 0) {
             HStack {
-                Text("流向路径")
+                Text(focus == nil ? "全部流向" : "已锁定")
+                Text(FlowStyle.value(focus?.total ?? graph.total, metric: metric))
                 Spacer()
                 Text(metric.label)
-                Text("占总量").frame(width: 55, alignment: .trailing)
+                Text(focus == nil ? "占总量" : "占所选").frame(width: 55, alignment: .trailing)
             }.font(.mono(10, weight: .semibold)).foregroundStyle(.secondary).padding(.vertical, 5)
             Divider()
+            ForEach(graph.nodes) { node in
+                let title = ["项目", "模型", "构成"][node.column] + " · " + node.label
+                flowRow(title, filter: node.filter, share: graph.contribution(of: node, in: focus))
+            }
             ForEach(graph.links) { link in
-                let source = graph.nodes.first { $0.id == link.source }
-                let target = graph.nodes.first { $0.id == link.target }
-                Button { select(link.filter) } label: {
-                    HStack {
-                        Text((source?.label ?? "") + " → " + (target?.label ?? "")).lineLimit(1)
-                        Spacer()
-                        RollingNumber(FlowStyle.value(link.value, metric: metric), value: link.value).monospacedDigit()
-                        RollingNumber(Fmt.percent(link.value / graph.total), value: link.value / graph.total).frame(width: 55, alignment: .trailing).foregroundStyle(.secondary)
-                    }.font(.mono(11)).padding(.vertical, 8).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .background(store.flowSelection == link.filter ? Palette.accent.opacity(0.1) : .clear)
-                Divider()
+                let path = (labels[link.source] ?? "") + " → " + (labels[link.target] ?? "")
+                flowRow(path, filter: link.filter, share: graph.contribution(of: link, in: focus))
             }
         }
+    }
+
+    @ViewBuilder private func flowRow(_ title: String, filter: FlowFilter, share: FlowContribution) -> some View {
+        let selected = store.flowSelection == filter
+        Button { select(selected ? nil : filter) } label: {
+            HStack {
+                if selected { Image(systemName: "pin.fill") }
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Text(FlowStyle.value(share.value, metric: metric))
+                Text(share.fraction.map { Fmt.percent($0) } ?? "—")
+                    .frame(width: 55, alignment: .trailing).foregroundStyle(.secondary)
+            }.font(.mono(11)).monospacedDigit().padding(.vertical, 6).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(selected ? Palette.accent.opacity(0.1) : .clear)
+        .accessibilityHint(selected ? "清除筛选" : "锁定流向")
+        Divider()
     }
 
     private func recordsSection(_ rows: FlowRecordIndex) -> some View {
@@ -370,6 +391,30 @@ struct FlowGeometry {
         return ribbon(at: point).map { .link($0.id) }
     }
 
+    /// Hover may expand tiny ribbons to aid discovery. Clicks must land on the
+    /// rendered mark itself, even while an earlier preview is still visible.
+    func clickTarget(at point: CGPoint) -> Target? {
+        guard let hit = target(at: point) else { return nil }
+        switch hit {
+        case .node(let id):
+            return labelRects[id]?.contains(point) == true || inlets[id]?.contains(point) == true
+                || rects[id]?.contains(point) == true ? hit : nil
+        case .link(let id):
+            return ribbons.first(where: { $0.id == id })?.path.contains(point) == true ? hit : nil
+        }
+    }
+
+    func adjacent(to current: Target?, forward: Bool) -> Target? {
+        let ordered = labelRects.keys.sorted { left, right in
+            guard let a = labelRects[left], let b = labelRects[right] else { return left < right }
+            return a.minX == b.minX ? a.minY < b.minY : a.minX < b.minX
+        }.map(Target.node) + ribbons.map { Target.link($0.id) }
+        guard let current, let index = ordered.firstIndex(of: current) else {
+            return forward ? ordered.first : ordered.last
+        }
+        return ordered[(index + (forward ? 1 : ordered.count - 1)) % ordered.count]
+    }
+
     func ribbon(at point: CGPoint) -> Ribbon? {
         var progress: CGFloat?
         var nearest: Ribbon?
@@ -406,14 +451,15 @@ struct FlowSankey: View {
     }
 }
 
-/// A gap between marks is still inside the plot. Only leaving the plot starts a grace period.
-/// An exit ticket keeps an older delayed reset from clearing a newer preview.
+/// Briefly bridge gaps between marks. A single ticket per crossing prevents old
+/// timers clearing a more recent preview or being extended by continuous motion.
 struct FlowHoverState: Equatable {
     private(set) var target: FlowGeometry.Target?
     private(set) var pendingExit: UUID?
 
     func moving(over hit: FlowGeometry.Target?) -> Self {
-        Self(target: hit ?? target, pendingExit: nil)
+        guard let hit else { return leaving() }
+        return Self(target: hit, pendingExit: nil)
     }
 
     func leaving() -> Self {
@@ -436,6 +482,7 @@ private struct FlowPlot: View {
     let layout: FlowGeometry
     let size: CGSize
     @ViewState private var hover = FlowHoverState()
+    @FocusState private var hasFocus: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.motionDisabled) private var motionDisabled
 
@@ -458,6 +505,12 @@ private struct FlowPlot: View {
         return labels.isEmpty ? filter.label : labels.joined(separator: " → ")
     }
 
+    private func step(_ forward: Bool) -> KeyPress.Result {
+        guard let next = layout.adjacent(to: hover.target, forward: forward) else { return .ignored }
+        hover = hover.moving(over: next)
+        return .handled
+    }
+
     var body: some View {
         let preview = hover.target.flatMap(filter(for:))
         let active = preview ?? selection
@@ -467,15 +520,28 @@ private struct FlowPlot: View {
                 Canvas { context, _ in drawFlows(&context, focus: focus) }
                     .contentShape(Rectangle())
                     .gesture(SpatialTapGesture().onEnded { event in
-                        if let hit = layout.target(at: event.location), let filter = filter(for: hit) { onSelect(filter) }
+                        if let hit = layout.clickTarget(at: event.location), let filter = filter(for: hit) { onSelect(filter) }
                     })
                     .accessibilityHidden(true)
-                columnHeaders(layout, width: size.width).allowsHitTesting(false)
+                columnHeaders(layout, width: size.width, selected: focus != nil).allowsHitTesting(false)
                 nodeLabels(focus: focus, active: active)
                     .environment(\.motionDisabled, motionDisabled || preview != nil)
             }
             .frame(width: size.width, height: size.height)
             .contentShape(Rectangle())
+            .focusable()
+            .focused($hasFocus)
+            .onKeyPress(.upArrow) { step(false) }
+            .onKeyPress(.downArrow) { step(true) }
+            .onKeyPress(.return) {
+                guard hover.pendingExit == nil, let preview else { return .ignored }
+                onSelect(preview)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                hover = FlowHoverState()
+                return selection == nil ? .handled : .ignored
+            }
             .onContinuousHover(coordinateSpace: .local) { phase in
                 let next: FlowHoverState
                 switch phase {
@@ -490,16 +556,23 @@ private struct FlowPlot: View {
                 guard !Task.isCancelled else { return }
                 hover = hover.expiring(ticket)
             }
-            .help("悬停查看流向，点击节点或流带固定筛选")
+            .help("悬停或用 ↑ ↓ 浏览，点击或按回车锁定，Esc 清除")
+            .onChange(of: hasFocus) { _, focused in
+                if !focused { hover = FlowHoverState() }
+            }
             .onChange(of: size) { _, _ in hover = FlowHoverState() }
             .onChange(of: generation) { _, _ in hover = FlowHoverState() }
-            .onChange(of: selection) { _, _ in hover = FlowHoverState() }
+            .onChange(of: selection) { _, pinned in
+                if pinned == nil || !hasFocus { hover = FlowHoverState() }
+            }
             Divider()
             HStack(spacing: 6) {
                 if let active, let focus {
                     Image(systemName: active == selection ? "pin.fill" : "cursorarrow")
                     Text(name(for: active)).fontWeight(.semibold).truncationMode(.middle)
-                    Text(FlowStyle.value(focus.total, metric: metric) + " · 占总量 " + Fmt.percent(focus.total / graph.total))
+                    Text("所选 " + FlowStyle.value(focus.total, metric: metric)
+                         + " / 总量 " + FlowStyle.value(graph.total, metric: metric)
+                         + " · " + Fmt.percent(focus.total / graph.total))
                         .monospacedDigit().fixedSize()
                     Spacer(minLength: 0)
                 }
@@ -540,13 +613,13 @@ private struct FlowPlot: View {
         }
     }
 
-    private func columnHeaders(_ layout: FlowGeometry, width: CGFloat) -> some View {
+    private func columnHeaders(_ layout: FlowGeometry, width: CGFloat, selected: Bool) -> some View {
         ForEach(0..<3) { column in
-            columnHeader(column, labelWidth: layout.labelWidth, width: width)
+            columnHeader(column, labelWidth: layout.labelWidth, width: width, selected: selected)
         }
     }
 
-    private func columnHeader(_ column: Int, labelWidth: CGFloat, width: CGFloat) -> some View {
+    private func columnHeader(_ column: Int, labelWidth: CGFloat, width: CGFloat, selected: Bool) -> some View {
         let title = ["项目", "模型", "用量构成"][column]
         let x: CGFloat = column == 0 ? labelWidth / 2 : column == 1 ? width / 2 : width - labelWidth / 2
         let count = layout.columnCounts[column]
@@ -554,8 +627,11 @@ private struct FlowPlot: View {
             Image(systemName: ["folder", "cpu", "chart.bar.xaxis"][column]).foregroundStyle(.secondary)
             Text(title).foregroundStyle(.primary)
             RollingNumber(String(count), value: Double(count)).monospacedDigit().foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Text(selected ? "占所选" : "占总量").font(.mono(9)).foregroundStyle(.secondary)
         }
         .font(.mono(11, weight: .semibold))
+        .lineLimit(1).minimumScaleFactor(0.82)
         .frame(width: labelWidth, alignment: .leading)
         .position(x: x, y: 8)
     }
@@ -569,11 +645,13 @@ private struct FlowPlot: View {
     }
 
     private func nodeButton(_ node: FlowNode, in label: CGRect, focus: FlowFocus?, active: FlowFilter?) -> some View {
-        let value: Double = focus.map { $0.nodes[node.id] ?? 0 } ?? node.value
-        let ratio = value / max(focus?.total ?? graph.total, Double.leastNormalMagnitude)
+        let share = graph.contribution(of: node, in: focus)
+        let value = share.value
+        let ratio = share.fraction ?? 0
         let formatted = FlowStyle.value(value, metric: metric)
-        let percent = Fmt.percent(ratio)
-        let description = "\(node.label) · \(formatted) · \(percent)"
+        let percent = share.fraction == nil ? "—" : Fmt.percent(ratio)
+        let basis = focus == nil ? "总量" : "所选"
+        let description = "\(node.label) · \(formatted) / \(basis) \(FlowStyle.value(share.denominator, metric: metric)) · \(percent)"
         return Button { onSelect(node.filter) } label: {
             FlowNodeLabel(node: node, formatted: formatted, percent: percent, value: value, ratio: ratio,
                           highlighted: focus != nil && value > 0, primary: node.filter == active, size: label.size)

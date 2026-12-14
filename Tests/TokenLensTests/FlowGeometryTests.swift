@@ -75,10 +75,14 @@ extension FlowGeometryTests {
         #expect(first.target == .node("p1"))
         #expect(layout.target(at: gap) == nil)
         let between = first.moving(over: layout.target(at: gap))
-        #expect(between == first)
-        #expect(between.pendingExit == nil)
+        #expect(layout.clickTarget(at: gap) == nil)
+        #expect(between.target == first.target)
+        let ticket = try #require(between.pendingExit)
+        #expect(between.moving(over: nil) == between)
+        #expect(between.expiring(ticket) == FlowHoverState())
         let next = between.moving(over: layout.target(at: CGPoint(x: b.midX, y: b.midY)))
         #expect(next.target == .node("p2"))
+        #expect(next.expiring(ticket) == next)
         let ribbon = try #require(layout.ribbons.first { $0.link.source == "p2" })
         let point = CGPoint(x: (ribbon.start.x + ribbon.end.x) / 2,
                             y: (ribbon.start.y + ribbon.end.y + ribbon.height) / 2)
@@ -95,8 +99,8 @@ extension FlowGeometryTests {
         #expect(leaving.leaving() == leaving)
         #expect(leaving.expiring(ticket) == idle)
         let backInGap = leaving.moving(over: nil)
-        #expect(backInGap == first)
-        #expect(backInGap.expiring(ticket) == first)
+        #expect(backInGap == leaving)
+        #expect(backInGap.expiring(ticket) == idle)
         let second = backInGap.moving(over: .link("p2→m2")).leaving()
         let secondTicket = try #require(second.pendingExit)
         #expect(second.expiring(ticket) == second)
@@ -127,6 +131,8 @@ extension FlowGeometryTests {
         let x = (tiny.start.x + tiny.end.x) / 2
         let y = (tiny.start.y + tiny.end.y + tiny.height) / 2
         #expect(layout.target(at: CGPoint(x: x, y: y + 3)) == .link(tiny.id))
+        #expect(layout.clickTarget(at: CGPoint(x: x, y: y + 3)) == nil)
+        #expect(layout.clickTarget(at: CGPoint(x: x, y: y)) == .link(tiny.id))
         #expect(layout.target(at: CGPoint(x: x, y: y + 6)) == nil)
         let curved = try #require(layout.ribbons.first { $0.link.source == "m0" })
         for i in 1...9 {
@@ -138,5 +144,18 @@ extension FlowGeometryTests {
             #expect(!curved.path(fraction: 0.1).contains(CGPoint(x: x, y: y + 0.25 * curved.height)))
             #expect(curved.path(fraction: 0.1).contains(point))
         }
+    }
+
+    @Test func keyboardVisitsEveryVisibleNodeAndRibbonBeforeWrapping() throws {
+        let layout = FlowGeometry(graph: graph, size: CGSize(width: 920, height: 310))
+        var seen: [FlowGeometry.Target] = []
+        for _ in 0..<(graph.nodes.count + graph.links.count) {
+            let next = try #require(layout.adjacent(to: seen.last, forward: true))
+            #expect(!seen.contains(next))
+            seen.append(next)
+        }
+        #expect(layout.adjacent(to: seen.last, forward: true) == seen.first)
+        #expect(layout.adjacent(to: seen.first, forward: false) == seen.last)
+        #expect(FlowGeometry(graph: FlowGraph(), size: .zero).adjacent(to: nil, forward: true) == nil)
     }
 }

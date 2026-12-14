@@ -71,7 +71,10 @@ struct ProjectStoryView: View {
     @ViewState private var factsGeneration = -1
     @ViewState private var picked: Date?
     @ViewState private var selectedDay: Date?
-    @ViewState private var sessions: [String] = []
+    private var sessions: [String] {
+        guard let selectedDay, let days, factsGeneration == store.analysisGeneration else { return [] }
+        return (days.rows[projectID]?[selectedDay]?.sessions ?? []).sorted { store.sessionTitle($0) < store.sessionTitle($1) }
+    }
     @ViewState private var newTitle = ""
     @ViewState private var newDate = Date.now
     @ViewState private var replay: DayCell?
@@ -80,8 +83,11 @@ struct ProjectStoryView: View {
     private struct SessionChoice: Identifiable { let id: String }
     private var label: String { store.projectCatalog.label(projectID) }
     private var manual: [ProjectMilestone] { store.projectJournal.milestones.filter { store.projectCatalog.rootID($0.projectID) == projectID } }
-    private var markers: [ProjectMilestone] { (tags + manual).sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date } }
+    private var markers: [ProjectMilestone] { (tags + manual).filter { $0.date >= interval.start && $0.date < interval.end }.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date } }
     private var interval: DateInterval { store.snapshot.interval }
+    private var dateLimits: ClosedRange<Date> {
+        interval.start...max(interval.start, min(.now, interval.end.addingTimeInterval(-1)))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -99,7 +105,7 @@ struct ProjectStoryView: View {
                         BarMark(x: .value("日期", date, unit: .day), y: .value("Token", facts[date]?.tokens ?? 0))
                             .foregroundStyle(Palette.accent.gradient)
                     }
-                    ForEach(markers.filter { $0.date >= interval.start && $0.date < interval.end }) { mark in
+                    ForEach(markers) { mark in
                         RuleMark(x: .value("里程碑", mark.date, unit: .day))
                             .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [3, 3])).foregroundStyle(Palette.series(6))
                     }
@@ -110,7 +116,7 @@ struct ProjectStoryView: View {
             HStack {
                 Text("项目里程碑").font(.headline)
                 Spacer()
-                DatePicker("日期", selection: $newDate, displayedComponents: .date).labelsHidden()
+                DatePicker("日期", selection: $newDate, in: dateLimits, displayedComponents: .date).labelsHidden()
                 TextField("例如：交付初稿", text: $newTitle).frame(width: 145)
                 Button("添加") {
                     store.addMilestone(projectID: projectID, date: cal.startOfDay(for: newDate), title: newTitle)
@@ -149,7 +155,8 @@ struct ProjectStoryView: View {
                             Spacer()
                             Button("回放当天") { replay = DayCell(date: day) }.disabled(day > Date.now)
                         }
-                        if sessions.isEmpty { Text("这天没有匹配的会话").font(.caption).foregroundStyle(.secondary) }
+                        if days == nil || factsGeneration != store.analysisGeneration { ProgressView().controlSize(.small) }
+                        else if sessions.isEmpty { Text("这天没有匹配的会话").font(.caption).foregroundStyle(.secondary) }
                         ScrollView {
                             LazyVStack(alignment: .leading) {
                                 ForEach(sessions, id: \.self) { id in
@@ -164,6 +171,8 @@ struct ProjectStoryView: View {
             }
         }.padding(20).frame(width: 720, height: 440)
         .task(id: "\(store.analysisGeneration)|\(projectID)") {
+            newDate = min(max(newDate, dateLimits.lowerBound), dateLimits.upperBound)
+            if let day = selectedDay, !dateLimits.contains(day) { selectedDay = nil }
             let repositories = store.projectCatalog.projects.values.filter {
                 store.projectCatalog.rootID($0.id) == projectID && $0.gitDirectory != nil
             }
@@ -178,19 +187,7 @@ struct ProjectStoryView: View {
             tags = observed
             if selectedDay == nil { selectedDay = markers.first.map { cal.startOfDay(for: $0.date) } ?? result.rows[projectID]?.keys.max() }
         }
-        .task(id: "\(selectedDay?.timeIntervalSince1970 ?? 0)|\(store.analysisGeneration)") {
-            sessions = []
-            guard let day = selectedDay, let interval = cal.dateInterval(of: .day, for: day) else { return }
-            let result: ProjectDays
-            if let days, factsGeneration == store.analysisGeneration, days.interval.start <= interval.start, days.interval.end >= interval.end {
-                result = days
-            } else {
-                result = await store.projectDays(interval, projectID: projectID)
-            }
-            guard !Task.isCancelled else { return }
-            sessions = (result.rows[projectID]?[day]?.sessions ?? []).sorted { store.sessionTitle($0) < store.sessionTitle($1) }
-        }
-        .lensSheet(item: $replay) { DayReplayView(day: $0.date) }
-        .lensSheet(item: $detail) { SessionTimelineView(sessionID: $0.id, title: store.sessionTitle($0.id), fullSession: true) }
+        .lensSheet(item: $replay) { DayReplayView(day: $0.date, projectID: projectID) }
+        .lensSheet(item: $detail) { SessionTimelineView(sessionID: $0.id, title: store.sessionTitle($0.id), fullSession: false) }
     }
 }

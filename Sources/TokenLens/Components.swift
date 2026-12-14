@@ -83,17 +83,18 @@ struct WindowAccessor: NSViewRepresentable {
 struct WindowBackdrop: View {
     var boosted = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
-            if reduceTransparency {
+            if reduceTransparency || contrast == .increased {
                 Color(nsColor: .windowBackgroundColor)
             } else {
                 VisualEffectBackground()
             }
-            if settings.aurora {
+            if settings.aurora && contrast != .increased && !reduceTransparency {
                 ZStack {
                     RadialGradient(colors: [(boosted ? BoostStyle.amber : Palette.accent).opacity(scheme == .dark ? 0.22 : 0.12), .clear],
                                    center: .topTrailing, startRadius: 0, endRadius: 700)
@@ -102,14 +103,14 @@ struct WindowBackdrop: View {
                                    center: .bottomLeading, startRadius: 0, endRadius: 650)
                 }
             }
-            if settings.glassPanels && !reduceTransparency {
+            if settings.glassPanels && !reduceTransparency && contrast != .increased {
                 // One stationary pane serves every destination and the title bar.
                 // Put it behind the grid so labels and hairlines stay crisp.
                 Color.clear.glassEffect(.clear, in: Rectangle())
                     .allowsHitTesting(false)
             }
             Color(nsColor: .windowBackgroundColor).opacity(settings.tint)
-            if settings.gridBackdrop { GridPattern().allowsHitTesting(false) }
+            if settings.gridBackdrop && contrast != .increased { GridPattern().allowsHitTesting(false) }
         }
         .ignoresSafeArea()
     }
@@ -147,14 +148,15 @@ private struct LensSurface<S: InsettableShape>: ViewModifier {
     let shape: S
     @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.pixelLength) private var pixel
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         content.background {
-            if reduceTransparency {
+            if reduceTransparency || contrast == .increased {
                 shape.fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(shape.strokeBorder(.primary.opacity(0.15), lineWidth: pixel))
+                    .overlay(shape.strokeBorder(.primary.opacity(contrast == .increased ? 0.45 : 0.15), lineWidth: pixel))
             } else if settings?.glassPanels ?? true {
                 Color.clear.glassEffect(.regular, in: shape)
                     // The content can animate independently. The stationary material
@@ -176,9 +178,10 @@ private struct LensSurface<S: InsettableShape>: ViewModifier {
 struct LensActionStyle: PrimitiveButtonStyle {
     @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func makeBody(configuration: Configuration) -> some View {
-        if !reduceTransparency && (settings?.glassPanels ?? true) {
+        if !reduceTransparency && contrast != .increased && (settings?.glassPanels ?? true) {
             Button(configuration).buttonStyle(.glass)
         } else {
             Button(configuration).buttonStyle(.automatic)
@@ -190,9 +193,10 @@ struct LensActionStyle: PrimitiveButtonStyle {
 private struct LensSheetBackdrop: View {
     @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        if reduceTransparency {
+        if reduceTransparency || contrast == .increased {
             Color(nsColor: .windowBackgroundColor)
         } else if settings?.glassPanels ?? true {
             Color.clear.glassEffect(.regular, in: Rectangle())
@@ -251,15 +255,21 @@ struct CardHeader<Accessory: View>: View {
                     .foregroundStyle(Palette.accent)
                     .frame(width: 15)
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(title).font(.system(size: 13, weight: .semibold))
-                    if let tag {
-                        Text(tag.uppercased()).font(.mono(9, weight: .medium)).kerning(1.2).foregroundStyle(.tertiary)
-                    }
+                    ViewThatFits(in: .horizontal) {
+                        if let tag {
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Text(title).font(.system(size: 13, weight: .semibold))
+                                Text(tag.uppercased()).font(.mono(10, weight: .medium)).kerning(0.8)
+                                    .foregroundStyle(.secondary).accessibilityHidden(true)
+                            }.fixedSize()
+                        }
+                        Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                    }.frame(minHeight: 18)
                 }
                 if let subtitle {
-                    Text(subtitle).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(subtitle).font(.mono(11)).foregroundStyle(.secondary).lineLimit(2).lineSpacing(2)
                 }
             }
             Spacer(minLength: 8)
@@ -437,11 +447,11 @@ struct LegendRow: View {
     let items: [(String, Color)]
 
     var body: some View {
-        HStack(spacing: 12) {
+        FlowLayout(spacing: 12, lineSpacing: 6) {
             ForEach(items, id: \.0) { item in
                 HStack(spacing: 5) {
                     Swatch(color: item.1, size: 7)
-                    Text(item.0).font(.mono(10.5)).foregroundStyle(.secondary)
+                    Text(item.0).font(.mono(11)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -498,15 +508,15 @@ struct SummaryStrip: View {
                         Rectangle().fill(Color.primary.opacity(0.09)).frame(width: pixel, height: 30).padding(.horizontal, 10)
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.label).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(item.label).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
                         VStack(alignment: .leading, spacing: 2) {
                             Group {
                                 if item.isName { Text(item.value) }
                                 else { RollingNumber(item.value) }
                             }.font(.mono(15, weight: .semibold)).monospacedDigit().lineLimit(1)
-                                .minimumScaleFactor(0.7)
+                                .minimumScaleFactor(0.84).help(item.value)
                             if let note = item.note {
-                                Text(note).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
+                                Text(note).font(.mono(11)).foregroundStyle(.secondary).lineLimit(2).help(note)
                             }
                         }
                     }

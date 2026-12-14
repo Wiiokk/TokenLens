@@ -1,57 +1,233 @@
 import SwiftUI
 
+/// Identity, one or more true windows, and controls. At smaller widths controls move
+/// alongside the identity instead of shrinking the meter and the official readout.
+struct AllowanceLayout<Identity: View, Rows: View, Controls: View>: View {
+    @ViewBuilder let identity: () -> Identity
+    @ViewBuilder let rows: () -> Rows
+    @ViewBuilder let controls: () -> Controls
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 15) {
+                identity().frame(maxWidth: 165, alignment: .leading)
+                Divider().frame(height: 26)
+                rows()
+                controls()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { identity(); Spacer(minLength: 6); controls() }
+                rows()
+            }
+        }
+    }
+}
+
 struct AntigravityAllowance: View {
     var showsHistory = true
     @ViewState private var historyVisible = false
+    @ViewState private var expanded = false
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
-                Image(systemName: "gauge.with.dots.needle.50percent").foregroundStyle(Vendor.google.color)
-                Text("Antigravity 额度").font(.mono(12, weight: .semibold))
-                Spacer(minLength: 4)
-                if showsHistory && settings.antigravityEnabled {
-                    Button { historyVisible = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .buttonStyle(.borderless).help("查看额度时间线").accessibilityLabel("额度时间线")
-                }
-                if settings.antigravityEnabled {
-                    Button { Task { await store.refreshAntigravityQuota() } } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }.buttonStyle(.borderless).disabled(store.readingAntigravityQuota || store.isDemo)
-                        .accessibilityLabel("刷新 Antigravity 额度")
-                }
-            }
-            if let snapshot = store.antigravityQuota {
-                ForEach(snapshot.buckets) { bucket in
-                    HStack {
-                        Text(bucket.label).fontWeight(.medium)
-                        Spacer()
-                        if bucket.isExpired(at: .now) { Text("已过重置时间") }
-                        else { RollingNumber(bucket.readout, value: bucket.fraction ?? bucket.amount) }
-                    }.font(.mono(11))
-                    if !bucket.disabled, !bucket.isExpired(at: .now), let fraction = bucket.fraction {
-                        MeterBar(fraction: fraction, color: Vendor.google.color, height: 3)
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let now = max(context.date, Date.now)
+            let snapshot = settings.antigravityEnabled ? store.antigravityQuota : nil
+            VStack(alignment: .leading, spacing: 8) {
+                AllowanceLayout {
+                    identity(snapshot, now: now)
+                } rows: {
+                    if let snapshot, !snapshot.buckets.isEmpty {
+                        meters(snapshot, now: now)
+                    } else if store.antigravityQuotaError == nil {
+                        Text(missingLabel(snapshot)).font(.mono(11)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Spacer(minLength: 0)
                     }
-                    if let date = bucket.reset {
-                        Text("重置 " + date.formatted(.dateTime.month().day().hour().minute()))
-                            .font(.caption).foregroundStyle(.secondary)
+                } controls: {
+                    if settings.antigravityEnabled { controls(hasSnapshot: snapshot != nil) }
+                }
+                if expanded, let snapshot {
+                    Divider().opacity(0.5)
+                    Text([snapshot.tier, snapshot.sourceLabel, snapshot.observed.formatted(date: .abbreviated, time: .standard)]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .font(.mono(10)).foregroundStyle(.secondary)
+                    if snapshot.accountKey == nil {
+                        Text("CLI 未上报账户标识，仅读取实测值。").font(.mono(10)).foregroundStyle(.secondary)
                     }
                 }
-                if snapshot.buckets.isEmpty { Text("此账户未返回额度窗口").font(.caption) }
-                Text([snapshot.sourceLabel, snapshot.observed.formatted(date: .abbreviated, time: .shortened),
-                      snapshot.isStale(at: .now) ? "历史读数" : nil].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if store.antigravityQuotaError == nil {
-                Text(settings.antigravityEnabled ? "正在读取账户额度…" : "Antigravity 数据源已关闭")
-                    .font(.caption).foregroundStyle(.secondary)
+                if settings.antigravityEnabled, let error = store.antigravityQuotaError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if let error = store.antigravityQuotaError {
-                Text(error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            .fixedSize(horizontal: false, vertical: true)
+            .interactionMotion(value: expanded)
         }
         .lensSheet(isPresented: $historyVisible) { QuotaHistoryView(provider: .antigravity) }
         .task(id: store.antigravityRefreshInput) { await store.observeAntigravityQuota() }
+    }
+
+    private func missingLabel(_ snapshot: AntigravityQuota?) -> String {
+        guard settings.antigravityEnabled else { return "数据源已关闭" }
+        if snapshot != nil { return "账户未返回额度窗口" }
+        return store.readingAntigravityQuota ? "正在读取账户额度…" : "暂无额度快照"
+    }
+
+    private func identity(_ snapshot: AntigravityQuota?, now: Date) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "gauge.with.dots.needle.33percent").foregroundStyle(Palette.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Antigravity 额度").font(.mono(11, weight: .semibold))
+                if let snapshot {
+                    let source = snapshot.source == .usageCommand ? "CLI 账户" : "CLI 快照"
+                    let age = snapshot.observed > now ? "时间异常" : LiveStrip.ago(now.timeIntervalSince(snapshot.observed))
+                    Text(source + " · " + age).font(.mono(10)).foregroundStyle(.secondary)
+                }
+            }
+        }.fixedSize()
+    }
+
+    private func controls(hasSnapshot: Bool) -> some View {
+        HStack(spacing: 11) {
+            if showsHistory {
+                Button { historyVisible = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                    .help("查看额度时间线").accessibilityLabel("额度时间线")
+            }
+            if hasSnapshot {
+                Button { expanded.toggle() } label: {
+                    Label(expanded ? "收起" : "详情", systemImage: expanded ? "chevron.up" : "chevron.down")
+                }.font(.mono(10)).accessibilityLabel(expanded ? "收起额度详情" : "展开额度详情")
+            }
+            Button { Task { await store.refreshAntigravityQuota() } } label: {
+                Group {
+                    if store.readingAntigravityQuota { ProgressView().controlSize(.mini) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }.frame(width: 15, height: 15)
+            }
+            .disabled(store.readingAntigravityQuota || store.isDemo)
+            .help("通过 Antigravity CLI 读取额度").accessibilityLabel("刷新 Antigravity 额度")
+        }.buttonStyle(.plain).fixedSize()
+    }
+
+    @ViewBuilder private func meters(_ snapshot: AntigravityQuota, now: Date) -> some View {
+        let buckets = snapshot.buckets
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(stride(from: 0, to: buckets.count, by: 2)), id: \.self) { index in
+                if index + 1 < buckets.count {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 16) {
+                            meter(snapshot, buckets[index], now: now).frame(minWidth: 172)
+                            meter(snapshot, buckets[index + 1], now: now).frame(minWidth: 172)
+                        }
+                        VStack(alignment: .leading, spacing: 9) {
+                            meter(snapshot, buckets[index], now: now)
+                            meter(snapshot, buckets[index + 1], now: now)
+                        }
+                    }
+                } else {
+                    meter(snapshot, buckets[index], now: now)
+                }
+            }
+        }
+    }
+
+    private func meter(_ snapshot: AntigravityQuota, _ item: AntigravityQuota.Bucket, now: Date) -> some View {
+        let fit = store.antigravityPace.values[item.id]
+        let valid = fit?.observed == snapshot.observed && store.antigravityQuotaError == nil
+        return AntigravityMeter(snapshot: snapshot, item: item, fit: valid ? fit : nil, now: now,
+                                expanded: expanded, menu: !showsHistory)
+            .id([snapshot.accountKey ?? "", item.id, item.reset.map { String($0.timeIntervalSince1970) } ?? ""])
+    }
+}
+
+private struct AntigravityMeter: View {
+    let snapshot: AntigravityQuota
+    let item: AntigravityQuota.Bucket
+    let fit: AntigravityPace?
+    let now: Date
+    let expanded: Bool
+    let menu: Bool
+
+    var body: some View {
+        let dates = [item.reset, snapshot.observed.addingTimeInterval(3600),
+                     fit?.lastConsumption.addingTimeInterval(StatusDot.liveWindow)]
+            .compactMap { $0 }.filter { $0 > now }.sorted()
+        TimelineView(.explicit([now] + dates)) { _ in
+            content(at: max(now, Date.now))
+        }
+    }
+
+    private func content(at date: Date) -> some View {
+        let expired = item.isExpired(at: date)
+        let stale = snapshot.isStale(at: date)
+        let available = !item.disabled && !expired
+        let fraction = available ? item.fraction : nil
+        let tint: Color = stale ? .secondary : (fraction ?? 1) <= 0.1 ? Palette.critical :
+            (fraction ?? 1) <= 0.3 ? Palette.warning : StatusDot.labelColor
+        return VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    readout(available: available, stale: stale, fraction: fraction)
+                    if available, let reset = item.reset { resetLabel(reset) }
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 3) {
+                    readout(available: available, stale: stale, fraction: fraction)
+                    if available, let reset = item.reset { resetLabel(reset) }
+                }
+            }
+            if let fraction {
+                MeterBar(fraction: fraction, color: tint, height: 3).frame(maxWidth: menu ? 192 : 216)
+                    .accessibilityHidden(true)
+            }
+            if available && !stale, let fit, let outcome = fit.projection(at: date) {
+                Text(scenario(outcome, at: date)).font(.mono(10, weight: .medium))
+            }
+            if expanded, available {
+                if item.reset == nil { Text("重置时间未上报").font(.mono(10)).foregroundStyle(.secondary) }
+                if item.fraction != nil, let amount = item.amount {
+                    Text("剩余额度数 " + amount.formatted()).font(.mono(10)).foregroundStyle(.secondary)
+                }
+                if let fit, !stale {
+                    Text("回测 \(fit.checks) 段 · 平均误差 " + fit.meanError.formatted(.number.precision(.fractionLength(2))) + " 个百分点")
+                        .font(.mono(10)).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func resetLabel(_ date: Date) -> some View {
+        Text("重置 " + Fmt.quotaResetText(date)).font(.mono(10)).foregroundStyle(.secondary)
+    }
+
+    private func readout(available: Bool, stale: Bool, fraction: Double?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(item.label).font(.mono(11, weight: .semibold))
+            if !available {
+                Text(item.disabled ? "已停用" : "已到重置时间 · 待更新").font(.mono(11)).foregroundStyle(.secondary)
+            } else if let fraction {
+                RollingNumber(Fmt.quotaPercentage(fraction), value: fraction, counting: Fmt.quotaPercentage)
+                    .font(.mono(18, weight: .semibold)).monospacedDigit().layoutPriority(1)
+                Text(stale ? "历史剩余" : "实测剩余").font(.mono(10)).foregroundStyle(.secondary)
+            } else if let amount = item.amount {
+                RollingNumber(amount.formatted(), value: amount).font(.mono(18, weight: .semibold))
+                Text(stale ? "历史剩余数" : "剩余额度数").font(.mono(10)).foregroundStyle(.secondary)
+            } else {
+                Text("暂无读数").font(.mono(11)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func scenario(_ outcome: AntigravityPace.Projection, at date: Date) -> String {
+        switch outcome {
+        case .exhausts(let end):
+            return end > date ? "按近期用量，约 " + Fmt.shortDuration(end.timeIntervalSince(date)) + " 后用尽" : "估计接近用尽"
+        case .remainingAtReset(let remaining):
+            return "重置前预计余 " + Fmt.percent(remaining / 100, digits: 1)
+        }
     }
 }

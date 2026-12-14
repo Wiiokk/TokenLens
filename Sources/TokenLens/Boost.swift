@@ -353,6 +353,8 @@ actor BoostTail {
                                write5m: write - hour, write1h: hour, cacheRead: max(old?.cacheRead ?? 0, new.cacheRead),
                                fast: old?.fast == true || new.fast)
         event.projectDirectory = old?.projectDirectory ?? new.projectDirectory
+        event.mode = new.mode
+        event.mode.speed = new.mode.speed ?? old?.mode.speed
         event.searches = max(old?.searches ?? 0, new.searches)
         event.webCalls = max(old?.webCalls ?? 0, new.webCalls)
         if event.vendor == .deepseek && event.webCalls > 0 {

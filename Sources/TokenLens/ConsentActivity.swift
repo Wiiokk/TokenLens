@@ -24,6 +24,8 @@ struct AgentSignal: Codable, Equatable, Sendable, Identifiable {
     let observed: Date
     var since: Date
     var expires: Date? = nil
+    var antigravity: AntigravitySessionState? = nil
+    var claudePromptKey: String? = nil
     var validThrough: Date { expires ?? observed.addingTimeInterval(ConsentLedger.freshness) }
     var id: String { client.rawValue + "|" + session }
 
@@ -34,7 +36,9 @@ struct AgentSignal: Codable, Equatable, Sendable, Identifiable {
               session.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.:")).contains($0) })
         else { return nil }
         let phase: Phase
+        var promptKey: String?
         var agents = 0
+        var status: AntigravitySessionState?
         var folder: String?
         switch client {
         case .antigravity:
@@ -42,21 +46,36 @@ struct AgentSignal: Codable, Equatable, Sendable, Identifiable {
             let workspace = fields["workspace"] as? [String: Any]
             folder = workspace?["project_dir"] as? String ?? workspace?["current_dir"] as? String
             agents = (fields["subagents"] as? [[String: Any]] ?? []).filter { $0["status"] as? String == "running" }.count
+            status = AntigravitySessionState(fields)
             if fields["tool_confirmation_pending"] as? Bool == true { phase = .waiting }
             else {
                 switch fields["agent_state"] as? String {
                 case "working": phase = .working
                 case "tool_use": phase = .tool
                 case "reviewing": phase = .reviewing
-                case "idle": phase = agents > 0 ? .working : .idle
+                case "idle": phase = agents > 0 || (status?.tasks ?? 0) > 0 ? .working : .idle
                 case "authenticating", "initializing", "error": phase = .idle
                 default: return nil
                 }
             }
         case .claudeCode:
             folder = fields["cwd"] as? String
+            let tool = fields["tool_name"] as? String
             switch fields["hook_event_name"] as? String {
             case "Notification" where fields["notification_type"] as? String == "permission_prompt": phase = .waiting
+            case "PermissionRequest":
+                phase = .waiting
+                promptKey = tool.map(LedgerIndex.key)
+            case "PreToolUse" where tool == "AskUserQuestion" || tool == "ExitPlanMode":
+                phase = .waiting
+                promptKey = tool.map(LedgerIndex.key)
+            case "PostToolUse", "PostToolUseFailure":
+                guard let tool else { return nil }
+                phase = .idle
+                promptKey = LedgerIndex.key(tool)
+            case "Elicitation", "ElicitationResult":
+                phase = fields["hook_event_name"] as? String == "Elicitation" ? .waiting : .idle
+                promptKey = LedgerIndex.key("mcp|" + (fields["mcp_server_name"] as? String ?? ""))
             case "PostToolBatch", "Stop", "UserPromptSubmit", "SessionEnd": phase = .idle
             default: return nil
             }
@@ -64,8 +83,10 @@ struct AgentSignal: Codable, Equatable, Sendable, Identifiable {
         }
         let name = folder.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
         let clean = String(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(120))
-        return Self(client: client, session: session, project: clean == "/" ? "" : clean, phase: phase,
-                    agents: agents, observed: now, since: now)
+        var signal = Self(client: client, session: session, project: clean == "/" ? "" : clean, phase: phase,
+                    agents: agents, observed: now, since: now, antigravity: status)
+        signal.claudePromptKey = promptKey
+        return signal
     }
 
     var displayName: String { project.isEmpty ? client.short : project }
@@ -88,7 +109,7 @@ struct ConsentSpan: Codable, Identifiable, Equatable, Sendable {
     let end: Date
     var episodeID: String? = nil
     var id: String { signal.id + "|" + (episodeID ?? String(signal.since.timeIntervalSince1970)) }
-    // Claude's notification arrives after the prompt opens; the batch/turn may finish after the decision.
+    // Claude tool callbacks can bracket a prompt plus execution; duration is approximate.
     var measured: Bool { signal.client == .antigravity || signal.client == .codex || signal.client == .harness }
 }
 
@@ -105,10 +126,16 @@ struct ConsentLedger: Codable, Equatable, Sendable {
         let fresh = last.map { event.observed.timeIntervalSince($0.observed) < Self.freshness } ?? false
         var next = event
         if let last, fresh {
+            if event.client == .claudeCode, last.phase == .waiting {
+                // A parallel tool may finish before the user answers a question.
+                if next.phase == .idle, let key = next.claudePromptKey, let pending = last.claudePromptKey, key != pending { return false }
+                if next.phase == .waiting, next.claudePromptKey == nil { next.claudePromptKey = last.claudePromptKey }
+            }
             if next.project.isEmpty { next.project = last.project }
             if last.phase == next.phase {
                 next.since = last.since
-                if last.project == next.project && last.agents == next.agents &&
+                if last.project == next.project && last.agents == next.agents && last.antigravity == next.antigravity &&
+                    last.claudePromptKey == next.claudePromptKey &&
                     (next.phase == .idle || next.observed.timeIntervalSince(last.observed) < 60) { return false }
             } else if last.phase == .waiting {
                 spans.append(ConsentSpan(signal: last, end: event.observed))

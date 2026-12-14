@@ -44,6 +44,16 @@ struct FlowFocus {
 }
 
 extension FlowGraph {
+    /// Project, model and category columns each partition the same selection.
+    /// Summing all links would count every path twice.
+    func contribution(of node: FlowNode, in focus: FlowFocus?) -> FlowContribution {
+        FlowContribution(value: focus.map { $0.nodes[node.id] ?? 0 } ?? node.value, denominator: focus?.total ?? total)
+    }
+
+    func contribution(of link: FlowLink, in focus: FlowFocus?) -> FlowContribution {
+        FlowContribution(value: focus.map { $0.links[link.id] ?? 0 } ?? link.value, denominator: focus?.total ?? total)
+    }
+
     func focus(for filter: FlowFilter) -> FlowFocus {
         var result = FlowFocus()
         let project = filter.projects.flatMap { keys in nodes.first { $0.filter.projects == keys }?.id }
@@ -65,4 +75,10 @@ extension FlowGraph {
         }
         return result
     }
+}
+
+struct FlowContribution {
+    let value: Double
+    let denominator: Double
+    var fraction: Double? { denominator > 0 ? min(1, value / denominator) : nil }
 }

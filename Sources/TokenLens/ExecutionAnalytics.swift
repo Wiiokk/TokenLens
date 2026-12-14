@@ -3,6 +3,8 @@ import Foundation
 /// Only structured execution metadata lives here. Commands, prompts, patches and tool results are discarded.
 enum ExecutionActivityKind: String, CaseIterable, Sendable, Identifiable, Codable {
     case model, command, edit, search, connector, agent, compaction, image, plan, other
+    case retry, question, auxiliary
+    var countsAsTool: Bool { self != .model && self != .retry && self != .question && self != .auxiliary }
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -15,6 +17,9 @@ enum ExecutionActivityKind: String, CaseIterable, Sendable, Identifiable, Codabl
         case .compaction: "上下文压缩"
         case .image: "图像"
         case .plan: "计划"
+        case .retry: "重试等待"
+        case .question: "用户提问"
+        case .auxiliary: "辅助请求"
         case .other: "其他工具"
         }
     }
@@ -79,6 +84,9 @@ struct ExecutionTurnRecord: Identifiable, Sendable, Codable {
     var firstTokenMs: Double?
     var model = ""
     var effort = "unknown"
+    var effortDate: Date?
+    var requestedSpeed: String?
+    var collaboration: String?
     var contextLimit: Int?
     var status = "inProgress"
 }
@@ -120,7 +128,9 @@ struct ExecutionLedger: Sendable, Codable {
             }
             old.firstTokenMs = incoming.firstTokenMs ?? old.firstTokenMs
             if !incoming.model.isEmpty { old.model = incoming.model }
-            if incoming.effort != "unknown" { old.effort = incoming.effort }
+            if incoming.effort != "unknown" { old.effort = incoming.effort; old.effortDate = incoming.effortDate }
+            old.requestedSpeed = incoming.requestedSpeed ?? old.requestedSpeed
+            old.collaboration = incoming.collaboration ?? old.collaboration
             old.contextLimit = incoming.contextLimit ?? old.contextLimit
             old.observedAt = max(old.observedAt, incoming.observedAt)
             turns[id] = old
@@ -146,7 +156,7 @@ struct ExecutionLedger: Sendable, Codable {
         for t in turns.values.sorted(by: { $0.id < $1.id }) {
             h.combine(t.id); h.combine(t.threadID); h.combine(t.startedAt); h.combine(t.endedAt)
             h.combine(t.durationMs); h.combine(t.firstTokenMs); h.combine(t.model); h.combine(t.effort); h.combine(t.rootTurnID); h.combine(t.ownerIsExplicit)
-            h.combine(t.contextLimit); h.combine(t.status)
+            h.combine(t.contextLimit); h.combine(t.status); h.combine(t.requestedSpeed); h.combine(t.collaboration)
         }
         for a in activities.values.sorted(by: { $0.id < $1.id }) {
             h.combine(a.id); h.combine(a.startedAt); h.combine(a.endedAt); h.combine(a.status); h.combine(a.durationMs)
@@ -165,6 +175,9 @@ struct ExecutionTurn: Identifiable, Sendable {
     var project = ""
     var model = ""
     var effort = "unknown"
+    var measuredThinkingMs: Double?
+    var measuredThinkingCount = 0
+    var actualSpeeds: Set<String> = []
     var startedAt: Date?
     var endedAt: Date?
     var date: Date
@@ -329,6 +342,14 @@ struct ExecutionSnapshot: Sendable {
             let key = e.turnID ?? "unlinked:" + e.client.rawValue + ":" + (e.recordID.isEmpty ? String(index) : e.recordID)
             var turn = byTurn[key] ?? ExecutionTurn(id: key, threadID: thread, date: e.date)
             turn.totals.add(e, cost: cost); turn.responseIDs.append(e.recordID)
+            if let effort = e.mode.effort {
+                turn.effort = turn.effort == "unknown" || turn.effort == effort ? effort : "mixed"
+            }
+            if let speed = e.mode.speed { turn.actualSpeeds.insert(speed) }
+            if let ms = e.mode.thinkingMs {
+                turn.measuredThinkingMs = (turn.measuredThinkingMs ?? 0) + Double(ms)
+                turn.measuredThinkingCount += 1
+            }
             if e.kind == .request, !cost.incomplete { turn.fullyPricedResponses += 1 }
             turn.project = e.project
             turn.model = (modelsByTurn[key]?.count ?? 0) > 1 ? "多模型" : e.model
@@ -366,7 +387,8 @@ struct ExecutionSnapshot: Sendable {
             turn.durationMs = turn.isPartial ? nil : row.durationMs
             turn.firstTokenMs = turn.isPartial ? nil : row.firstTokenMs
             if turn.model.isEmpty { turn.model = row.model }
-            turn.effort = row.effort; turn.contextLimit = row.contextLimit ?? turn.contextLimit
+            if turn.effort == "unknown" { turn.effort = row.effort }
+            turn.contextLimit = row.contextLimit ?? turn.contextLimit
             turn.status = row.status
             byTurn[row.id] = turn; allowedThreads.insert(row.threadID)
         }
@@ -383,7 +405,8 @@ struct ExecutionSnapshot: Sendable {
             }
             var turn = byTurn[item.turnID] ?? ExecutionTurn(id: item.turnID, threadID: item.threadID, date: item.endedAt)
             if let row = ledger.turns[item.turnID] {
-                if turn.model.isEmpty { turn.model = row.model }; turn.effort = row.effort
+                if turn.model.isEmpty { turn.model = row.model }
+                if turn.effort == "unknown" { turn.effort = row.effort }
             }
             turn.activities.append(item); byTurn[item.turnID] = turn
             result.activities.append(item); allowedThreads.insert(item.threadID)
@@ -394,7 +417,7 @@ struct ExecutionSnapshot: Sendable {
         for (id, var turn) in byTurn {
             if Task.isCancelled { return result }
             turn.activities.sort { ($0.startedAt ?? $0.endedAt) < ($1.startedAt ?? $1.endedAt) }
-            let timed = turn.activities.filter { $0.kind != .model }.compactMap { activity -> DateInterval? in
+            let timed = turn.activities.filter { $0.kind.countsAsTool }.compactMap { activity -> DateInterval? in
                 guard let start = activity.startedAt, activity.endedAt >= start else { return nil }
                 let a = max(max(start, interval.start), turn.startedAt ?? start)
                 let b = min(min(activity.endedAt, interval.end), turn.endedAt ?? activity.endedAt)
@@ -475,7 +498,7 @@ struct ExecutionSnapshot: Sendable {
     private static func tools(_ activities: [ExecutionActivity]) -> ([ExecutionToolSummary], [ExecutionActivity]) {
         var grouped: [ExecutionActivityKind: ExecutionToolSummary] = [:]
         var slowest: [ExecutionActivity] = []
-        for activity in activities where activity.kind != .model && activity.status != "requested" {
+        for activity in activities where activity.kind.countsAsTool && activity.status != "requested" {
             var summary = grouped[activity.kind] ?? ExecutionToolSummary(kind: activity.kind)
             summary.count += 1
             if let code = activity.exitCode, code != 0 { summary.nonzeroExits += 1 }
@@ -582,7 +605,14 @@ enum ExecutionParser {
             row.model = p["model"] as? String ?? row.model
             let mode = p["collaboration_mode"] as? [String: Any]
             let settings = mode?["settings"] as? [String: Any]
-            row.effort = p["effort"] as? String ?? settings?["reasoning_effort"] as? String ?? row.effort
+            if let effort = RequestMode.level(p["effort"] ?? p["reasoning_effort"] ?? settings?["reasoning_effort"]) {
+                row.effort = effort
+                row.effortDate = date
+            }
+            row.requestedSpeed = RequestMode.tier(p["service_tier"] ?? settings?["service_tier"])
+            if let collaboration = mode?["mode"] as? String, ["default", "plan", "execute", "pair_programming"].contains(collaboration) {
+                row.collaboration = collaboration
+            }
             if let limit = p["model_context_window"] as? Int, limit > 0 { row.contextLimit = limit; st.currentContextWindow = limit }
             ledger.turns[id] = row
             if let sid = st.sessionId { ledger.threads[sid]?.model = row.model }

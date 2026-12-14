@@ -1,7 +1,11 @@
 import SwiftUI
 
-/// Chart hosts leave the window when inactive. The request host keeps its native
-/// table attached but hidden so a round trip doesn't rebuild the scroll view.
+@Observable final class VisibleDocument {
+    var page: Page?
+}
+
+/// Keep table views warm during rapid navigation. Detach chart pages as soon
+/// as they leave the screen to avoid compositing their inactive glass layers.
 struct FrequentPageHost<Content: View>: NSViewRepresentable {
     let page: Page
     @ViewBuilder var content: () -> Content
@@ -9,7 +13,7 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> Viewport { Viewport() }
 
     func updateNSView(_ viewport: Viewport, context: Context) {
-        let root = AnyView(content().environment(\.self, context.environment))
+        let root = AnyView(content().environment(\.self, context.environment).environment(viewport.visibility))
         viewport.show(page, root: root)
     }
 
@@ -19,8 +23,28 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
 
     @MainActor final class Viewport: NSView, PageFocusBoundary {
         private var hosts: [Page: NSHostingView<AnyView>] = [:]
+        let visibility = VisibleDocument()
         private var current: Page?
         private let document = NSView()
+        private var coolDown: Task<Void, Never>?
+
+        private func coolHiddenPages() {
+            for (page, host) in hosts where page != current && page != .requests && host.superview != nil {
+                host.removeFromSuperview()
+            }
+        }
+
+        private func scheduleCoolDown() {
+            coolDown?.cancel()
+            if ProcessInfo.processInfo.isLowPowerModeEnabled {
+                coolHiddenPages()
+                return
+            }
+            coolDown = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
+                self?.coolHiddenPages()
+            }
+        }
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
@@ -90,7 +114,7 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
                 if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: outgoing) {
                     window?.makeFirstResponder(nil)
                 }
-                if current == .requests {
+                if current == .requests || current == .sessions {
                     outgoing.isHidden = true
                 } else {
                     outgoing.removeFromSuperview()
@@ -108,10 +132,21 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
                 hosts[page] = incoming
             }
             current = page
+            visibility.page = page
             arrangeDocument()
             if cached != nil { incoming.rootView = root }
             if incoming.superview == nil { document.addSubview(incoming) }
             incoming.isHidden = false
+            if page == .overview || page == .trends {
+                // SwiftUI's session table can be heavy even while hidden. Once
+                // the user returns to charts, retain its state off-window.
+                coolDown?.cancel()
+                coolHiddenPages()
+            } else if page == .sessions {
+                coolDown?.cancel()
+            } else if hosts[.sessions]?.superview != nil {
+                scheduleCoolDown()
+            }
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
     }

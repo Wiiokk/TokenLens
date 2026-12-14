@@ -15,6 +15,32 @@ struct BillingEvidenceTests {
         return try #require(file.events.first?.event)
     }
 
+    @Test func astra63PricesTheWholeRequestAbove272KIncludingCache() throws {
+        let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .usd)
+        let model = "gpt-6.3-astra"
+        #expect(Pricing.displayName(model) == "GPT-6.3 Astra")
+        #expect(book.rule(for: "GPT-6.3-ASTRA-2026-12-12")?.key == model)
+        #expect(book.rule(for: "gpt-6.3-astra-healthcare") == nil)
+        for (prompt, expected) in [(272_000, 2.232), (272_001, 4.444016)] {
+            let event = try record(["input_tokens": prompt, "output_tokens": 1_000, "cached_input_tokens": 5_000,
+                                    "cache_write_input_tokens": 7_000,
+                                    "cache_write_tokens_details": ["ttl_30m_tokens": 3_000, "ttl_12h_tokens": 4_000]],
+                                   model: model)
+            #expect(event.promptSize == prompt)
+            let amount = try #require(book.cost(event))
+            #expect(abs(amount - expected) < 1e-12)
+            let parts = try #require(book.components(event))
+            #expect(abs(parts.reduce(0) { $0 + $1.amount } - expected) < 1e-12)
+        }
+        let unknown = try record(["input_tokens": 1_000, "cache_write_input_tokens": 1_000], model: model)
+        #expect(book.cost(unknown) == nil)
+        #expect(book.costRange(unknown) == 0.01...0.02)
+        let fast = UsageEvent(date: date, sessionId: "s", project: "p", model: model, vendor: .openai,
+                              client: .codex, input: 100_000, output: 10_000, write5m: 0, write1h: 0,
+                              cacheRead: 0, fast: true)
+        #expect(book.cost(fast) == 2.4)
+    }
+
     @Test func officialBreakdownConservesTokensAndPricesActualRetention() throws {
         let event = try record(["input_tokens": 12_000, "output_tokens": 10, "output_tokens_details": ["reasoning_tokens": 8],
                                 "input_tokens_details": ["cached_tokens": 4_000, "cache_write_tokens": 7_000,

@@ -17,17 +17,12 @@ struct HomeAllowanceCard: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             GlassCard(padding: 10, spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 15) {
-                        identity(now: context.date).frame(maxWidth: 165, alignment: .leading)
-                        Divider().frame(height: 26)
-                        quotaRows(now: context.date)
-                        controls
-                    }
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack { identity(now: context.date); Spacer(); controls }
-                        quotaRows(now: context.date)
-                    }
+                AllowanceLayout {
+                    identity(now: context.date)
+                } rows: {
+                    quotaRows(now: context.date)
+                } controls: {
+                    controls
                 }
                 if isChatGPT, let issue = store.accountLimitError {
                     Label(issue, systemImage: "exclamationmark.circle")
@@ -120,7 +115,7 @@ struct HomeAllowanceCard: View {
             } else {
                 emptyState(settings.codexEnabled ? (store.currentAccountLimits == nil ? "暂无快照，可刷新账户额度" : "账户未返回额度池") : "Codex 数据源已关闭")
             }
-        } else if store.plan.active {
+        } else if store.plan.active && (store.plan.session != nil || store.plan.week != nil) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 20) {
                     claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now).frame(minWidth: 173)
@@ -132,7 +127,7 @@ struct HomeAllowanceCard: View {
                 }
             }
         } else {
-            emptyState("未检测到订阅套餐 · 下方仍显示本机用量")
+            emptyState(store.account.isConnected ? "暂无可用额度窗口" : "未连接官方额度 · 仅统计本机用量")
         }
     }
 
@@ -149,19 +144,18 @@ struct HomeAllowanceCard: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(title).font(.mono(10.5, weight: .semibold)).lineLimit(1)
-                RollingNumber(expired ? "待更新" : share.map { Fmt.percent($0, digits: 0) } ?? "—", value: expired ? nil : share)
-                    .font(.mono(17, weight: .semibold)).monospacedDigit().lineLimit(1)
-                Text(basis).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
-                GeometryReader { geo in
-                    Capsule().fill(meterColor(meterUsage ?? share).opacity(0.15)).overlay(alignment: .leading) {
-                        if let share {
-                            Capsule().fill(meterColor(meterUsage ?? share)).frame(width: geo.size.width * min(1, max(0, share)))
-                        }
-                    }
-                }.frame(width: 44, height: 3).accessibilityHidden(true)
+                if let share, !expired {
+                    RollingNumber(Fmt.quotaPercentage(share), value: share, counting: Fmt.quotaPercentage)
+                        .font(.mono(18, weight: .semibold)).monospacedDigit().lineLimit(1)
+                }
+                Text(expired ? "待更新" : basis).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            Text(reset).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(reset)
+            if let share, !expired {
+                MeterBar(fraction: share, color: meterColor(meterUsage ?? share), height: 3)
+                    .frame(maxWidth: 192).accessibilityHidden(true)
+            }
+            if !reset.isEmpty { Text(reset).font(.mono(10)).foregroundStyle(.secondary).help(reset) }
             if expanded, let extra {
                 RollingNumber(extra).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(extra)
             }
@@ -170,7 +164,7 @@ struct HomeAllowanceCard: View {
 
     private func meterColor(_ share: Double?) -> Color {
         guard let share else { return .secondary }
-        return share >= 0.9 ? Palette.critical : share >= 0.7 ? Palette.warning : Palette.accent
+        return share >= 0.9 ? Palette.critical : share >= 0.7 ? Palette.warning : StatusDot.labelColor
     }
 
     private func codexWindow(_ window: CodexQuota.Window, report: ReportedQuota, now: Date) -> some View {
@@ -178,17 +172,22 @@ struct HomeAllowanceCard: View {
     }
 
     private func claudeWindow(_ title: String, _ window: PlanWindow?, resetKnown: Bool, now: Date) -> some View {
-        let expired = window?.end.map { $0 <= now } ?? false
-        let missing = store.plan.officialFromCLI ? "未上报" : "未开始"
-        let basis = window?.source == .official ? "官方" : window == nil ? missing : window?.share == nil ? "未校准" : "估算"
-        let missingReset = store.plan.officialFromCLI && window?.source == .official && window?.end == nil
-        let reset = missingReset ? "重置时间未上报" : expired ? "窗口到期 · 等待更新"
+        let official = window?.source == .official
+        let expired = (window?.end.map { $0 <= now } ?? false) ||
+            (official && store.plan.officialAt.map { !(0..<3600).contains(now.timeIntervalSince($0)) } == true)
+        let missing = store.plan.officialAt != nil ? "未上报" : "暂无活动"
+        let basis = official ? "实测剩余" : window == nil ? missing : window?.share == nil ? "仅本机记录" : "估余"
+        let missingReset = official && window?.end == nil
+        let reset = missingReset ? "重置时间未上报" : expired ? "等待新读数"
             : resetKnown ? window?.end.map { "重置 " + Fmt.quotaResetText($0) } ?? "暂无进行中的窗口" : "重置时间未知"
-        let source = window?.source == .official && store.plan.officialFromDesktop ? "官方快照 · 重置估算"
+        let source = official && store.plan.officialFromDesktop && !missingReset ? "官方快照 · 重置估算"
             : window?.source.label ?? missing
         let detail = missingReset ? nil : window.map { "本机记录 " + Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" }
-        return windowStrip(title, share: expired ? nil : window?.share,
-                           basis: basis, reset: source + " · " + reset, extra: detail, expired: expired)
+        let remaining = window?.share.map { min(1, max(0, 1 - $0)) }
+        let note = expanded && !expired ? source + " · " + reset :
+            official && store.plan.officialFromDesktop && !missingReset && !expired ? "预计" + reset : reset
+        return windowStrip(title, share: expired ? nil : remaining, basis: basis,
+                           reset: window == nil ? "" : note, extra: detail, expired: expired, meterUsage: window?.share)
     }
 
     private func sourceNote(now: Date) -> String {

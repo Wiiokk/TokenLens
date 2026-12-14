@@ -37,12 +37,14 @@ struct MenuBarPanelTests {
         let now = Date.now
         var sessions = ConsentLedger.demo(now: now)
         for index in 0..<30 {
-            _ = sessions.apply(AgentSignal(client: .claudeCode, session: "fixture-\(index)",
+            _ = sessions.apply(AgentSignal(client: .codex, session: "fixture-\(index)",
                                            project: "Long synthetic project name \(index)", phase: .working,
                                            agents: 0, observed: now, since: now))
         }
         store.consent.apply(sessions)
         #expect(store.activeAgents.count > 30)
+        #expect(store.scopedActiveAgents.count >= 30)
+        #expect(!store.scopedActiveAgents.contains { $0.client == .claudeCode })
         #expect(store.reportedQuotas.first?.snapshot.windows.count == 2)
 
         let content = MenuBarPanel()

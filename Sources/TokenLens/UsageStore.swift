@@ -13,7 +13,14 @@ struct LedgerReloadPlan {
 
     mutating func request(boostWrite: Bool, active: Bool, scanMillis: Int,
                           now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
-        let gap: Duration = boostWrite ? .milliseconds(2 * min(2_500, max(500, scanMillis))) : .seconds(active ? 5 : 30)
+        // A large or busy ledger can take longer than its normal refresh
+        // interval. Reserve idle time after that scan instead of immediately
+        // starting the next full pass. Live tail writes and manual refreshes
+        // remain independent of this scheduler.
+        let minimum = boostWrite ? 1_000 : (active ? 5_000 : 30_000)
+        let elapsed = min(3_600_000, max(0, scanMillis))
+        let rest = min(elapsed, boostWrite ? 3_000 : (active ? 8_000 : 15_000))
+        let gap = Duration.milliseconds(max(minimum, elapsed + rest))
         let target = max(now, lastStart.map { $0.advanced(by: gap) } ?? now)
         if let deadline, deadline <= target { return nil }
         deadline = target
@@ -201,6 +208,7 @@ struct BudgetPoint: Identifiable, Sendable {
 }
 
 struct Snapshot: Sendable {
+    var availableClients = Set<Client>()
     var pricingRevision = 0
     var boostBasis: [String: BoostBasis] = [:]
     var client: Client?
@@ -341,8 +349,8 @@ struct PlanStatus: Sendable {
     var period = DateInterval()
     var lastHit: LimitHit?
     var hits = 0
-    var active: Bool { (plan != .api && plan != .auto) || officialFromCLI }
-    var label: String { officialFromCLI && plan == .api ? "订阅额度" : plan.label }
+    var active: Bool { (plan != .api && plan != .auto) || officialAt != nil }
+    var label: String { officialAt != nil && (plan == .api || plan == .auto) ? "订阅额度" : plan.label }
     /// How many months of subscription the API-equivalent usage this month is worth.
     var multiple: Double { monthlyPrice > 0 ? periodValue / monthlyPrice : 0 }
 }
@@ -397,6 +405,7 @@ final class UsageStore {
     private(set) var isCheckingCachedLedger = false
     @ObservationIgnored private var forceIndexRebuild = false
     private(set) var antigravityQuota: AntigravityQuota?
+    let antigravityPace = AntigravityPaceStore()
     private(set) var readingAntigravityQuota = false
     private(set) var antigravityQuotaError: String?
     @ObservationIgnored private var googleQuotaRoot: String?
@@ -613,6 +622,7 @@ final class UsageStore {
     @ObservationIgnored private var errors: [ApiError] = []
     @ObservationIgnored private var limitHits: [LimitHit] = []
     @ObservationIgnored private var detectedPlan: ClaudePlan = .api
+    @ObservationIgnored private var claudeProfile: ClaudePlan.Profile?
     @ObservationIgnored private var subscriptionStart: Date?
     /// The billing day in use: the setting, else the subscription start's day, else the 1st.
     var billingDay: Int {
@@ -726,7 +736,12 @@ final class UsageStore {
         startWatching()
         account.onChange = { [weak self] in self?.rebuild() }
         account.observeLocalQuota(settings.claudeEnabled)
-        account.onChatsUpdated = { [weak self] in self?.requestReload() }
+        account.onChatsUpdated = { [weak self] in
+            guard let self else { return }
+            if self.lastConfig?.chatScope != self.loadConfig.chatScope {
+                Task { await self.reload() }
+            } else { self.requestReload() }
+        }
         Task { await account.refresh() }
         // Background reloads are throttled; catch up the moment the window comes forward.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -748,6 +763,10 @@ final class UsageStore {
                 guard self.hasLoaded else { return }
                 await self.advanceClock(to: .now)
                 guard !self.demo, !self.isLoading else { return }
+                if self.settings.claudeEnabled {
+                    let profile = await Task.detached(priority: .utility) { ClaudePlan.profile() }.value
+                    if profile != self.claudeProfile { self.requestReload() }
+                }
                 await self.settings.refreshOnlinePricesIfStale()
                 await self.account.refresh()
             }
@@ -863,7 +882,11 @@ final class UsageStore {
         rebuild(filterChanged: true)
     }
 
-    private var loadConfig: LoadConfig { settings.loadConfig }
+    private var loadConfig: LoadConfig {
+        var config = settings.loadConfig
+        if config.chatEnabled { config.chatScope = account.chatScope }
+        return config
+    }
 
     /// Reads every source again from scratch and asks claude.ai for changed conversations.
     func rescan() async {
@@ -872,11 +895,13 @@ final class UsageStore {
         isRescanning = true
         defer { isRescanning = false }
         forceIndexRebuild = true
-        cache = [:]
+        // The rebuild ignores prior parses except when a source is unavailable.
         signature = ""
         await reload()
-        await account.refresh(manual: true)
-        await account.syncChats(manual: true)
+        if account.isConnected {
+            await account.refresh(manual: true)
+            await account.syncChats(manual: true)
+        }
         await reload()
     }
 
@@ -895,14 +920,15 @@ final class UsageStore {
 
     private func restoreAntigravityQuotaCache(root: String) {
         switch AntigravityQuota.cached(root: root) {
-        case .observation(let disk) where disk.observed > max(antigravityQuota?.observed ?? .distantPast, googleQuotaInvalidBefore):
+        case .observation(let disk) where disk.observed <= .now && disk.observed > max(antigravityQuota?.observed ?? .distantPast, googleQuotaInvalidBefore):
             antigravityQuota = disk
-            if disk.source == .usageCommand {
+            if disk.source == .usageCommand || googleQuotaInvalidBefore == .distantPast {
                 googleQuotaPolicy.manualRetryOnly = false
                 antigravityQuotaError = nil
             }
         case .invalid(let marker) where marker.date >= (antigravityQuota?.observed ?? .distantPast) && marker.date >= googleQuotaInvalidBefore:
             googleQuotaInvalidBefore = marker.date
+            antigravityPace.clear()
             antigravityQuota = nil
             googleQuotaPolicy.manualRetryOnly = true
             antigravityQuotaError = marker.reason.localizedDescription
@@ -917,6 +943,7 @@ final class UsageStore {
         googleQuotaWorker?.cancel()
         googleQuotaWorker = nil
         googleQuotaRoot = root
+        antigravityPace.clear()
         googleQuotaRequest = UUID()
         googleQuotaPolicy = AntigravityQuotaRefreshPolicy()
         googleQuotaInvalidBefore = .distantPast
@@ -928,6 +955,9 @@ final class UsageStore {
 
     func observeAntigravityQuota() async {
         syncAntigravityQuotaScope()
+        if !demo, let root = googleQuotaRoot, let current = antigravityQuota {
+            await antigravityPace.update(current, root: root)
+        }
         while !demo && !Task.isCancelled && googleQuotaRoot != nil && !readingAntigravityQuota {
             let now = Date.now
             guard let due = googleQuotaPolicy.next(snapshot: antigravityQuota, activity: antigravityRefreshInput.activity, now: now) else { return }
@@ -959,10 +989,13 @@ final class UsageStore {
             googleQuotaWorker = worker
             let snapshot = try await worker.value
             guard googleQuotaRequest == request else { return }
-            googleQuotaPolicy.manualRetryOnly = false
-            antigravityQuotaError = nil
-            if snapshot.observed >= (antigravityQuota?.observed ?? .distantPast) { antigravityQuota = snapshot }
-            try await Task.detached(priority: .utility) { try AntigravityQuota.save(snapshot, root: root) }.value
+            try await Task.detached(priority: .utility) {
+                try AntigravityQuota.save(snapshot, root: root, requestedAt: started)
+            }.value
+            guard googleQuotaRequest == request else { return }
+            // Publish the synchronized winner only. A concurrent account switch may have
+            // superseded this response while the CLI was running.
+            restoreAntigravityQuotaCache(root: root)
         } catch {
             guard googleQuotaRequest == request else { return }
             if let issue = error as? AntigravityQuotaError {
@@ -970,6 +1003,7 @@ final class UsageStore {
                 if issue == .authentication || issue == .apiKey {
                     let date = Date.now
                     googleQuotaInvalidBefore = date
+                    antigravityPace.clear()
                     antigravityQuota = nil
                     antigravityQuotaError = issue.localizedDescription
                     await Task.detached(priority: .utility) { try? AntigravityQuota.invalidate(issue, root: root, at: date) }.value
@@ -1235,6 +1269,7 @@ final class UsageStore {
         let lookback = Double(max(10_080, longestWindow ?? 0)) * 60
         let chatReadings = codex ? quotaHistoryTask(since: interval.start.addingTimeInterval(-lookback)) : nil
         let history = provider == .claude ? QuotaReading.claude(planSamples) : []
+        let webScope = provider == .claude ? self.account.chatScope : nil
         let googleRoot = google && settings.antigravityEnabled ? settings.antigravityPath : nil
         let googleSnapshot = googleRoot == nil ? nil : antigravityQuota
         let claudeEnabled = provider == .claude && settings.claudeEnabled
@@ -1256,7 +1291,10 @@ final class UsageStore {
                 readings = Array(percentSet)
                 counts = countSet.sorted { $0.date == $1.date ? $0.window < $1.window : $0.date > $1.date }
             } else if provider == .claude {
-                readings = demo ? history : history + WebQuotaHistory.observations(in: interval)
+                readings = history
+                if !demo, let webScope {
+                    readings += WebQuotaHistory.observations(in: interval, account: webScope)
+                }
                 if claudeEnabled && !demo {
                     let profile = ClaudeCodeQuota.profile, file = ClaudeCodeQuota.file(for: profile)
                     let key = ClaudeCodeQuota.accountKey(for: profile)
@@ -1321,6 +1359,10 @@ final class UsageStore {
         // A folder that didn't exist may have appeared: watch it directly from now on.
         if loadConfig.watchedPaths != watchedPaths { startWatching() }
         // A scan can also be the first clock update after waking the Mac.
+        if claudeProfile != result.claudeProfile {
+            claudeProfile = result.claudeProfile
+            account.refreshLocalQuota()
+        }
         let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)"
         guard fingerprint != signature || configChanged || !hasLoaded else {
             await advanceClock(to: .now)
@@ -1677,11 +1719,51 @@ final class UsageStore {
         return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
     }
 
+    func reviewUsage() async -> UsageInsights? {
+        guard let input = analysisInput, appliedRevision == revision else { return nil }
+        let catalog = projectCatalog
+        let history = settings.observedPrices
+        let milestones = projectJournal.milestones
+        let budget = settings.monthlyBudget
+        return await Self.background {
+            var result = UsageInsights.build(events: input.slice.events, charges: input.slice.costs,
+                ledger: input.ledger, scope: input.scope, book: input.book, period: input.interval,
+                now: input.now, catalog: catalog, history: history, milestones: milestones, budget: budget)
+            guard !Task.isCancelled else { return nil }
+            let tags = Self.projectTags(catalog: catalog, projects: result.year.projects)
+            result.year.milestones += tags.filter {
+                Calendar.current.isDate($0.date, equalTo: input.now, toGranularity: .year) && $0.date <= input.now
+            }
+            result.year.milestones.sort { $0.date > $1.date }
+            return result
+        }
+    }
+
+    nonisolated private static func projectTags(catalog: ProjectCatalog, projects: Set<String>) -> [ProjectMilestone] {
+        var visited = Set<String>()
+        var result: [ProjectMilestone] = []
+        for project in catalog.projects.values.sorted(by: { $0.id < $1.id }) {
+            if Task.isCancelled { break }
+            guard projects.contains(catalog.rootID(project.id)), let git = project.gitDirectory,
+                  visited.insert(git).inserted else { continue }
+            result += ProjectTags.load(for: project)
+        }
+        return result
+    }
+
     func weeklyReport() async -> WeeklyReport? {
         guard let input = analysisInput else { return nil }
+        let catalog = projectCatalog
+        let milestones = projectJournal.milestones
         var result = await Self.background {
-            WeeklyReport.build(events: input.slice.events, costs: input.slice.costs, metas: input.metas,
+            var report = WeeklyReport.build(events: input.slice.events, costs: input.slice.costs, metas: input.metas,
                                vendor: input.scope.vendor, book: input.book, now: input.now)
+            let active = Set(report.projectIDs.map(catalog.rootID))
+            let marks = milestones + Self.projectTags(catalog: catalog, projects: active)
+            report.milestoneCount = marks.filter {
+                active.contains(catalog.rootID($0.projectID)) && $0.date >= report.interval.start && $0.date < report.interval.end
+            }.count
+            return report
         }
         if let client = input.scope.client { result.scope = client.rawValue }
         if demo { result.scope += " · 合成演示" }
@@ -1745,10 +1827,11 @@ final class UsageStore {
         }
     }
 
-    func replay(on day: Date) async -> DayReplay {
+    func replay(on day: Date, projectID: String? = nil) async -> DayReplay {
+        let catalog = projectCatalog
         let input = (scopedLedger.events, executionLedger, scope.client == nil ? compactions : [], vendorFilter, scope.client)
         return await Task.detached(priority: .userInitiated) {
-            DayReplay.build(day: day, events: input.0, ledger: input.4.map { input.1.scoped(to: $0) } ?? input.1, compactions: input.2, vendor: input.3)
+            DayReplay.build(day: day, events: input.0, ledger: input.4.map { input.1.scoped(to: $0) } ?? input.1, compactions: input.2, vendor: input.3, projectID: projectID, catalog: catalog)
         }.value
     }
 
@@ -1762,18 +1845,21 @@ final class UsageStore {
     // MARK: Export
 
     nonisolated static func csvSessions(_ rows: [SessionRow], currency: Currency) -> String {
-        var lines = ["会话,项目,分支,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,平均上下文,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数"]
+        CSVWriter.text { try writeSessions(rows, currency: currency, to: $0) }
+    }
+
+    nonisolated static func writeSessions(_ rows: [SessionRow], currency: Currency, to sink: CSVWriter) throws {
+        try sink.line("会话,项目,分支,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,平均上下文,已计费用(\(currency.rawValue)),完整计价记录数,待核或缺价记录数")
         let df = ISO8601DateFormatter()
         for s in rows {
             let t = s.totals
-            let cells: [String] = [s.title, s.project, s.branch ?? "", s.client.rawValue, s.vendor.label,
+            let cells: [String] = [sink.alias(s.id, "会话", original: s.title), sink.alias(s.project, "项目"), sink.alias(s.branch ?? "", "分支"), s.client.rawValue, s.vendor.label,
                                    s.models.joined(separator: " / "), df.string(from: s.start), df.string(from: s.end),
                                    "\(t.requests)", "\(t.input)", "\(t.cacheWrite)", "\(t.cacheRead)", "\(t.output)",
                                    "\(t.total)", "\(t.avgPrompt)", t.amount.entirelyUnpriced ? "" : String(format: "%.4f", t.cost),
                                    String(t.pricedRecords - t.amount.partialRecords), String(t.unpriced)]
-            lines.append(cells.map(Self.csvCell).joined(separator: ","))
+            try sink.line(cells.map(CSVWriter.cell).joined(separator: ","))
         }
-        return lines.joined(separator: "\n")
     }
 
     nonisolated static func csvDaily(_ buckets: [Bucket], unit: Calendar.Component, currency: Currency) -> String {
@@ -1789,37 +1875,35 @@ final class UsageStore {
         return lines.joined(separator: "\n")
     }
 
-    func csvRequests() -> String {
-        Self.requestCSV(events: scopedLedger.events, costs: scopedLedger.costs, interval: snapshot.interval,
-                        vendor: vendorFilter, currency: settings.currency)
+    func rangeExport() -> LedgerExport {
+        .range(scopedLedger.events, scopedLedger.costs, snapshot.interval, vendorFilter)
     }
 
-    /// Export the complete global range without materializing a second array of feed rows.
+    func csvRequests() -> String {
+        let export = rangeExport()
+        return CSVWriter.text { try export.write(currency: settings.currency, to: $0) }
+    }
+
     nonisolated static func requestCSV(events: [UsageEvent], costs: [LedgerCharge], interval: DateInterval,
-                                       vendor: Vendor?, currency: Currency) -> String {
-        let rows = events.indices.reversed().lazy.compactMap { i -> FeedItem? in
-            let e = events[i]
-            guard e.date >= interval.start, e.date < interval.end, vendor == nil || e.vendor == vendor else { return nil }
-            return feedItem(e, index: i, cost: costs[i], saved: 0)
-        }
-        return requestCSV(rows: rows, currency: currency)
+                                      vendor: Vendor?, currency: Currency) -> String {
+        CSVWriter.text { try LedgerExport.range(events, costs, interval, vendor).write(currency: currency, to: $0) }
     }
 
     nonisolated static func requestCSV<Rows: Sequence>(rows: Rows, currency: Currency) -> String where Rows.Element == FeedItem {
-        var lines = ["时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),费用状态,已计费用(\(currency.rawValue))"]
+        CSVWriter.text { try writeRequests(rows, currency: currency, to: $0) }
+    }
+
+    nonisolated static func writeRequests<Rows: Sequence>(_ rows: Rows, currency: Currency, to sink: CSVWriter) throws where Rows.Element == FeedItem {
+        try sink.line("时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),推理强度,实际速度,请求速度,费用状态,已计费用(\(currency.rawValue))")
         let df = ISO8601DateFormatter()
         for r in rows {
             let cells: [String] = [df.string(from: r.date), r.kind.rawValue, r.client.rawValue, r.vendor.label, r.model,
-                                   r.sessionId, r.project, r.branch ?? "", "\(r.prompt)", "\(r.input)", "\(r.cacheRead)",
+                                   sink.alias(r.sessionId, "会话"), sink.alias(r.project, "项目"), sink.alias(r.branch ?? "", "分支"), "\(r.prompt)", "\(r.input)", "\(r.cacheRead)",
                                    "\(r.cacheWrite)", "\(r.output)", "\(r.thinking)", "\(r.webCalls)",
-                                   r.latencyMs.map(String.init) ?? "", r.charge.coverageLabel, r.cost.map { String(format: "%.5f", $0) } ?? ""]
-            lines.append(cells.map(Self.csvCell).joined(separator: ","))
+                                   r.latencyMs.map(String.init) ?? "", r.event?.mode.effort ?? "", r.event?.mode.speed ?? "", r.event?.mode.requestedSpeed ?? "",
+                                   r.charge.coverageLabel, r.cost.map { String(format: "%.5f", $0) } ?? ""]
+            try sink.line(cells.map(CSVWriter.cell).joined(separator: ","))
         }
-        return lines.joined(separator: "\n")
-    }
-
-    nonisolated private static func csvCell(_ s: String) -> String {
-        s.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
     }
 
     // MARK: Aggregation
@@ -1874,12 +1958,16 @@ final class UsageStore {
                                        billingDay: Int = 1, official: OfficialUsage? = nil,
                                        book: PriceBook, now: Date) -> PlanStatus {
         var status = PlanStatus(plan: plan, detected: detected)
-        guard (plan != .api && plan != .auto) || (detected && official?.fromCLI == true) else { return status }
+        let fresh = official.flatMap { (0..<3600).contains(now.timeIntervalSince($0.fetchedAt)) ? $0 : nil }
+        guard (plan != .api && plan != .auto) || (detected && fresh != nil) else { return status }
         status.monthlyPrice = book.convert(priceUSD > 0 ? priceUSD : plan.monthlyUSD, from: .usd)
         status.lastHit = hits.last
         status.hits = hits.count
-        // DeepSeek routed through Claude Code (CC Switch) is not on the plan.
-        let onPlan = events.indices.filter { events[$0].client == .claudeCode && events[$0].vendor == .anthropic }
+        // Fast mode is paid from usage credits. Keep it in the API ledger, outside subscription windows.
+        let onPlan = events.indices.filter {
+            let event = events[$0]
+            return event.client == .claudeCode && event.vendor == .anthropic && !event.usesClaudeFast
+        }
         func usage(from: Date, to: Date) -> (Double, Int, Int) {
             var cost = 0.0, tokens = 0, requests = 0
             for i in onPlan where events[i].date >= from && events[i].date <= to {
@@ -1922,7 +2010,7 @@ final class UsageStore {
 
         // Weekly window: a hit tells us when the week resets; it repeats every 7 days from there.
         let week: TimeInterval = 7 * 24 * hour
-        if let hit = hits.last(where: { $0.isWeekly }) {
+        if let hit = hits.last(where: { $0.type == "seven_day" }) {
             var reset = hit.resetsAt
             while reset <= now { reset = reset.addingTimeInterval(week) }
             let s = reset.addingTimeInterval(-week)
@@ -1952,9 +2040,9 @@ final class UsageStore {
         }
 
         // Official numbers, when connected, replace the estimates: they also cover claude.ai chat and the apps.
-        if let o = official, now.timeIntervalSince(o.fetchedAt) < 3600 {
+        if let o = fresh {
             func apply(_ window: OfficialUsage.Window, length: TimeInterval, estimate: PlanWindow?) -> PlanWindow? {
-                if o.fromCLI, window.resetsAt == nil {
+                if window.resetsAt == nil && (!o.fromDesktop || estimate?.end == nil) {
                     return PlanWindow(start: now, share: window.percent / 100, source: .official)
                 }
                 guard let end = window.resetsAt ?? (o.fromDesktop ? estimate?.end : nil), end > now else { return nil }
@@ -1980,8 +2068,12 @@ final class UsageStore {
                     status.weekResetKnown = false
                 }
             }
-            status.opusWeek = o.sevenDayOpus.map { $0.percent / 100 }
-            status.sonnetWeek = o.sevenDaySonnet.map { $0.percent / 100 }
+            func currentShare(_ window: OfficialUsage.Window?) -> Double? {
+                guard let window, window.resetsAt.map({ $0 > now }) ?? true else { return nil }
+                return window.percent / 100
+            }
+            status.opusWeek = currentShare(o.sevenDayOpus)
+            status.sonnetWeek = currentShare(o.sevenDaySonnet)
         }
         return status
     }
@@ -2014,7 +2106,7 @@ final class UsageStore {
             var requests = 0, cost = 0.0
             for i in min(lower, upper)..<upper {
                 let e = events[i]
-                guard e.vendor == .anthropic, e.client == .claudeCode || e.client == .chat else { continue }
+                guard e.vendor == .anthropic, !e.usesClaudeFast, e.client == .claudeCode || e.client == .chat else { continue }
                 cost += costs[i].known ?? 0
                 if !e.kind.isHidden { requests += 1 }
             }
@@ -2170,6 +2262,7 @@ final class UsageStore {
             let e = events[i]
             guard vendor == nil || e.vendor == vendor else { continue }
             let c = costs[i], sv = savings[i]
+            if !light { s.availableClients.insert(e.client) }
             s.totals.add(e, cost: c, saved: sv)
             if let boostStart, e.date >= boostStart, e.kind == .request, !e.recordID.isEmpty {
                 s.boostBasis[e.recordID] = BoostBasis(tokens: e.total, cost: c)

@@ -40,6 +40,7 @@ struct WeeklyReportSheet: View {
             }
         }
         .padding(18).frame(width: 780, height: 690)
+        .onChange(of: privacy) { _, _ in saved = false }
         .task(id: store.analysisGeneration) {
             guard report == nil, store.appliedRevision == store.revision else { return }
             guard let current = await store.weeklyReport(), !Task.isCancelled else { return }
@@ -85,7 +86,8 @@ struct WeeklyReportCard: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("TOKEN LENS").font(.system(size: 12, weight: .bold, design: .monospaced)).tracking(3).foregroundStyle(accent)
-                    Text("一周用量，清晰可见。").font(.system(size: 25, weight: .semibold))
+                    Text("活跃 \(report.days.filter { $0.tokens > 0 }.count) 天 · \(report.milestoneCount) 个项目里程碑")
+                        .font(.system(size: 22, weight: .semibold))
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 5) {
@@ -99,14 +101,16 @@ struct WeeklyReportCard: View {
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("总用量 / TOKENS").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(muted)
-                    Text(Fmt.tokens(report.totals.total)).font(.system(size: 50, weight: .semibold, design: .monospaced)).tracking(-2)
+                    Text(Fmt.tokens(report.totals.total)).font(.system(size: 38, weight: .semibold, design: .monospaced)).tracking(-2)
                     Text(report.comparison).font(.system(size: 11, design: .monospaced)).foregroundStyle(accent)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 9) {
                     reportStat("请求", "\(report.totals.requests) 次")
                     reportStat("缓存读取占输入", report.totals.input + report.totals.cacheWrite + report.totals.cacheRead > 0 ? Fmt.percent(report.totals.hitRate) : "—")
-                    if let hour = report.busiestHour { reportStat("最活跃时段", String(format: "%02d:00–%02d:00", hour, hour + 1)) }
+                    if report.previous.promptSum > 0 && report.totals.promptSum > 0 {
+                        reportStat("命中率变化", String(format: "%+.1f 个百分点", 100 * (report.totals.hitRate - report.previous.hitRate)))
+                    } else if let hour = report.busiestHour { reportStat("最活跃时段", String(format: "%02d:00–%02d:00", hour, hour + 1)) }
                     if let money = presentation.money { reportStat("API 等价", money) }
                 }
             }

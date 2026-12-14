@@ -157,6 +157,7 @@ struct LoadConfig: Sendable, Equatable, Codable {
     var chatEnabled = true
     var antigravityEnabled = false
     var antigravityPath = SourceLocator.home + "/.gemini"
+    var chatScope: String?
 
     /// Every folder a change should trigger a reload for. A folder that doesn't exist yet is watched through
     /// its nearest existing parent so it is noticed when it appears; the home folder itself would be too noisy.
@@ -175,7 +176,7 @@ struct LoadConfig: Sendable, Equatable, Codable {
                 paths += ["brain", "tokenlens-usage"].map { product.url.appending(path: $0).path }
             }
         }
-        if chatEnabled { paths.append(ChatLedger.directory.path) }
+        if chatEnabled, let chat = ChatLedger(scope: chatScope) { paths.append(chat.directory.path) }
         var out: [String] = []
         for path in paths {
             guard let target = SourceLocator.nearestExisting(path), !out.contains(target) else { continue }
@@ -283,6 +284,7 @@ struct LoadResult: Sendable {
     var errors: [ApiError]
     var limitHits: [LimitHit]
     var plan: ClaudePlan
+    var claudeProfile: ClaudePlan.Profile?
     var quotaLog: CodexQuotaLog
     var codexQuota: CodexQuota? { quotaLog.reports(direct: nil).first { $0.id == "codex" }?.snapshot }
     var chatGPTQuota: CodexQuota? { quotaLog.reports(direct: nil).first { $0.id == "chatgpt" }?.snapshot }
@@ -307,12 +309,15 @@ enum UsageLoader {
         var codex = SourceStatus(client: .codex, root: config.codexPath, enabled: config.codexEnabled)
         var harness = SourceStatus(client: .harness, root: config.harnessPath, enabled: config.harnessEnabled)
         var antigravity = SourceStatus(client: .antigravity, root: config.antigravityPath, enabled: config.antigravityEnabled)
-        var chat = SourceStatus(client: .chat, root: ChatLedger.directory.path, enabled: config.chatEnabled)
+        let chatDirectory = ChatLedger(scope: config.chatScope)?.directory
+        var chat = SourceStatus(client: .chat, root: (chatDirectory ?? ChatLedger.root).path, enabled: config.chatEnabled)
         var codexTitles: [String: String] = [:]
         var targets: [(url: URL, modified: Date, size: Int, kind: Client)] = []
         var seenFiles = Set<String>()
         var locationOf: [String: String] = [:]
         var quotaSource: [String: String] = [:]
+        var previousLocations: [String: [String]]?
+        var unavailable = Set<String>()
 
         let zstd = config.codexArchived || config.harnessEnabled ? Zstd.binary : nil
 
@@ -321,10 +326,12 @@ enum UsageLoader {
                  roots: [String]? = nil, selected: [(URL, Date, Int)]? = nil) {
             let resolvedQuotaRoot = status.client == .codex ? SourceLocator.resolved((path as NSString).deletingLastPathComponent) : ""
             var location = ScanLocation(label: label, path: path)
+            var directory: ObjCBool = false
+            location.exists = FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+            var complete = location.exists && FileManager.default.isReadableFile(atPath: path)
             for root in roots ?? [path] {
                 let url = URL(fileURLWithPath: root, isDirectory: true)
-                location.exists = location.exists || FileManager.default.fileExists(atPath: root)
-                let candidates = selected ?? files(under: url, suffixes: suffixes)
+                let candidates = selected ?? files(under: url, suffixes: suffixes, complete: &complete)
                 let current = status.client == .harness ? HarnessParser.currentFiles(candidates) : candidates
                 for found in current where seenFiles.insert(found.0.path).inserted {
                     location.discovered += 1
@@ -341,7 +348,29 @@ enum UsageLoader {
                     if status.client == .codex { quotaSource[found.0.path] = resolvedQuotaRoot }
                 }
             }
-            if roots != nil { location.exists = FileManager.default.fileExists(atPath: path) }
+            // A missing configured directory is different from an accessible directory
+            // with individual files removed. Never resurrect explicitly deleted files.
+            if !complete {
+                let key = status.client.rawValue + "|" + location.id
+                var prior = old.keys.filter { $0.hasPrefix(path + "/") }
+                if prior.isEmpty, let index {
+                    if previousLocations == nil { previousLocations = index.previousLocations() }
+                    prior = previousLocations?[key] ?? []
+                }
+                for file in prior where !seenFiles.contains(file) {
+                    if status.client == .codex && !config.codexArchived && isCompressed(URL(fileURLWithPath: file)) { continue }
+                    guard let restored = old[file] ?? index?.read(path: file, kind: status.client, identity: nil) else { continue }
+                    cache[file] = restored
+                    seenFiles.insert(file)
+                    owner[file] = status.client
+                    locationOf[file] = location.id
+                    if status.client == .codex { quotaSource[file] = resolvedQuotaRoot }
+                }
+                if !prior.isEmpty || location.exists {
+                    unavailable.insert(location.id)
+                    location.failed += 1
+                }
+            }
             status.exists = status.exists || location.exists
             status.locations.append(location)
         }
@@ -375,8 +404,8 @@ enum UsageLoader {
                     selected: AntigravityFiles.records(in: product.url))
             }
         }
-        if config.chatEnabled {
-            add(&chat, label: "同步账本", path: ChatLedger.directory.path, suffixes: [".jsonl"])
+        if config.chatEnabled, let chatDirectory {
+            add(&chat, label: "同步账本", path: chatDirectory.path, suffixes: [".jsonl"])
         }
 
         // Files are independent: parse them across cores.
@@ -401,7 +430,8 @@ enum UsageLoader {
                 cache[path] = p
             } else {
                 failedByLocation[locationOf[path] ?? "", default: 0] += 1
-                cache[path] = old[path] // Keep a prior successful parse; retry on the next scan.
+                // A cold launch can also encounter a temporarily locked file.
+                cache[path] = old[path] ?? index?.read(path: path, kind: t.kind, identity: nil)
             }
         }
 
@@ -543,7 +573,7 @@ enum UsageLoader {
             }
             for i in s.locations.indices {
                 let id = s.locations[i].id
-                s.locations[i].failed = failedByLocation[id, default: 0]
+                s.locations[i].failed += failedByLocation[id, default: 0]
                 s.locations[i].duplicates = duplicatesByLocation[id, default: 0]
                 guard let place = perLocation[id] else { continue }
                 s.locations[i].files = place.files
@@ -557,29 +587,42 @@ enum UsageLoader {
                     s.note = s.files == 0 ? "未发现可计量日志；可采集 Antigravity CLI 的逐步用量" : "检测到日志，尚无带 Token 计数的已完成步骤"
                 }
             }
+            if s.locations.contains(where: { unavailable.contains($0.id) }) {
+                s.note = "目录暂不可用或读取不完整，保留上次可读记录，恢复后自动核对"
+            }
             sources.append(s)
         }
         // Session indexes can be renamed independently of the transcript. Hash metadata once
         // per session, so a warm scan does not hash every token record or content block.
+        let profile = config.claudeEnabled ? ClaudePlan.profile() : nil
+        revisions.combine(profile?.plan)
+        revisions.combine(profile?.start)
+        revisions.combine(profile?.organization)
+        revisions.combine(profile?.accountKey)
         revisions.combine(metas)
         let signature = "\(events.count)|\(events.last?.date.timeIntervalSince1970 ?? 0)|\(revisions.finalize())|\(compactions.count)|\(errors.count)|\(hidden.count)"
         var seenHits = Set<String>()
         limitHits = limitHits.filter { seenHits.insert("\($0.type)|\($0.resetsAt.timeIntervalSince1970)").inserted }
             .sorted { $0.date < $1.date }
-        let plan = config.claudeEnabled ? ClaudePlan.detect() : .api
+        let plan = profile?.plan ?? .api
         if let index, mode != .previous, sources.allSatisfy({ $0.failed == 0 }),
            mode == .rebuild || old.isEmpty || old.count != cache.count ||
            cache.contains(where: { old[$0.key]?.indexIdentity != $0.value.indexIdentity }) {
             let names = Set(cache.keys.compactMap { path in owner[path].map { index.entryName(path, kind: $0) } })
-            index.finish(config: config, at: .now, keeping: names)
+            var locations: [String: [String]] = [:]
+            for path in cache.keys {
+                guard let client = owner[path], let location = locationOf[path] else { continue }
+                locations[client.rawValue + "|" + location, default: []].append(path)
+            }
+            index.finish(config: config, at: .now, keeping: names, locations: locations)
         }
         // Session and archive files within one root may describe the same account. Missing IDs
         // cannot establish that link. A standalone chat reading does not require a Codex sample.
         return LoadResult(execution: execution, events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
-                          errors: errors, limitHits: limitHits, plan: plan,
+                          errors: errors, limitHits: limitHits, plan: plan, claudeProfile: profile,
                           quotaLog: quotaLog,
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
-                          subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
+                          subscriptionStart: profile?.start,
                           reconciliation: reconciliation,
                           signature: signature + "|\(limitHits.count)")
     }
@@ -842,15 +885,20 @@ enum UsageLoader {
         }
     }
 
-    private static func files(under root: URL, suffixes: [String]) -> [(URL, Date, Int)] {
+    private static func files(under root: URL, suffixes: [String], complete: inout Bool) -> [(URL, Date, Int)] {
         var visited: Set<String> = [root.path]
-        return files(under: root, suffixes: suffixes, visited: &visited)
+        return files(under: root, suffixes: suffixes, visited: &visited, complete: &complete)
     }
 
     /// Symbolic links are followed once each, so a project folder linked in from elsewhere is still read.
-    private static func files(under root: URL, suffixes: [String], visited: inout Set<String>) -> [(URL, Date, Int)] {
+    private static func files(under root: URL, suffixes: [String], visited: inout Set<String>, complete: inout Bool) -> [(URL, Date, Int)] {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey]
-        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [] }
+        var failed = false
+        defer { if failed { complete = false } }
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, errorHandler: { _, _ in
+            failed = true
+            return true
+        }) else { complete = false; return [] }
         let resourceKeys = Set(keys)
         var out: [(URL, Date, Int)] = []
         func matches(_ url: URL) -> Bool {
@@ -864,7 +912,9 @@ enum UsageLoader {
                 var isDirectory: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory) else { continue }
                 if isDirectory.boolValue {
-                    if visited.insert(target.path).inserted { out += files(under: target, suffixes: suffixes, visited: &visited) }
+                    if visited.insert(target.path).inserted {
+                        out += files(under: target, suffixes: suffixes, visited: &visited, complete: &complete)
+                    }
                 } else if matches(url), visited.insert(target.path).inserted {
                     let t = try? target.resourceValues(forKeys: resourceKeys)
                     out.append((target, t?.contentModificationDate ?? .distantPast, t?.fileSize ?? 0))
@@ -1090,6 +1140,10 @@ enum ClaudeParser {
                 event.branch = old?.branch ?? (obj["gitBranch"] as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 }
                 let thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0
                 event.thinking = min(output, max(old?.thinking ?? 0, thinking))
+                event.mode = old?.mode ?? .unknown
+                event.mode.absorbClaude(obj, message: msg, usage: usage, at: when)
+                if event.vendor == .deepseek { event.applyDeepSeekCompatibility(msg, usage: usage) }
+                if event.thinking > 0 || (event.mode.thinkingMs ?? 0) > 0 { event.mode.thinking = "enabled" }
                 let tools = usage["server_tool_use"] as? [String: Any]
                 event.searches = max(old?.searches ?? 0, tools?["web_search_requests"] as? Int ?? 0)
                 let fetches = max((old?.webCalls ?? 0) - (old?.searches ?? 0), tools?["web_fetch_requests"] as? Int ?? 0)
@@ -1379,6 +1433,11 @@ enum CodexParser {
                 else { continue }
                 event.turnID = payload["turn_id"] as? String
                 event.rootTurnID = payload["root_turn_id"] as? String
+                let turn = event.turnID.flatMap { out.execution.turns[$0] }
+                event.mode = .codex(payload, usage: u, at: date, turn: turn)
+                if event.vendor == .deepseek { event.applyDeepSeekCompatibility(payload, usage: u) }
+                let accounted = event.total
+                event.mode.reconcile(u, accounted: accounted)
                 event.contextWindow = event.turnID.flatMap { out.execution.turns[$0]?.contextLimit } ?? st.currentContextWindow
                 let rid = payload["response_id"] as? String ?? "\(sid)#\(ts)#\(obj["ordinal"] ?? "unknown")"
                 out.events.append(("cx|" + rid, event))
@@ -1387,7 +1446,17 @@ enum CodexParser {
                       let last = info["last_token_usage"] as? [String: Any],
                       let total = info["total_token_usage"] as? [String: Any],
                       let sid = st.sessionId,
-                      let event = usageEvent(last, date: date, sid: sid, model: owner.responseModel(payload, usage: last, unscoped: st.model) ?? "unknown") {
+                      var event = usageEvent(last, date: date, sid: sid, model: owner.responseModel(payload, usage: last, unscoped: st.model) ?? "unknown") {
+                let id = payload["turn_id"] as? String ?? st.currentTurnID
+                let turn = id.flatMap { out.execution.turns[$0] }
+                if let turn, turn.threadID == sid, turn.endedAt.map({ date <= $0 }) ?? true {
+                    event.turnID = turn.id
+                    event.contextWindow = turn.contextLimit
+                }
+                event.mode = .codex(payload, usage: last, at: date, turn: event.turnID == nil ? nil : turn)
+                if event.vendor == .deepseek { event.applyDeepSeekCompatibility(payload, usage: last) }
+                let accounted = event.total
+                event.mode.reconcile(last, accounted: accounted)
                 // Older Codex builds only log running totals; key on the total so repeats collapse.
                 out.fallback.append(("cxt|\(sid)|\(total["total_tokens"] as? Int ?? 0)", event))
             } else if type == "response_item", let sid = st.sessionId, out.prompts[sid] == nil,
@@ -1421,6 +1490,11 @@ enum CodexParser {
 
 /// Harness parse state carried across reads of the same session file.
 struct HarnessState: Sendable, Codable {
+    var requestMode = RequestMode.unknown
+    var modeModel: String?
+    var pendingWeb: [String: Int] = [:]
+    var issuedWeb = Set<String>()
+    var retryStep: String?
     var activity = HarnessActivityState()
     var decodedBytes: Int?
     var sessionId: String?
@@ -1439,7 +1513,7 @@ struct HarnessState: Sendable, Codable {
 enum HarnessParser {
     private static let prefix = Data(#"{"type":""#.utf8)
     private static let relevant: Set<String> = Set(["session", "session/title", "session/end-seed", "step/start", "step/end",
-                                                  "model/selection", "user/message", "assistant/message", "web/deepseek-search-llm-request"]).union(HarnessActivityState.eventTypes)
+                                                  "model/selection", "subagent/descriptor", "request/header"]).union(HarnessActivityState.eventTypes)
 
     /// A migration leaves the previous canonical generation next to its successor.
     static func currentFiles(_ files: [(URL, Date, Int)]) -> [(URL, Date, Int)] {
@@ -1489,6 +1563,7 @@ enum HarnessParser {
             else { continue }
             let data = obj["data"] as? [String: Any] ?? [:]
             let date = (obj["time"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+            st.observeMode(type: type, data: data, date: date)
             if type != "session" {
                 if type == "session/end-seed", data["inherited"] as? Bool == true { st.awaitingSeedEnd = false }
                 if st.awaitingSeedEnd || (obj["seq"] as? Int).map({ $0 < st.seedLength }) == true {
@@ -1506,7 +1581,7 @@ enum HarnessParser {
 
             if let date, let thread = st.physicalID, let session = st.sessionId, HarnessActivityState.eventTypes.contains(type) {
                 st.activity.consume(type, data: data, date: date, thread: thread, session: session, cwd: st.cwd,
-                                    model: st.model, into: &out.execution)
+                                    model: st.model, sequence: obj["seq"] as? Int, into: &out.execution)
             }
 
             switch type {
@@ -1528,8 +1603,19 @@ enum HarnessParser {
                 st.awaitingSeedEnd = obj["isSeeded"] as? Bool == true && obj["seedLength"] == nil
             case "step/start":
                 st.stepStart = date
+                st.lastResponse = nil
+                st.retryStep = nil
             case "step/end":
                 st.stepStart = nil
+                st.lastResponse = nil
+            case "turn/end":
+                st.lastResponse = nil
+                st.pendingWeb.removeAll(keepingCapacity: true)
+                st.issuedWeb.removeAll(keepingCapacity: true)
+            case "llm/retry-started":
+                st.retryStep = HarnessState.stepKey(data)
+            case "tool/call", "tool/result":
+                st.observeWeb(type: type, data: data, into: &out)
             case "web/deepseek-search-llm-request":
                 guard let index = st.lastResponse, out.events.indices.contains(index) else { continue }
                 var web = out.events[index].event.deepSeekWeb ?? DeepSeekWebUsage()
@@ -1554,6 +1640,13 @@ enum HarnessParser {
                                        vendor: Vendor.detect(model: model, hint: hint), client: .harness, input: counts.input,
                                        output: counts.output, write5m: counts.write, write1h: 0, cacheRead: counts.read, fast: false)
                 event.kind = .compaction
+                event.mode.purpose = "压缩摘要"
+                event.mode.readSpeed(usage, source: "usage")
+                let accounted = event.total
+                event.mode.reconcile(usage, accounted: accounted)
+                if let level = RequestMode.level(data["reasoningEffort"]) {
+                    event.mode.setEffort(level, source: "compaction/summary", at: date)
+                }
                 event.thinking = counts.thinking
                 event.projectDirectory = st.cwd
                 out.events.append(("dsh|compact|" + thread + "|" + id, event))
@@ -1599,12 +1692,22 @@ enum HarnessParser {
                     }
                 }
                 e.thinking = counts.thinking
+                e.mode = st.mode(for: model, data: data, usage: usage, source: source, at: date, vendor: vendor)
+                if e.vendor == .deepseek { e.applyDeepSeekCompatibility(source ?? [:], usage: usage) }
+                let accounted = e.total
+                e.mode.reconcile(usage, accounted: accounted)
+                if let turn = data["turn"] as? Int, let thread = st.physicalID, let level = e.mode.effort {
+                    out.execution.turns["\(thread)#\(turn)"]?.effort = level
+                }
                 var web = vendor == .deepseek ? DeepSeekWebUsage(usage: usage) : DeepSeekWebUsage()
                 if vendor == .deepseek, let blocks = message["content"] as? [[String: Any]] {
-                    web.unverified = blocks.filter { block in
-                        ["tool_use", "tool-call"].contains(block["type"] as? String) &&
-                            ["web_search", "web_fetch"].contains(block["name"] as? String)
-                    }.count
+                    for block in blocks where ["tool_use", "tool-call"].contains(block["type"] as? String)
+                        && ["web_search", "web_fetch"].contains(block["name"] as? String) {
+                        web.unverified += 1
+                        if let id = block["id"] as? String, let step = HarnessState.stepKey(data) {
+                            st.pendingWeb[step + "|" + id] = out.events.count
+                        }
+                    }
                 }
                 if web.hasEvidence {
                     e.deepSeekWeb = web

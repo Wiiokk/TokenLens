@@ -116,7 +116,8 @@ import Testing
         let file = config.appending(path: "settings.json")
         try ConsentHookInstaller(file: file, executable: "/usr/bin/true", marker: config.appending(path: "marker").path).setEnabled(true)
         var hooks = try #require(ClaudeUserSettings.read(file)["hooks"] as? [String: Any])
-        #expect(Set(hooks.keys) == ["Notification", "PostToolBatch", "Stop", "UserPromptSubmit", "SessionEnd"])
+        #expect(Set(hooks.keys) == ["Notification", "PermissionRequest", "PreToolUse", "Elicitation", "PostToolUse",
+                                    "PostToolUseFailure", "PostToolBatch", "ElicitationResult", "Stop", "UserPromptSubmit", "SessionEnd"])
         func validate(_ hooks: [String: Any]) throws -> Int32 {
             try JSONSerialization.data(withJSONObject: ["hooks": hooks]).write(to: hookFolder.appending(path: "hooks.json"))
             let process = Process()

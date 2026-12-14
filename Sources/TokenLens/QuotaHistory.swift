@@ -187,10 +187,11 @@ enum WebQuotaHistory {
         .appending(path: "TokenLens/QuotaObservations")
     private static let lock = NSLock()
 
-    static func append(_ usage: OfficialUsage, organization: String) {
+    // The old organization-only hashes are left on disk. A member-specific scope
+    // cannot safely claim those readings, even in a currently single-user team.
+    static func append(_ usage: OfficialUsage, account: String, directory: URL = Self.directory) {
         let windows = [("five_hour", 300, usage.fiveHour), ("seven_day", 10080, usage.sevenDay),
                        ("seven_day_opus", 10080, usage.sevenDayOpus), ("seven_day_sonnet", 10080, usage.sevenDaySonnet)]
-        let account = LedgerIndex.key(organization)
         let new = windows.compactMap { name, minutes, w -> QuotaReading? in
             guard let w, w.percent.isFinite, (0...100).contains(w.percent) else { return nil }
             return QuotaReading(source: "claude.ai", account: account, window: name, minutes: minutes, date: usage.fetchedAt,
@@ -200,21 +201,22 @@ enum WebQuotaHistory {
         let key = monthKey(usage.fetchedAt)
         lock.lock(); defer { lock.unlock() }
         let url = directory.appending(path: key + ".json")
-        var rows = read(url)
+        // Preserve a journal we cannot decode. It may belong to an earlier build.
+        guard var rows = read(url) else { return }
         rows.append(contentsOf: new.filter { !rows.suffix(8).contains($0) })
         guard let bytes = try? JSONEncoder().encode(rows) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? bytes.write(to: url, options: .atomic)
     }
 
-    static func observations(in interval: DateInterval) -> [QuotaReading] {
+    static func observations(in interval: DateInterval, account: String, directory: URL = Self.directory) -> [QuotaReading] {
         lock.lock(); defer { lock.unlock() }
         let start = monthKey(interval.start), end = monthKey(interval.end)
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter {
             let month = $0.deletingPathExtension().lastPathComponent
             return $0.pathExtension == "json" && month >= start && month <= end
-        }.flatMap(read).filter { $0.date >= interval.start && $0.date < interval.end }
+        }.flatMap { read($0) ?? [] }.filter { $0.account == account && $0.date >= interval.start && $0.date < interval.end }
     }
 
     private static func monthKey(_ date: Date) -> String {
@@ -222,8 +224,13 @@ enum WebQuotaHistory {
         return String(format: "%04d-%02d", cal.component(.year, from: date), cal.component(.month, from: date))
     }
 
-    private static func read(_ url: URL) -> [QuotaReading] {
-        guard let bytes = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([QuotaReading].self, from: bytes)) ?? []
+    private static func read(_ url: URL) -> [QuotaReading]? {
+        do {
+            return try JSONDecoder().decode([QuotaReading].self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch {
+            return nil
+        }
     }
 }

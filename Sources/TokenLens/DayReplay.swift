@@ -55,7 +55,8 @@ struct DayReplay: Sendable {
 
     // The ledger arrives in chronological order. Session attribution may span midnight.
     static func build(day: Date, calendar: Calendar = .current, events: [UsageEvent],
-                      ledger: ExecutionLedger, compactions: [Compaction], vendor: Vendor?) -> Self {
+                      ledger: ExecutionLedger, compactions: [Compaction], vendor: Vendor?,
+                      projectID: String? = nil, catalog: ProjectCatalog = .init()) -> Self {
         let interval = calendar.dateInterval(of: .day, for: day)!
         func inside(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
 
@@ -65,11 +66,12 @@ struct DayReplay: Sendable {
         var previous: [String: (Date, String)] = [:]
         var requests = 0
         for event in events where event.kind == .request && event.client != .chat {
-            sessions[event.sessionId, default: Attribution()].include(event)
+            let root = projectID == nil ? nil : (event.sourceProjectID.map(catalog.rootID) ?? event.project)
+            sessions[event.sessionId, default: Attribution()].include(event, root: root)
             if let turn = event.turnID {
-                turns[TurnKey(session: event.sessionId, turn: turn), default: Attribution()].include(event)
+                turns[TurnKey(session: event.sessionId, turn: turn), default: Attribution()].include(event, root: root)
             }
-            guard event.date < interval.end else { continue }
+            guard root == projectID, event.date < interval.end else { continue }
             let last = previous.updateValue((event.date, event.model), forKey: event.sessionId)
             guard inside(event.date), vendor == nil || event.vendor == vendor else { continue }
             let name = Pricing.displayName(event.model)
@@ -87,6 +89,7 @@ struct DayReplay: Sendable {
 
         func project(session: String, turn: String?, model: String?) -> String? {
             let owner = turn.flatMap { turns[TurnKey(session: session, turn: $0)] } ?? sessions[session]
+            if let projectID, owner?.roots != [projectID] { return nil }
             if let vendor {
                 if let owner {
                     guard owner.vendors == [vendor] else { return nil }
@@ -153,7 +156,9 @@ struct DayReplay: Sendable {
     private struct Attribution {
         var vendors: Set<Vendor> = []
         var projects: Set<String> = []
-        mutating func include(_ event: UsageEvent) {
+        var roots: Set<String> = []
+        mutating func include(_ event: UsageEvent, root: String?) {
+            if let root { roots.insert(root) }
             vendors.insert(event.vendor)
             projects.insert(event.project)
         }

@@ -126,6 +126,8 @@ struct CodexQuotaLearningTests {
         let mid = try #require(try replay(series, through: 7, pending: 119))
         #expect(early.workWeight == 1 && mid.workWeight < 0.7)
         #expect(mid.remaining > early.remaining)
+        #expect(!mid.beatsBaseline)
+        #expect(mid.displayable(against: 74, at: date(7 * 120 + 119)) == nil)
         #expect(try replay(series, through: 19, pending: 119) == nil)
     }
 

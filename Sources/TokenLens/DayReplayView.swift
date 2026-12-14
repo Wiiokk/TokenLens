@@ -15,7 +15,10 @@ struct DayReplayView: View {
     @ViewState private var opened: ReplayMark?
     private let labelWidth: CGFloat = 142
 
-    init(day: Date) {
+    private let projectID: String?
+
+    init(day: Date, projectID: String? = nil) {
+        self.projectID = projectID
         _day = ViewState(initialValue: day)
         _cursor = ViewState(initialValue: Calendar.current.startOfDay(for: day))
     }
@@ -24,10 +27,10 @@ struct DayReplayView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
                 Image(systemName: "play.rectangle").foregroundStyle(Palette.accent)
-                Text("回放我的一天").font(.mono(16, weight: .semibold))
+                Text(projectID == nil ? "回放我的一天" : "项目日回放").font(.mono(16, weight: .semibold))
                 Spacer()
                 DatePicker("回放日期", selection: $day, in: ...Date.now, displayedComponents: .date)
-                    .labelsHidden().accessibilityLabel("回放日期")
+                    .labelsHidden().accessibilityLabel("回放日期").disabled(projectID != nil)
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let replay {
@@ -50,7 +53,7 @@ struct DayReplayView: View {
             let midnight = Calendar.current.startOfDay(for: day)
             let changedDay = replay?.interval.start != midnight
             if changedDay { playing = false; replay = nil }
-            let result = await store.replay(on: midnight)
+            let result = await store.replay(on: midnight, projectID: projectID)
             guard !Task.isCancelled else { return }
             let priorMark = index.flatMap { i in replay.flatMap { $0.marks.indices.contains(i) ? $0.marks[i].id : nil } }
             replay = result
@@ -73,7 +76,7 @@ struct DayReplayView: View {
         .onDisappear { playing = false }
         .onChange(of: phase) { _, phase in if phase != .active { playing = false } }
         .lensSheet(item: $opened) { mark in
-            SessionTimelineView(sessionID: mark.session, title: store.sessionTitle(mark.session), fullSession: true, recordID: mark.recordID)
+            SessionTimelineView(sessionID: mark.session, title: store.sessionTitle(mark.session), fullSession: projectID == nil, recordID: mark.recordID)
         }
     }
 

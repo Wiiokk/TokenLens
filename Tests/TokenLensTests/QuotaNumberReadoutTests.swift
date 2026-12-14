@@ -76,6 +76,8 @@ struct QuotaNumberReadoutTests {
         #expect(places(61.74, validations: 6, workWeight: 0.59).label == "≈62%")
         #expect(places(61.74, validations: 3, workWeight: 0.6).label == "≈61.7%")
         #expect(places(61.74, validations: 1) == places(61.55, validations: 2))
-        #expect(places(61.74, estimated: false).label == "61.7%")
+        // A server measurement already carrying hundredths must not lose its precision.
+        #expect(places(61.74, estimated: false).label == "61.74%")
+        #expect(places(61.7, estimated: false).label == "61.7%")
     }
 }

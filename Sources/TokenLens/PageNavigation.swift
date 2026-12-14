@@ -62,8 +62,11 @@ import SwiftUI
                 visit = MotionVisit(sequence: visit.sequence, animated: false, changedAt: time)
             }
             guard next != displayed else { return }
+            // Start the coalescing window at the click. A busy main actor can
+            // start the task late and should not add another 92 ms after layout.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(Self.coalescingInterval))
             pending = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(Self.coalescingInterval)) } catch { return }
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 guard !Task.isCancelled, let self, selected == next else { return }
                 commit(next, visit: routeVisit)
             }

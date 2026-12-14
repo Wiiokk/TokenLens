@@ -118,7 +118,7 @@ struct LimitHit: Sendable, Codable {
 
 /// Which Claude subscription Claude Code runs on. Usage on a plan is capped by limits, not billed per token.
 enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
-    case auto, pro, max5, max20, api
+    case auto, pro, max5, max20, maxUnknown, ultra, team, enterprise, api
     var id: String { rawValue }
 
     var label: String {
@@ -127,6 +127,10 @@ enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
         case .pro: "Pro"
         case .max5: "Max 5×"
         case .max20: "Max 20×"
+        case .maxUnknown: "Max（档位未知）"
+        case .ultra: "Ultra"
+        case .team: "Team"
+        case .enterprise: "Enterprise"
         case .api: "按 API 计费（无套餐）"
         }
     }
@@ -137,19 +141,58 @@ enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
         case .pro: 20
         case .max5: 100
         case .max20: 200
-        case .auto, .api: 0
+        case .auto, .api, .maxUnknown, .ultra, .team, .enterprise: 0
         }
     }
 
-    /// When the subscription started (~/.claude.json), which sets the billing day.
-    static func subscriptionStart(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> Date? {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
+    // These fields are local hints. Missing Max multipliers must not invent a monthly fee.
+    struct Profile: Equatable, Sendable {
+        var plan: ClaudePlan = .api
+        var start: Date?
+        var organization: String?
+        var accountKey: String?
+    }
+
+    static var profileFile: URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let folder = ClaudeCodeQuota.profile
+        return (folder == home.appending(path: ".claude").standardizedFileURL.resolvingSymlinksInPath()
+                ? home : folder).appending(path: ".claude.json")
+    }
+
+    static func profile(file: URL = profileFile) -> Profile {
+        guard let data = try? Data(contentsOf: file),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let account = obj["oauthAccount"] as? [String: Any],
-              let raw = account["subscriptionCreatedAt"] as? String
-        else { return nil }
-        let (frac, plain) = UsageLoader.makeISO()
-        return frac.date(from: raw) ?? plain.date(from: raw)
+              let account = obj["oauthAccount"] as? [String: Any] else { return Profile() }
+        var result = Profile()
+        result.organization = account["organizationUuid"] as? String
+        if let id = account["accountUuid"] as? String, !id.isEmpty {
+            result.accountKey = LedgerIndex.key(id + "|" + (result.organization ?? ""))
+        }
+        if let raw = account["subscriptionCreatedAt"] as? String {
+            let (frac, plain) = UsageLoader.makeISO()
+            result.start = frac.date(from: raw) ?? plain.date(from: raw)
+        }
+        let tiers = ["userRateLimitTier", "organizationRateLimitTier", "rateLimitTier"]
+            .compactMap { (account[$0] as? String)?.lowercased() }.filter { !$0.isEmpty }
+        let type = ["subscriptionType", "organizationType"].compactMap { account[$0] as? String }
+            .map { $0.lowercased() }.first { !$0.isEmpty }
+        switch type {
+        case "claude_pro", "pro": result.plan = .pro
+        case "claude_max", "max", "max_5x", "max_20x":
+            let values = [type ?? ""] + tiers
+            let multiplier = values.flatMap { $0.split(separator: "_") }.first { $0 == "5x" || $0 == "20x" }
+            result.plan = multiplier == "20x" ? .max20 : multiplier == "5x" ? .max5 : .maxUnknown
+        case "claude_ultra", "ultra": result.plan = .ultra
+        case "claude_team", "team": result.plan = .team
+        case "claude_enterprise", "enterprise": result.plan = .enterprise
+        default: break
+        }
+        return result
+    }
+
+    static func subscriptionStart(home: String = profileFile.deletingLastPathComponent().path) -> Date? {
+        profile(file: URL(fileURLWithPath: home + "/.claude.json")).start
     }
 
     /// The billing period containing `now` for a plan billed on `day` of each month (clamped to short months).
@@ -166,26 +209,13 @@ enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// The organization Claude Code is signed in to (~/.claude.json), to pick the same one on claude.ai.
-    static func organizationId(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String? {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let account = obj["oauthAccount"] as? [String: Any] else { return nil }
-        return account["organizationUuid"] as? String
+    static func organizationId(home: String = profileFile.deletingLastPathComponent().path) -> String? {
+        profile(file: URL(fileURLWithPath: home + "/.claude.json")).organization
     }
 
     /// Reads the plan type Claude Code caches in ~/.claude.json (no credentials involved).
-    static func detect(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> ClaudePlan {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let account = obj["oauthAccount"] as? [String: Any],
-              let type = account["organizationType"] as? String
-        else { return .api }
-        let tier = ((account["userRateLimitTier"] ?? account["organizationRateLimitTier"]) as? String ?? "").lowercased()
-        switch type {
-        case "claude_pro": return .pro
-        case "claude_max": return tier.contains("20x") ? .max20 : .max5
-        default: return .api
-        }
+    static func detect(home: String = profileFile.deletingLastPathComponent().path) -> ClaudePlan {
+        profile(file: URL(fileURLWithPath: home + "/.claude.json")).plan
     }
 }
 
@@ -279,6 +309,7 @@ struct UsageEvent: Sendable, Codable {
 
     var openAIWrites: CacheWriteRetention?
     var deepSeekWeb: DeepSeekWebUsage?
+    var mode: RequestMode = .unknown
     var cacheWrite: Int { write5m + write1h + (openAIWrites?.total ?? 0) }
     var total: Int { input + output + cacheWrite + cacheRead }
     /// Prompt-side size of the request, for long-context price tiers.
@@ -663,7 +694,7 @@ enum Typography {
 extension Font {
     /// The app's type ramp: SF Mono by default, the system sans when the user turns the code font off.
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: Typography.mono ? .monospaced : .default)
+        .system(size: max(10, size), weight: weight, design: Typography.mono ? .monospaced : .default)
     }
 }
 

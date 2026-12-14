@@ -86,10 +86,18 @@ struct SessionsPage: View {
             SummaryStrip(items: summary(loaded ? result : nil))
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $filter.client)
+                if filter.client != nil || !filter.query.isEmpty {
+                    Button("清除筛选") { filter.client = nil; filter.query = "" }.buttonStyle(.link)
+                }
                 Spacer()
             }
             GlassCard(padding: 8) {
-                SessionTable(rows: rows, selection: $browser.selection, sortOrder: $filter.sort)
+                // Do not insert an empty NSTableView and replace all rows while
+                // AppKit is still asking its delegate to measure the first batch.
+                if browser.applied == nil {
+                    ProgressView("正在整理会话…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    SessionTable(rows: rows, selection: $browser.selection, sortOrder: $filter.sort)
                     .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
                         if let id = ids.first {
                             Button("查看详情") { browser.selection = id; browser.showInspector = true }
@@ -104,6 +112,7 @@ struct SessionsPage: View {
                     } primaryAction: { ids in
                         if let id = ids.first { browser.selection = id; browser.showInspector = true }
                     }
+                }
             }
             HStack {
                 PageSearchField(text: $filter.query, prompt: "搜索会话、项目、分支或模型")
@@ -114,17 +123,24 @@ struct SessionsPage: View {
         .padding(14)
         .task(id: key) {
             guard browser.applied != key else { return }
+            if !filter.query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
+            }
             let input = store.snapshot.sessions
             let worker = Task.detached(priority: .userInitiated) {
                 SessionListResult(rows: key.filter.apply(to: input))
             }
             let fresh = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, filter == key.filter, store.analysisGeneration == key.generation else { return }
-            browser.result = fresh
-            browser.applied = key
-            if let id = browser.selection, fresh.indices[id] == nil {
-                browser.selection = nil
-                browser.showInspector = false
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                browser.result = fresh
+                browser.applied = key
+                if let id = browser.selection, fresh.indices[id] == nil {
+                    browser.selection = nil
+                    browser.showInspector = false
+                }
             }
         }
         .onChange(of: browser.selection) { _, new in if new != nil { browser.showInspector = true } }
@@ -206,7 +222,7 @@ private struct SessionTitleCell: View {
                 .background(Circle().fill(row.vendor.color))
             VStack(alignment: .leading, spacing: 0) {
                 Text(row.title).fontWeight(.medium).lineLimit(1)
-                Text(([row.clientName] + row.models).joined(separator: " · ")).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
+                Text(([row.clientName] + row.models).joined(separator: " · ")).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .help(row.title)

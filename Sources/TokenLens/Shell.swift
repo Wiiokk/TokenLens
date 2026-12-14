@@ -280,7 +280,9 @@ private struct DashboardDocument: View {
     @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @ViewState private var refreshPulse = 0
     @ViewState private var showWeeklyReport = false
+    @ViewState private var showReview = false
     @ViewState private var usesShortSubtitle = true
+    @ViewState private var exportTask: Task<Void, Never>?
     @ViewState private var pendingRequest: FeedItem?
     @ViewState private var requestQuery = RequestLogQuery()
     @ViewState private var requestResult = RequestLogResult()
@@ -288,6 +290,7 @@ private struct DashboardDocument: View {
     @ViewState private var requestScroll = RequestTable.ScrollPosition()
     @ViewState private var modelTable = NativeTableCache<ModelTable.Coordinator>()
     @ViewState private var sessionFilter = SessionLogFilter()
+    @ViewState private var savedClients: [UsageScope: (requests: Client?, sessions: Client?)] = [:]
     @ViewState private var sessionBrowser = SessionBrowserState()
 
     private var suppressMotion: Bool { motionDisabled || reduceMotion || lowPower }
@@ -344,9 +347,22 @@ private struct DashboardDocument: View {
         .fontDesign(settings.codeFont ? .monospaced : .default)
         .id(settings.codeFont)
         .preferredColorScheme(settings.theme.scheme)
+        .onChange(of: store.scope) { old, new in
+            pendingRequest = nil
+            // Preserve each scope's own filters, without carrying a different
+            // provider's tool into a new request list or session export.
+            savedClients[old] = (requestQuery.client, sessionFilter.client)
+            requestQuery.client = savedClients[new]?.requests
+            sessionFilter.client = savedClients[new]?.sessions
+            requestBrowser.select(nil)
+            requestBrowser.page = 0
+            sessionBrowser.selection = nil
+            sessionBrowser.showInspector = false
+        }
         .onChange(of: pendingRequest != nil && navigation.selected != .requests) { _, cancelled in
             if cancelled { pendingRequest = nil }
         }
+        .lensSheet(isPresented: $showReview) { UsageReviewSheet() }
         .lensSheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
         .environment(\.motionDisabled, motionDisabled || lowPower)
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
@@ -450,8 +466,8 @@ private struct DashboardDocument: View {
     @ViewBuilder private var detail: some View {
         if !store.hasLoaded && page != .sources {
             VStack(alignment: .center, spacing: 10) {
-                if page == .overview, !store.waitingAgents.isEmpty {
-                    ConsentLiveButton(sessions: store.activeAgents, width: 180)
+                if page == .overview, store.hasScopedWait {
+                    ConsentLiveButton(sessions: store.scopedActiveAgents, width: 180)
                 }
                 ProgressView().controlSize(.small)
                 Text("正在读取本机用量").font(.headline)
@@ -465,7 +481,7 @@ private struct DashboardDocument: View {
 
     @ViewBuilder private var pageContent: some View {
         switch page {
-        case .overview, .requests, .trends:
+        case .overview, .requests, .trends, .sessions:
             let route = page
             FrequentPageHost(page: route) { frequentPage(route) }
         case .flow:
@@ -476,7 +492,6 @@ private struct DashboardDocument: View {
             else { ExecutionPage() }
         case .models: ModelsPage(tableCache: modelTable)
         case .projects: ProjectsPage()
-        case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
         case .activity: ActivityPage()
         case .budget: BudgetPage()
         case .sources: SourcesPage()
@@ -497,6 +512,7 @@ private struct DashboardDocument: View {
             if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
             else { RequestsPage(query: $requestQuery, result: $requestResult, pendingRequest: $pendingRequest, browser: $requestBrowser, scrollPosition: requestScroll) }
         case .trends: TrendsPage()
+        case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
         default: EmptyView()
         }
     }
@@ -540,27 +556,37 @@ private struct DashboardDocument: View {
 
         ToolbarItem(id: "tokenlens.export", placement: .primaryAction) {
             Menu {
+                Button("费用、档位与年度复盘…") { showReview = true }
+                    .disabled(store.appliedRevision != store.revision)
                 Button("生成用量周报…") { showWeeklyReport = true }
                 Divider()
-                if page == .requests {
-                    let ready = store.appliedRevision == store.revision && requestResult.matches(requestQuery, generation: store.analysisGeneration)
-                    Button(ready ? "导出筛选结果（\(requestResult.count) 条）…" : "正在筛选…") {
-                        export(UsageStore.requestCSV(rows: requestResult.rows, currency: settings.currency), name: "TokenLens-请求")
-                    }.disabled(!ready || requestResult.count == 0)
+                if exportTask != nil {
+                    Button("取消导出", role: .destructive) { exportTask?.cancel() }
                 } else {
-                    Button("导出范围内请求 (CSV)…") { export(store.csvRequests(), name: "TokenLens-请求") }
-                }
-                Button(page == .sessions ? "导出筛选后的会话 (CSV)…" : "导出范围内会话 (CSV)…") {
-                    let rows = page == .sessions ? sessionFilter.apply(to: store.snapshot.sessions) : store.snapshot.sessions
-                    export(UsageStore.csvSessions(rows, currency: settings.currency), name: "TokenLens-会话")
-                }
-                Button("导出按\(store.snapshot.unit == .hour ? "小时" : "天")明细 (CSV)…") {
-                    export(UsageStore.csvDaily(store.snapshot.buckets, unit: store.snapshot.unit, currency: settings.currency), name: "TokenLens-明细")
+                    Group {
+                        if page == .requests {
+                            let isDefault = requestQuery == RequestLogQuery()
+                            let visible = isDefault ? store.exploration.newestRequests : requestResult
+                            let ready = store.recordsGeneration == store.analysisGeneration &&
+                                (isDefault || visible.matches(requestQuery, generation: store.recordsGeneration))
+                            Button(ready ? "导出筛选结果（\(visible.count) 条）…" : "正在筛选…") {
+                                export(.filtered(visible), name: "TokenLens-请求")
+                            }.disabled(!ready || visible.count == 0)
+                        } else {
+                            Button("导出范围内请求 (CSV)…") { export(store.rangeExport(), name: "TokenLens-请求") }
+                        }
+                        Button(page == .sessions ? "导出筛选后的会话 (CSV)…" : "导出范围内会话 (CSV)…") {
+                            export(.sessions(store.snapshot.sessions, page == .sessions ? sessionFilter : SessionLogFilter()), name: "TokenLens-会话")
+                        }
+                        Button("导出按\(store.snapshot.unit == .hour ? "小时" : "天")明细 (CSV)…") {
+                            export(.daily(store.snapshot.buckets, store.snapshot.unit), name: "TokenLens-明细")
+                        }
+                    }.disabled(store.appliedRevision != store.revision || !store.pricingIsCurrent)
                 }
             } label: {
-                Label("导出", systemImage: "square.and.arrow.up")
+                Label(exportTask == nil ? "导出" : "正在导出", systemImage: exportTask == nil ? "square.and.arrow.up" : "hourglass")
             }
-            .disabled(!store.pricingIsCurrent)
+            .disabled(exportTask == nil && !store.pricingIsCurrent)
             .help(store.pricingIsCurrent ? "导出 CSV" : "正在更新费用")
         }
 
@@ -577,16 +603,26 @@ private struct DashboardDocument: View {
         }
     }
 
-    private func export(_ csv: @autoclosure () -> String, name: String) {
+    private func export(_ source: LedgerExport, name: String) {
+        guard exportTask == nil else { return }
+        let currency = settings.currency
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
+        panel.message = source.columns(currency: currency).replacingOccurrences(of: ",", with: " · ")
         panel.nameFieldStringValue = "\(name)-\(store.range.label).csv"
+        let checkbox = NSButton(checkboxWithTitle: "包含真实会话、项目、分支（可能含首条提示词）", target: nil, action: nil)
+        checkbox.sizeToFit()
+        if case .daily = source {} else { panel.accessoryView = checkbox }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        // BOM so Excel opens the Chinese headers as UTF-8.
-        do {
-            try ("\u{FEFF}" + csv()).write(to: url, atomically: true, encoding: .utf8)
-        } catch {
-            NSAlert(error: error).runModal()
+        let includeNames = checkbox.state == .on
+        exportTask = Task { @MainActor in
+            defer { exportTask = nil }
+            let worker = Task.detached(priority: .utility) {
+                try source.save(to: url, currency: currency, includeNames: includeNames)
+            }
+            do { try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() } }
+            catch is CancellationError { return }
+            catch { NSAlert(error: error).runModal() }
         }
     }
 }
@@ -647,11 +683,14 @@ struct SidebarSummary: View {
     var body: some View {
         let t = store.snapshot.totals
         VStack(alignment: .leading, spacing: 6) {
+            let range = Text(store.snapshot.rangeTitle).font(.system(size: 12, weight: .semibold))
+            let dates = Text(Fmt.span(store.snapshot.interval)).font(.mono(10.5)).foregroundStyle(.secondary)
             HStack(spacing: 6) {
                 AppIconView().frame(width: 18, height: 18)
-                Text(store.snapshot.rangeTitle).font(.mono(11.5, weight: .semibold)).lineLimit(1)
-                Spacer()
-                Text(Fmt.span(store.snapshot.interval)).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) { range; Spacer(minLength: 0); dates }
+                    VStack(alignment: .leading, spacing: 2) { range; dates }
+                }
             }
             RollingNumber(Fmt.tokens(t.total), value: Double(t.total), counting: Fmt.compact)
                 .font(.mono(20, weight: .semibold))
@@ -711,10 +750,9 @@ enum TrendMetric: String, CaseIterable, Identifiable {
 }
 
 private struct TrendPoint {
-    let date: Date
+    let start, end: Double
     let series: String
-    let value: Double
-    let opacity: CGFloat
+    let base, top: Double
 }
 
 struct SeriesKey: Hashable {
@@ -731,7 +769,8 @@ struct StackedTrendChart: View {
     let stack: StackMode
     var height: CGFloat = 260
     var showLegend = true
-    @ViewState private var rawSelection: Date?
+    var sharedCursor: TrendCursor? = nil
+    @ViewState private var localCursor = TrendCursor()
     @Environment(UsageStore.self) private var store
 
     private var unit: Calendar.Component { snapshot.unit }
@@ -798,27 +837,23 @@ struct StackedTrendChart: View {
         return series
     }
 
-    private var selectedBucket: Bucket? {
-        guard let rawSelection else { return nil }
-        let cal = Calendar.current
-        return snapshot.buckets.first { cal.isDate($0.date, equalTo: rawSelection, toGranularity: unit) }
-    }
-
     var body: some View {
         let keys = effectiveSeries
-        let selected = selectedBucket
+        let data = TrendSeries(snapshot.buckets, metric: metric)
         let count = max(1, snapshot.buckets.count)
-        let stride = unit == .hour ? max(1, count / 8) : max(1, Int((Double(count) / 8).rounded(.up)))
+        let step = max(1, Int(ceil(Double(count) / 8)))
+        let ticks = stride(from: 0, to: data.count, by: step).map { Double($0) + 0.5 }
         let topModels = stack == .model ? Set(snapshot.models.prefix(7).map(\.model)) : []
         var points: [TrendPoint] = []
         points.reserveCapacity(snapshot.buckets.count * keys.count)
         var highest = 0.0001
-        for bucket in snapshot.buckets {
+        for (index, bucket) in snapshot.buckets.enumerated() where data.gaps[index] == nil {
             var total = 0.0
+            let slot = data.cumulative.points[index]
             for key in keys {
                 let amount = keys.count == 1 ? scalar(bucket) : value(bucket, key, topModels: topModels)
-                points.append(TrendPoint(date: bucket.date, series: key.chartKey, value: amount,
-                                         opacity: selected == nil || selected?.date == bucket.date ? 1 : 0.4))
+                guard amount > 0 else { continue }
+                points.append(TrendPoint(start: slot.barStart, end: slot.barEnd, series: key.chartKey, base: total, top: total + amount))
                 total += amount
             }
             highest = max(highest, total)
@@ -827,34 +862,32 @@ struct StackedTrendChart: View {
             if showLegend && keys.count > 1 {
                 LegendRow(items: keys.map { ($0.name, $0.color) })
             }
-            chart(points: points, keys: keys, selected: selected, top: highest * 1.06, stride: stride,
-                  topModels: topModels)
+            chart(points: points, keys: keys, data: data, top: highest * 1.06, ticks: ticks, topModels: topModels)
                 .drawOn(trigger: "\(store.appliedRevision)-\(metric.rawValue)-\(stack.rawValue)")
                 .frame(height: height)
+                .onChange(of: snapshot.interval) { localCursor.reset() }
+                .onChange(of: snapshot.vendor) { localCursor.reset() }
+                .onChange(of: snapshot.client) { localCursor.reset() }
+                .onDisappear { localCursor.reset() }
         }
     }
 
-    private func chart(points: [TrendPoint], keys: [SeriesKey], selected: Bucket?, top: Double, stride: Int,
+    private func chart(points: [TrendPoint], keys: [SeriesKey], data: TrendSeries, top: Double, ticks: [Double],
                        topModels: Set<String>) -> some View {
-        let count = max(1, snapshot.buckets.count)
         return Chart {
-            BarPlot(points, x: .value("时间", \.date, unit: unit), y: .value("值", \.value),
-                    width: count <= 8 ? .fixed(min(34, 180.0 / Double(count))) : .ratio(0.64))
+            RectanglePlot(points, xStart: .value("时段", \.start), xEnd: .value("时段", \.end),
+                          yStart: .value("用量", \.base), yEnd: .value("用量", \.top))
                 .foregroundStyle(by: .value("系列", \.series))
-                .opacity(\.opacity)
                 .cornerRadius(2.5)
-            if let selected {
-                RuleMark(x: .value("时间", selected.date, unit: unit))
-                    .foregroundStyle(Color.primary.opacity(0.10))
-                    .annotation(position: .top, spacing: 4,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        tooltip(selected, keys: keys, topModels: topModels)
-                    }
-            }
         }
         .chartForegroundStyleScale(domain: keys.map(\.chartKey), range: keys.map(\.color))
         .chartLegend(.hidden)
-        .chartXSelection(value: $rawSelection)
+        .chartXScale(domain: 0...Double(max(1, data.count)), range: .plotDimension(padding: 0))
+        .chartOverlay { proxy in
+            TrendGuide(cursor: sharedCursor ?? localCursor, source: .bars, series: data, proxy: proxy, color: Palette.accent) { index in
+                tooltip(snapshot.buckets[index], keys: keys, topModels: topModels, gap: data.gaps[index])
+            }
+        }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.65, dash: [3, 4])).foregroundStyle(Color.primary.opacity(0.16))
@@ -864,32 +897,39 @@ struct StackedTrendChart: View {
             }
         }
         .chartXAxis {
-            AxisMarks(values: .stride(by: unit, count: stride)) { _ in
-                AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day(),
-                               centered: true)
-                    .font(.mono(9.5))
+            AxisMarks(values: ticks) { tick in
+                if let x = tick.as(Double.self), snapshot.buckets.indices.contains(Int(x)) {
+                    let anchor: UnitPoint = x == ticks.first ? .topLeading : x == ticks.last ? .topTrailing : .top
+                    AxisValueLabel(centered: false, anchor: anchor) {
+                        Text(snapshot.buckets[Int(x)].date, format: unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
+                            .font(.mono(9.5))
+                    }
+                }
             }
         }
         .chartYScale(domain: 0...top)
         .transaction(value: store.appliedRevision) { $0.animation = nil }
-        .animation(Motion.hover, value: selected?.date)
     }
 
-    private func tooltip(_ b: Bucket, keys: [SeriesKey], topModels: Set<String>) -> some View {
+    private func tooltip(_ b: Bucket, keys: [SeriesKey], topModels: Set<String>, gap: TrendSeries.Gap?) -> some View {
         TooltipSurface {
             Text(b.date.formatted(unit == .hour ? .dateTime.month().day().hour()
                                                 : .dateTime.month().day().weekday(.abbreviated)))
                 .font(.mono(11, weight: .semibold))
-            if keys.count > 1 {
-                ForEach(keys, id: \.chartKey) { k in
-                    let v = value(b, k, topModels: topModels)
-                    if v > 0 { TooltipRow(color: k.color, label: k.name, value: metric.format(v)) }
+            if let gap {
+                Text(gap.rawValue).font(.caption).foregroundStyle(.secondary)
+            } else {
+                if keys.count > 1 {
+                    ForEach(keys, id: \.chartKey) { k in
+                        let v = value(b, k, topModels: topModels)
+                        if v > 0 { TooltipRow(color: k.color, label: k.name, value: metric.format(v)) }
+                    }
+                    Divider()
                 }
-                Divider()
+                TooltipRow(color: nil, label: "合计", value: metric == .cost ? Fmt.coveredMoney(b.totals) : metric.format(scalar(b)))
+                if metric != .cost { TooltipRow(color: nil, label: "费用", value: Fmt.coveredMoney(b.totals)) }
+                if metric != .requests { TooltipRow(color: nil, label: "请求", value: "\(b.requests)") }
             }
-            TooltipRow(color: nil, label: "合计", value: metric == .cost ? Fmt.coveredMoney(b.totals) : metric.format(scalar(b)))
-            if metric != .cost { TooltipRow(color: nil, label: "费用", value: Fmt.coveredMoney(b.totals)) }
-            if metric != .requests { TooltipRow(color: nil, label: "请求", value: "\(b.requests)") }
         }
     }
 }
