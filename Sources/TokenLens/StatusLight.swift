@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// A small, flat status slit. Its dimensions stay fixed throughout the pulse.
+/// A soft mint dot with a stationary, shallow crescent along its upper-left edge.
 struct StatusDot: View {
     let active: Bool
     static let liveWindow: TimeInterval = 120
@@ -19,12 +19,18 @@ struct StatusDot: View {
     var body: some View {
         let dark = scheme == .dark
         ZStack {
-            Capsule().fill(active ? Color(hex: dark ? 0x447966 : 0x699B86)
-                                  : Color(hex: dark ? 0x636B68 : 0x929995))
-                .frame(width: 10, height: 2)
+            Circle().fill(active ? Color(hex: dark ? 0x609982 : 0x6CA38D)
+                                 : Color(hex: dark ? 0x64726B : 0x88958D))
+                .frame(width: 6, height: 6)
             if active && !reduceMotion && !motionDisabled {
-                BreathingHalo(dark: dark).frame(width: 14, height: 6)
+                BreathingHalo(dark: dark).frame(width: 8, height: 8)
             }
+            Path { path in
+                path.move(to: CGPoint(x: 1.12, y: 2.58))
+                path.addQuadCurve(to: CGPoint(x: 2.68, y: 1.07), control: CGPoint(x: 1.35, y: 1.31))
+            }
+            .stroke(.white.opacity(active ? 0.30 : 0.13), style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
+            .frame(width: 6, height: 6)
         }
         .frame(width: 16, height: 16)
         .allowsHitTesting(false)
@@ -49,9 +55,9 @@ final class HaloView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = true
-        glow.cornerRadius = 1
+        glow.cornerRadius = 3
         glow.shadowOffset = .zero
-        glow.shadowRadius = 0.8
+        glow.shadowRadius = 0.65
         glow.shadowOpacity = 0.2
         glow.opacity = 0
         layer?.addSublayer(glow)
@@ -64,8 +70,8 @@ final class HaloView: NSView {
     func configure(dark: Bool) {
         guard dark != theme else { return }
         theme = dark
-        let tint = dark ? NSColor(srgbRed: 0.45, green: 0.89, blue: 0.70, alpha: 1)
-                        : NSColor(srgbRed: 0.06, green: 0.45, blue: 0.32, alpha: 1)
+        let tint = dark ? NSColor(srgbRed: 0.53, green: 0.86, blue: 0.71, alpha: 1)
+                        : NSColor(srgbRed: 0.19, green: 0.52, blue: 0.39, alpha: 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         glow.backgroundColor = tint.cgColor
@@ -78,9 +84,9 @@ final class HaloView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         glow.contentsScale = window?.backingScaleFactor ?? 1
-        glow.bounds = CGRect(x: 0, y: 0, width: 10, height: 2)
+        glow.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
         glow.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        glow.shadowPath = CGPath(roundedRect: glow.bounds, cornerWidth: 1, cornerHeight: 1, transform: nil)
+        glow.shadowPath = CGPath(ellipseIn: glow.bounds, transform: nil)
         CATransaction.commit()
         sync()
     }

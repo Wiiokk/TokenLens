@@ -137,7 +137,7 @@ struct UsageTests {
     }
 
     @Test @MainActor func liveHaloAnimatesOnlyWhileVisibleInForeground() throws {
-        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 14, height: 6))
+        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
         view.configure(dark: true)
         let halo = try #require(view.layer?.sublayers?.first)
         view.setBreathing(visible: true, foreground: true)
@@ -152,17 +152,17 @@ struct UsageTests {
         #expect(halo.animationKeys()?.isEmpty != false)
     }
 
-    @Test @MainActor func horizontalIndicatorHasFixedPixelEdgesAtBothBackingScales() throws {
-        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 14, height: 6))
+    @Test @MainActor func dewdropHasFixedCircularEdgesAtBothBackingScales() throws {
+        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
         view.configure(dark: true)
         view.layout()
         let layer = try #require(view.layer)
         let emitter = try #require(layer.sublayers?.first)
-        #expect(emitter.frame == CGRect(x: 2, y: 2, width: 10, height: 2))
-        #expect(emitter.cornerRadius == 1 && layer.masksToBounds)
+        #expect(emitter.frame == CGRect(x: 1, y: 1, width: 6, height: 6))
+        #expect(emitter.cornerRadius == 3 && layer.masksToBounds)
         emitter.opacity = 1
         for scale in [1, 2] {
-            let width = 14 * scale, height = 6 * scale
+            let width = 8 * scale, height = 8 * scale
             let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                                 bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -170,8 +170,11 @@ struct UsageTests {
             layer.render(in: bitmap)
             let pixels = try #require(bitmap.data?.assumingMemoryBound(to: UInt8.self))
             let center = (0..<height).map { y in Int(pixels[(y * width + width / 2) * 4 + 3]) }
-            #expect(center.filter { $0 >= 190 }.count == 2 * scale)
-            #expect(center.first! < 16 && center.last! < 16)
+            let across = (0..<width).map { x in Int(pixels[((height / 2) * width + x) * 4 + 3]) }
+            #expect(center.filter { $0 >= 190 }.count == 6 * scale)
+            #expect(across.filter { $0 >= 190 }.count == 6 * scale)
+            #expect(center.first! < 35 && center.last! < 35)
+            #expect(pixels[(width * scale + scale) * 4 + 3] < 90)
             #expect(pixels[3] < 16 && pixels[(width * height - 1) * 4 + 3] < 16)
         }
     }
