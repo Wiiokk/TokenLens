@@ -1,0 +1,278 @@
+import SwiftUI
+import Charts
+
+struct SessionTimelineView: View {
+    let sessionID: String
+    let title: String
+    @Environment(UsageStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var fullSession = false
+    @ViewState private var timeline = SessionTimeline()
+    @ViewState private var selectedID: String?
+    @ViewState private var zoom: ClosedRange<Date>?
+    @ViewState private var dragStart: Date?
+    @ViewState private var dragEnd: Date?
+    @ViewState private var detail: AnalysisRecord?
+    @ViewState private var loading = true
+
+    private var requests: [AnalysisRecord] { timeline.requests }
+    private var selected: AnalysisRecord? { requests.first { $0.id == selectedID } }
+    private var domain: ClosedRange<Date> {
+        if let zoom { return zoom }
+        let first = timeline.interval.start
+        let last = max(first.addingTimeInterval(1), timeline.interval.end)
+        let pad = max(1, last.timeIntervalSince(first) * 0.02)
+        return first.addingTimeInterval(-pad)...last.addingTimeInterval(pad)
+    }
+    private var visible: [AnalysisRecord] {
+        SessionTimeline.sampled(requests.filter { domain.contains($0.event.date) })
+    }
+    private var taskID: String { "\(sessionID)|\(fullSession)|\(store.analysisGeneration)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            if loading {
+                ProgressView("正在整理完整会话记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if requests.isEmpty {
+                ContentUnavailableView("此范围没有真实请求", systemImage: "waveform.path",
+                                       description: Text("后台用量仍计入摘要；可切换完整会话查看其他时间的请求。"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        chartTitle("请求上下文", note: "淡色区域为缓存读取")
+                        contextChart.frame(height: 155)
+                        chartTitle("输出", note: "含思考 Token")
+                        outputChart.frame(height: 90)
+                        chartTitle("API 等价金额", note: "未定价请求保留缺口")
+                        costChart.frame(height: 90)
+                        HStack {
+                            Text("拖选缩放 · 点击定位 · ← → 逐请求").font(.mono(10)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button { zoomAroundSelection() } label: { Image(systemName: "plus.magnifyingglass") }
+                                .help("围绕所选请求放大（⌘+）").keyboardShortcut("+", modifiers: .command)
+                                .controlSize(.small)
+                            if zoom != nil { Button("重置缩放") { zoom = nil }.controlSize(.small) }
+                        }
+                        eventLegend
+                    }.frame(maxWidth: .infinity)
+                    selectionPanel.frame(width: 245)
+                }
+            }
+            HStack {
+                Text("\(timeline.totals.requests) 次请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
+                Spacer()
+                Text("合计 " + Fmt.tokens(timeline.totals.total) + " tok · API 等价 " + Fmt.money(timeline.totals.cost))
+            }.font(.mono(10)).foregroundStyle(.secondary)
+            if timeline.totals.estimatedTokens > 0 {
+                Text("后台/压缩中有 " + Fmt.tokens(timeline.totals.estimatedTokens) + " tok 为估算")
+                    .font(.mono(10)).foregroundStyle(Palette.warning)
+            }
+            if timeline.totals.unpriced > 0 {
+                Text("\(timeline.totals.unpriced) 条记录未定价，金额为已定价部分。").font(.mono(10)).foregroundStyle(Palette.warning)
+            }
+        }
+        .padding(20).frame(width: 900, height: 640)
+        .task(id: taskID) {
+            let result = await store.timeline(for: sessionID, fullSession: fullSession)
+            guard !Task.isCancelled else { return }
+            timeline = result
+            if !result.requests.contains(where: { $0.id == selectedID }) { selectedID = result.requests.first?.id }
+            loading = false
+        }
+        .onChange(of: fullSession) { _, _ in zoom = nil }
+        .sheet(item: $detail) { RecordDetailSheet(record: $0) }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("上下文时间轴").font(.mono(18, weight: .semibold))
+                    Text(title).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer()
+                Picker("范围", selection: $fullSession) {
+                    Text("当前筛选").tag(false)
+                    Text("完整会话").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text((fullSession ? "完整会话" : store.snapshot.range.longLabel) + " · " + (store.vendorFilter?.label ?? "全部来源")
+                 + " · " + timeline.interval.start.formatted(.dateTime.month().day().hour().minute())
+                 + " — " + timeline.interval.end.formatted(.dateTime.month().day().hour().minute()))
+                .font(.mono(10)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func chartTitle(_ title: String, note: String) -> some View {
+        HStack {
+            Text(title).font(.mono(11, weight: .semibold))
+            Text(note).font(.mono(9)).foregroundStyle(.secondary)
+            Spacer()
+        }
+    }
+
+    private var contextChart: some View {
+        Chart {
+            ForEach(visible) { r in
+                AreaMark(x: .value("时间", r.event.date), y: .value("缓存读取", r.event.cacheRead))
+                    .foregroundStyle(TokenKind.cacheRead.color.opacity(0.17))
+                LineMark(x: .value("时间", r.event.date), y: .value("上下文", r.event.promptSize))
+                    .foregroundStyle(Palette.accent).lineStyle(StrokeStyle(lineWidth: 1.7))
+                if visible.count == 1 {
+                    PointMark(x: .value("时间", r.event.date), y: .value("上下文", r.event.promptSize))
+                        .foregroundStyle(Palette.accent)
+                }
+            }
+            ForEach(timeline.compactions.filter { domain.contains($0.date) }) { c in
+                RuleMark(x: .value("压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+            cursorMarks
+        }
+        .chartXScale(domain: domain).chartYAxis { yAxis }.chartXAxis { xAxis }
+        .chartOverlay { proxy in interaction(proxy) }
+        .accessibilityLabel("请求上下文随时间变化，淡色区域表示缓存读取。使用左右按钮逐请求查看。")
+    }
+
+    private var outputChart: some View {
+        Chart {
+            ForEach(visible) { r in
+                BarMark(x: .value("时间", r.event.date), y: .value("输出", r.event.output), width: .fixed(3))
+                    .foregroundStyle(TokenKind.output.color.opacity(0.8))
+            }
+            cursorMarks
+        }.chartXScale(domain: domain).chartYAxis { yAxis }.chartXAxis { xAxis }
+            .chartOverlay { proxy in interaction(proxy) }
+    }
+
+    private var costChart: some View {
+        Chart {
+            ForEach(visible) { r in
+                if let cost = r.cost {
+                    BarMark(x: .value("时间", r.event.date), y: .value("API 等价金额", cost), width: .fixed(3))
+                        .foregroundStyle(Palette.series(4).opacity(0.8))
+                }
+            }
+            cursorMarks
+        }.chartXScale(domain: domain)
+            .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) { _ in AxisGridLine(); AxisValueLabel() } }
+            .chartXAxis { xAxis }
+            .chartOverlay { proxy in interaction(proxy) }
+    }
+
+    @ChartContentBuilder private var cursorMarks: some ChartContent {
+        if let selected, domain.contains(selected.event.date) {
+            RuleMark(x: .value("所选请求", selected.event.date)).foregroundStyle(Color.primary.opacity(0.55))
+                .lineStyle(StrokeStyle(lineWidth: 1))
+        }
+        if let start = dragStart, let end = dragEnd, start != end {
+            RectangleMark(xStart: .value("选区开始", min(start, end)), xEnd: .value("选区结束", max(start, end)))
+                .foregroundStyle(Palette.accent.opacity(0.12))
+        }
+    }
+
+    private var yAxis: some AxisContent {
+        AxisMarks(values: .automatic(desiredCount: 3)) { value in
+            AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
+            AxisValueLabel { if let n = value.as(Double.self) { Text(Fmt.compact(n)).font(.mono(9)) } }
+        }
+    }
+    private var xAxis: some AxisContent {
+        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+            AxisValueLabel(format: .dateTime.month().day().hour().minute()).font(.system(size: 8))
+        }
+    }
+
+    private func interaction(_ proxy: ChartProxy) -> some View {
+        GeometryReader { geo in
+            Rectangle().fill(.clear).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        guard let plot = proxy.plotFrame else { return }
+                        let origin = geo[plot].minX
+                        let width = geo[plot].width
+                        dragStart = proxy.value(atX: min(width, max(0, drag.startLocation.x - origin)))
+                        dragEnd = proxy.value(atX: min(width, max(0, drag.location.x - origin)))
+                    }
+                    .onEnded { drag in
+                        defer { dragStart = nil; dragEnd = nil }
+                        guard let start = dragStart, let end = dragEnd else { return }
+                        if let range = TimelineViewport.selection(start: start, end: end, dragWidth: drag.translation.width) {
+                            zoom = range
+                        } else if let nearest = requests.min(by: { abs($0.event.date.timeIntervalSince(end)) < abs($1.event.date.timeIntervalSince(end)) }) {
+                            selectedID = nearest.id
+                        }
+                    })
+        }
+    }
+
+    private var selectionPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("所选请求").font(.mono(12, weight: .semibold))
+                Spacer()
+                Button { move(-1) } label: { Image(systemName: "chevron.left") }
+                    .keyboardShortcut(.leftArrow, modifiers: []).help("上一个请求")
+                Button { move(1) } label: { Image(systemName: "chevron.right") }
+                    .keyboardShortcut(.rightArrow, modifiers: []).help("下一个请求")
+            }
+            if let r = selected {
+                Text(r.event.date.formatted(.dateTime.month().day().hour().minute().second()))
+                    .font(.mono(10)).foregroundStyle(.secondary)
+                Text(Pricing.displayName(r.event.model)).font(.mono(13, weight: .semibold)).lineLimit(2)
+                Text(r.event.project).font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
+                Divider()
+                stat("上下文", Fmt.tokens(r.event.promptSize))
+                stat("缓存占比", r.event.promptSize > 0 ? Fmt.percent(Double(r.event.cacheRead) / Double(r.event.promptSize)) : "—")
+                stat("输出（含思考）", Fmt.tokens(r.event.output))
+                stat("其中思考", Fmt.tokens(r.event.thinking))
+                stat("API 等价", RequestsPage.money(r.cost))
+                Button("查看请求详情") { detail = r }.buttonStyle(.glass).controlSize(.small)
+                Text("上下文来自每次请求的输入记录，不等同于模型上下文上限。")
+                    .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }.padding(12).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var eventLegend: some View {
+        let switches = zip(requests, requests.dropFirst()).filter { $0.event.model != $1.event.model }.map { $1 }
+        return ScrollView(.horizontal) {
+            HStack(spacing: 12) {
+                ForEach(timeline.compactions) { c in
+                    Text("压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()) + " · "
+                         + (c.preTokens > 0 ? Fmt.tokens(c.preTokens) : "未知") + " → "
+                         + (c.postTokens > 0 ? Fmt.tokens(c.postTokens) : "未知"))
+                        .foregroundStyle(Palette.warning)
+                }
+                ForEach(switches) { r in
+                    Button { selectedID = r.id; zoom = nil } label: {
+                        Text("切换 " + r.event.date.formatted(.dateTime.month().day().hour().minute()) + " · " + Pricing.displayName(r.event.model))
+                    }.buttonStyle(.plain).foregroundStyle(Palette.accent)
+                }
+                if timeline.compactions.isEmpty && switches.isEmpty {
+                    Text("此范围没有记录到压缩或模型切换").foregroundStyle(.secondary)
+                }
+            }.font(.mono(9)).padding(.vertical, 3)
+        }.scrollIndicators(.hidden)
+    }
+
+    private func stat(_ name: String, _ value: String) -> some View {
+        HStack { Text(name).foregroundStyle(.secondary); Spacer(); Text(value).monospacedDigit() }.font(.mono(10))
+    }
+    private func zoomAroundSelection() {
+        let center = selected?.event.date ?? domain.lowerBound.addingTimeInterval(domain.upperBound.timeIntervalSince(domain.lowerBound) / 2)
+        zoom = TimelineViewport.zoom(domain, around: center)
+    }
+
+    private func move(_ step: Int) {
+        guard !requests.isEmpty else { return }
+        let index = requests.firstIndex { $0.id == selectedID } ?? 0
+        let row = requests[min(requests.count - 1, max(0, index + step))]
+        selectedID = row.id
+        if !domain.contains(row.event.date) { zoom = nil }
+    }
+}

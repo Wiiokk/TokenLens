@@ -235,6 +235,8 @@ struct EventDetail: Sendable {
 }
 
 struct UsageEvent: Sendable {
+    /// Parser deduplication key, preserved through sorting and incremental refreshes.
+    var recordID: String = ""
     let date: Date
     let sessionId: String
     let project: String
@@ -296,7 +298,7 @@ struct Compaction: Sendable, Identifiable {
     /// Number of responses parsed from the same file before this line.
     var eventIndex = 0
     /// Replayed copies in continued sessions share date and size.
-    var id: String { "\(date.timeIntervalSince1970)|\(preTokens)" }
+    var id: String { "\(sessionId)|\(date.timeIntervalSince1970)|\(preTokens)" }
 }
 
 /// Claude Code's cumulative per-session usage, written as `cost-state` lines.

@@ -66,6 +66,9 @@ struct WindowAccessor: NSViewRepresentable {
             window.isOpaque = false
             window.backgroundColor = .clear
             WindowKeeper.shared.attach(window)
+            if AppPreferences.isDemo && CommandLine.arguments.contains("--demo-small") {
+                window.setContentSize(NSSize(width: 960, height: 620))
+            }
         }
         return view
     }

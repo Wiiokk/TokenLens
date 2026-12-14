@@ -1,0 +1,347 @@
+import Foundation
+
+struct CompactionKey: Hashable, Sendable {
+    let session: String
+    let date: Date
+}
+
+struct AnalysisRecord: Identifiable, Sendable {
+    let id: String
+    let event: UsageEvent
+    let cost: Double?
+    let parts: [CostPart]
+    let title: String
+
+    var modelKey: String { event.vendor.rawValue + "|" + event.model }
+    var feed: FeedItem { UsageStore.feedItem(event, index: 0, cost: cost, saved: 0) }
+}
+
+enum FlowMetric: String, CaseIterable, Identifiable, Sendable {
+    case tokens, cost
+    var id: String { rawValue }
+    var label: String { self == .tokens ? "Token" : "API 等价金额" }
+}
+
+struct FlowFilter: Equatable, Sendable {
+    var projects: Set<String>?
+    var models: Set<String>?
+    var category: CostCategory?
+    var label = ""
+    func matches(_ r: AnalysisRecord) -> Bool {
+        (projects == nil || projects!.contains(r.event.project))
+            && (models == nil || models!.contains(r.modelKey))
+            && (category == nil || category!.tokens(r.event) > 0
+                || r.parts.contains { $0.category == category && $0.amount > 0 })
+    }
+}
+
+struct FlowNode: Identifiable, Sendable {
+    let id: String
+    let column: Int
+    let label: String
+    let value: Double
+    let filter: FlowFilter
+    let category: CostCategory?
+    let members: [String]
+}
+
+struct FlowLink: Identifiable, Sendable {
+    let source: String
+    let target: String
+    var value: Double
+    let filter: FlowFilter
+    var id: String { source + "→" + target }
+}
+
+struct FlowGraph: Sendable {
+    var nodes: [FlowNode] = []
+    var links: [FlowLink] = []
+    var total = 0.0
+    var unpriced = 0
+    var recordCount = 0
+
+    static func build(records: [AnalysisRecord], metric: FlowMetric) -> FlowGraph {
+        var graph = FlowGraph()
+        graph.unpriced = records.filter { $0.cost == nil }.count
+        graph.recordCount = records.count
+        func weights(_ r: AnalysisRecord) -> [(CostCategory, Double)] {
+            metric == .tokens
+                ? CostCategory.allCases.map { ($0, Double($0.tokens(r.event))) }
+                : r.parts.map { ($0.category, $0.amount) }
+        }
+        var projectWeights: [String: Double] = [:], modelWeights: [String: Double] = [:]
+        for r in records {
+            let value = weights(r).reduce(0) { $0 + $1.1 }
+            projectWeights[r.event.project, default: 0] += value
+            modelWeights[r.modelKey, default: 0] += value
+        }
+        func ranking(_ values: [String: Double]) -> [String] {
+            values.keys.filter { values[$0, default: 0] > 0 }.sorted {
+                values[$0] == values[$1] ? $0 < $1 : values[$0, default: 0] > values[$1, default: 0]
+            }
+        }
+        let projects = ranking(projectWeights), models = ranking(modelWeights)
+        let topProjects = Set(projects.prefix(6)), topModels = Set(models.prefix(6))
+        let otherProjects = Set(projects.dropFirst(6)), otherModels = Set(models.dropFirst(6))
+        func projectID(_ key: String) -> String { topProjects.contains(key) ? "p:\(key.utf8.count):" + key : "p:other" }
+        func modelID(_ key: String) -> String { topModels.contains(key) ? "m:" + key : "m:other" }
+        var edgeValues: [String: FlowLink] = [:]
+        var categoryValues: [CostCategory: Double] = [:]
+        func add(_ source: String, _ target: String, _ value: Double, _ filter: FlowFilter) {
+            let key = source + "→" + target
+            if var old = edgeValues[key] { old.value += value; edgeValues[key] = old }
+            else { edgeValues[key] = FlowLink(source: source, target: target, value: value, filter: filter) }
+        }
+        for r in records {
+            let p = projectID(r.event.project), m = modelID(r.modelKey)
+            let ps = topProjects.contains(r.event.project) ? Set([r.event.project]) : otherProjects
+            let ms = topModels.contains(r.modelKey) ? Set([r.modelKey]) : otherModels
+            let parts = weights(r).filter { $0.1 > 0 && $0.1.isFinite }
+            let amount = parts.reduce(0) { $0 + $1.1 }
+            guard amount > 0 else { continue }
+            graph.total += amount
+            add(p, m, amount, FlowFilter(projects: ps, models: ms, label: "项目 → 模型"))
+            for (category, value) in parts {
+                categoryValues[category, default: 0] += value
+                add(m, "c:" + category.rawValue, value,
+                    FlowFilter(models: ms, category: category, label: "模型 → " + category.label))
+            }
+        }
+        func modelLabel(_ key: String) -> String {
+            guard let row = records.first(where: { $0.modelKey == key }) else { return key }
+            return Pricing.displayName(row.event.model)
+        }
+        for p in projects.prefix(6) {
+            graph.nodes.append(FlowNode(id: projectID(p), column: 0, label: p.isEmpty ? "未归属项目" : p,
+                                        value: projectWeights[p]!, filter: FlowFilter(projects: [p], label: p),
+                                        category: nil, members: [p]))
+        }
+        if !otherProjects.isEmpty {
+            graph.nodes.append(FlowNode(id: "p:other", column: 0, label: "其他项目 · \(otherProjects.count)",
+                value: otherProjects.reduce(0) { $0 + projectWeights[$1, default: 0] },
+                filter: FlowFilter(projects: otherProjects, label: "其他项目"), category: nil,
+                members: otherProjects.sorted()))
+        }
+        for m in models.prefix(6) {
+            graph.nodes.append(FlowNode(id: modelID(m), column: 1, label: modelLabel(m), value: modelWeights[m]!,
+                filter: FlowFilter(models: [m], label: modelLabel(m)), category: nil, members: [m]))
+        }
+        if !otherModels.isEmpty {
+            graph.nodes.append(FlowNode(id: "m:other", column: 1, label: "其他模型 · \(otherModels.count)",
+                value: otherModels.reduce(0) { $0 + modelWeights[$1, default: 0] },
+                filter: FlowFilter(models: otherModels, label: "其他模型"), category: nil,
+                members: otherModels.sorted()))
+        }
+        for c in CostCategory.allCases where categoryValues[c, default: 0] > 0 {
+            graph.nodes.append(FlowNode(id: "c:" + c.rawValue, column: 2, label: c.label,
+                value: categoryValues[c]!, filter: FlowFilter(category: c, label: c.label), category: c, members: []))
+        }
+        graph.links = edgeValues.values.sorted { $0.id < $1.id }
+        return graph
+    }
+}
+
+struct ChangeInsight: Sendable {
+    let project: String
+    let current: Int
+    let previous: Int
+    var delta: Int { current - previous }
+    var comparison: String {
+        guard previous > 0 else { return "新增" }
+        return String(format: "%@%.1f%%", delta >= 0 ? "+" : "", Double(delta) / Double(previous) * 100)
+    }
+}
+
+struct WeeklyReport: Sendable {
+    var interval = DateInterval()
+    var generatedAt = Date()
+    var scope = "全部来源"
+    var currency: Currency = .cny
+    var totals = Totals()
+    var previous = Totals()
+    var projects: [(name: String, tokens: Int)] = []
+    var models: [(name: String, tokens: Int)] = []
+    var sessions: [(name: String, tokens: Int)] = []
+    var days: [(date: Date, tokens: Int)] = []
+    var busiestHour: Int?
+    var hasPrevious = false
+
+    var comparison: String {
+        if !hasPrevious { return "上一时段暂无记录" }
+        guard previous.total > 0 else { return totals.total > 0 ? "新增用量" : "与上一时段持平" }
+        let delta = Double(totals.total - previous.total) / Double(previous.total) * 100
+        return String(format: "较上一等长时段 %@%.1f%%", delta >= 0 ? "+" : "", delta)
+    }
+
+    static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta],
+                      vendor: Vendor?, book: PriceBook, now: Date, calendar: Calendar = .current) -> WeeklyReport {
+        var report = WeeklyReport()
+        let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now))!
+        report.interval = DateInterval(start: start, end: now)
+        report.generatedAt = now
+        report.scope = vendor?.label ?? "全部来源"
+        report.currency = book.display
+        let previousStart = start.addingTimeInterval(-report.interval.duration)
+        var projects: [String: Int] = [:], models: [String: Int] = [:], sessions: [String: Int] = [:]
+        var days: [Date: Int] = [:], hours: [Int: Int] = [:]
+        for (i, e) in events.enumerated() where vendor == nil || e.vendor == vendor {
+            if e.date >= previousStart && e.date < start {
+                report.previous.add(e, cost: costs[i]); report.hasPrevious = true
+            }
+            guard e.date >= start && e.date < now else { continue }
+            report.totals.add(e, cost: costs[i])
+            projects[e.project, default: 0] += e.total
+            models[Pricing.displayName(e.model), default: 0] += e.total
+            sessions[e.sessionId, default: 0] += e.total
+            days[calendar.startOfDay(for: e.date), default: 0] += e.total
+            if !e.kind.isHidden { hours[calendar.component(.hour, from: e.date), default: 0] += 1 }
+        }
+        func ranked(_ values: [String: Int]) -> [(name: String, tokens: Int)] {
+            values.map { (name: $0.key, tokens: $0.value) }.sorted {
+                $0.tokens == $1.tokens ? $0.name < $1.name : $0.tokens > $1.tokens
+            }
+        }
+        report.projects = Array(ranked(projects).prefix(3))
+        report.models = Array(ranked(models).prefix(3))
+        report.sessions = Array(ranked(sessions).prefix(3)).map {
+            (name: metas[$0.name]?.title ?? "未命名会话", tokens: $0.tokens)
+        }
+        report.days = (0..<7).map {
+            let date = calendar.date(byAdding: .day, value: $0, to: start)!
+            return (date, days[date, default: 0])
+        }
+        report.busiestHour = hours.keys.sorted { hours[$0] == hours[$1] ? $0 < $1 : hours[$0]! > hours[$1]! }.first
+        return report
+    }
+}
+
+struct ReportPrivacy: Equatable {
+    var projects = false
+    var sessions = false
+    var amounts = false
+}
+
+/// Only presentation-safe strings leave this projection. Raw prompts, IDs and paths are never exported.
+struct ReportPresentation {
+    let report: WeeklyReport
+    let privacy: ReportPrivacy
+    var projectLines: [String] {
+        report.projects.enumerated().map { i, p in
+            "\(privacy.projects ? Self.safeName(p.name) : "项目 \(i + 1)") · \(Fmt.tokens(p.tokens)) tok"
+        }
+    }
+    var sessionLines: [String] {
+        report.sessions.enumerated().map { i, s in
+            "\(privacy.sessions ? Self.safeName(s.name) : "会话 \(i + 1)") · \(Fmt.tokens(s.tokens)) tok"
+        }
+    }
+    var money: String? {
+        privacy.amounts ? report.currency.symbol + String(format: "%.2f", report.totals.cost) : nil
+    }
+    static func safeName(_ text: String) -> String {
+        let name = text.contains("/") || text.contains("\\") ? (text.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent : text
+        return String(name.replacingOccurrences(of: "\n", with: " ").prefix(72))
+    }
+}
+
+struct ExplorationSnapshot: Sendable {
+    var records: [AnalysisRecord] = []
+    var tokenFlow = FlowGraph()
+    var costFlow = FlowGraph()
+    var insight: ChangeInsight?
+    var weekly = WeeklyReport()
+
+    static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta],
+                      interval: DateInterval, vendor: Vendor?, book: PriceBook, now: Date) -> ExplorationSnapshot {
+        var result = ExplorationSnapshot()
+        var current: [String: Int] = [:], previous: [String: Int] = [:]
+        let elapsedEnd = min(interval.end, now)
+        let duration = max(0, elapsedEnd.timeIntervalSince(interval.start))
+        let priorStart = interval.start.addingTimeInterval(-duration)
+        for (i, e) in events.enumerated() where vendor == nil || e.vendor == vendor {
+            if e.date >= priorStart && e.date < interval.start { previous[e.project, default: 0] += e.total }
+            guard e.date >= interval.start && e.date < elapsedEnd else { continue }
+            current[e.project, default: 0] += e.total
+            result.records.append(record(e, index: i, cost: costs[i], metas: metas, book: book))
+        }
+        let projects = Set(current.keys).union(previous.keys)
+        result.insight = projects.map {
+            ChangeInsight(project: $0, current: current[$0, default: 0], previous: previous[$0, default: 0])
+        }.filter { $0.delta != 0 }.sorted {
+            abs($0.delta) == abs($1.delta) ? $0.project < $1.project : abs($0.delta) > abs($1.delta)
+        }.first
+        result.tokenFlow = FlowGraph.build(records: result.records, metric: .tokens)
+        result.costFlow = FlowGraph.build(records: result.records, metric: .cost)
+        result.weekly = WeeklyReport.build(events: events, costs: costs, metas: metas, vendor: vendor, book: book, now: now)
+        return result
+    }
+
+    static func record(_ e: UsageEvent, index: Int, cost: Double?, metas: [String: SessionMeta], book: PriceBook) -> AnalysisRecord {
+        AnalysisRecord(id: e.recordID.isEmpty ? "fixture:\(e.sessionId):\(e.date.timeIntervalSince1970):\(index)" : e.recordID,
+                       event: e, cost: cost, parts: book.components(e) ?? [], title: metas[e.sessionId]?.title ?? "未命名会话")
+    }
+
+    func page(filter: FlowFilter?, offset: Int, limit: Int = 100) -> [AnalysisRecord] {
+        Array(records.reversed().lazy.filter { filter?.matches($0) ?? true }.dropFirst(max(0, offset)).prefix(limit))
+    }
+}
+
+struct SessionTimeline: Sendable {
+    var records: [AnalysisRecord] = []
+    var compactions: [Compaction] = []
+    var totals = Totals()
+    var interval = DateInterval()
+    var requests: [AnalysisRecord] { records.filter { !$0.event.kind.isHidden } }
+
+    static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta], compactions: [Compaction],
+                      sessionID: String, interval: DateInterval?, vendor: Vendor?, book: PriceBook) -> SessionTimeline {
+        var result = SessionTimeline()
+        for (i, e) in events.enumerated() where e.sessionId == sessionID {
+            guard (vendor == nil || e.vendor == vendor),
+                  interval.map({ e.date >= $0.start && e.date < $0.end }) ?? true else { continue }
+            result.records.append(ExplorationSnapshot.record(e, index: i, cost: costs[i], metas: metas, book: book))
+            result.totals.add(e, cost: costs[i])
+        }
+        let ownCompactions = compactions.filter { $0.sessionId == sessionID }
+        let dates = result.records.map { $0.event.date } + ownCompactions.map(\.date)
+        let start = dates.min() ?? Date()
+        result.interval = interval ?? DateInterval(start: start, end: (dates.max() ?? start).addingTimeInterval(1))
+        result.compactions = compactions.filter {
+            $0.sessionId == sessionID && $0.date >= result.interval.start && $0.date < result.interval.end
+        }
+        return result
+    }
+
+    /// Keep bucket endpoints and extrema, so peaks and troughs survive drawing reduction.
+    static func sampled(_ records: [AnalysisRecord], limit: Int = 800) -> [AnalysisRecord] {
+        guard records.count > limit, limit >= 6 else { return records }
+        let bucketSize = Int(ceil(Double(records.count) / Double(limit / 6)))
+        var output: [AnalysisRecord] = []
+        for start in stride(from: 0, to: records.count, by: bucketSize) {
+            let end = min(records.count, start + bucketSize)
+            let indices = start..<end
+            let low = indices.min { records[$0].event.promptSize < records[$1].event.promptSize }!
+            let high = indices.max { records[$0].event.promptSize < records[$1].event.promptSize }!
+            let outputPeak = indices.max { records[$0].event.output < records[$1].event.output }!
+            let costPeak = indices.max { (records[$0].cost ?? 0) < (records[$1].cost ?? 0) }!
+            for i in Set([start, low, high, outputPeak, costPeak, end - 1]).sorted() { output.append(records[i]) }
+        }
+        return output
+    }
+}
+
+
+/// Shared by pointer gestures and keyboard zoom controls.
+enum TimelineViewport {
+    static func selection(start: Date, end: Date, dragWidth: Double) -> ClosedRange<Date>? {
+        guard abs(dragWidth) > 8, abs(end.timeIntervalSince(start)) > 0.1 else { return nil }
+        return min(start, end)...max(start, end)
+    }
+    static func zoom(_ domain: ClosedRange<Date>, around date: Date) -> ClosedRange<Date> {
+        let duration = domain.upperBound.timeIntervalSince(domain.lowerBound)
+        guard duration > 0.2 else { return domain }
+        let span = duration / 2
+        let start = max(domain.lowerBound, min(date.addingTimeInterval(-span / 2), domain.upperBound.addingTimeInterval(-span)))
+        return start...start.addingTimeInterval(span)
+    }
+}

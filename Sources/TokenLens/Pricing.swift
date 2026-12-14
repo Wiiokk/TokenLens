@@ -33,6 +33,34 @@ struct PriceRule: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+enum CostCategory: String, CaseIterable, Identifiable, Sendable {
+    case input, cacheRead, cacheWrite, output, search
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .input: "新输入"
+        case .cacheRead: "缓存读取"
+        case .cacheWrite: "缓存写入"
+        case .output: "输出（含思考）"
+        case .search: "联网搜索"
+        }
+    }
+    func tokens(_ e: UsageEvent) -> Int {
+        switch self {
+        case .input: e.input
+        case .cacheRead: e.cacheRead
+        case .cacheWrite: e.cacheWrite
+        case .output: e.output
+        case .search: 0
+        }
+    }
+}
+
+struct CostPart: Sendable {
+    let category: CostCategory
+    let amount: Double
+}
+
 struct PriceBook: Sendable {
     var rules: [PriceRule]
     var usdToCny: Double
@@ -83,6 +111,10 @@ struct PriceBook: Sendable {
 
     /// Cost split by token kind plus web searches, in the display currency (sums to `cost`).
     func breakdown(_ e: UsageEvent) -> [(label: String, amount: Double)]? {
+        components(e)?.map { (label: $0.category.label, amount: $0.amount) }
+    }
+
+    func components(_ e: UsageEvent) -> [CostPart]? {
         guard let r = rule(for: e.model) else { return nil }
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
         let pin = long ? (r.longInput ?? r.input) : r.input
@@ -97,15 +129,15 @@ struct PriceBook: Sendable {
         }
         var factor = e.fast ? 2.0 : 1.0
         if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { factor *= f }
-        let parts: [(String, Double)] = [
-            (TokenKind.cacheRead.label, Double(e.cacheRead) * pread),
-            (TokenKind.cacheWrite.label, write),
-            (TokenKind.output.label, Double(e.output) * pout),
-            (TokenKind.input.label, Double(e.input) * pin),
+        let parts: [(CostCategory, Double)] = [
+            (.cacheRead, Double(e.cacheRead) * pread),
+            (.cacheWrite, write),
+            (.output, Double(e.output) * pout),
+            (.input, Double(e.input) * pin),
         ]
-        var out = parts.map { (label: $0.0, amount: convert($0.1 / 1_000_000 * factor, from: r.currency)) }
+        var out = parts.map { CostPart(category: $0.0, amount: convert($0.1 / 1_000_000 * factor, from: r.currency)) }
         if e.searches > 0 {
-            out.append((label: "联网搜索", amount: convert(Double(e.searches) * Self.searchPrice(r.vendor), from: Self.searchCurrency(r.vendor))))
+            out.append(CostPart(category: .search, amount: convert(Double(e.searches) * Self.searchPrice(r.vendor), from: Self.searchCurrency(r.vendor))))
         }
         return out
     }

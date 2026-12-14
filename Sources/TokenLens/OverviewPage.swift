@@ -4,6 +4,7 @@ import Charts
 /// Console: live strip, headline, readout, trend, model mix, request tail, context profile.
 struct OverviewPage: View {
     @Binding var page: Page
+    @Binding var showWeeklyReport: Bool
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
@@ -17,14 +18,21 @@ struct OverviewPage: View {
             ScrollView {
                 VStack(spacing: 10) {
                     providerPicker
-                    if settings.homeProvider == .chatgpt {
-                        ChatGPTUsageCard(compact: width < 720) { page = .sources }.reveal(0)
-                    } else if store.plan.active {
-                        PlanCard(status: store.plan, compact: width < 780).reveal(0)
-                    } else {
-                        GlassCard {
-                            CardHeader(title: "Claude 用量", subtitle: "未检测到订阅套餐；下方仍显示本机记录", symbol: Vendor.anthropic.symbol)
-                        }
+                    HomeAllowanceCard { page = .sources }.reveal(0)
+                    if let insight = store.exploration.insight, store.range != .all {
+                        Button {
+                            store.flowSelection = FlowFilter(projects: [insight.project], label: insight.project)
+                            page = .flow
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: insight.delta > 0 ? "arrow.up.right" : "arrow.down.right")
+                                Text("变化最大的项目 · " + (insight.project.isEmpty ? "未归属项目" : insight.project)).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Text(insight.comparison).fontWeight(.semibold).monospacedDigit()
+                                Image(systemName: "chevron.right").font(.system(size: 9))
+                            }.font(.mono(11)).padding(.horizontal, 12).padding(.vertical, 9)
+                                .background(Palette.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+                        }.buttonStyle(.plain).help("与上一等长区间比较；点击查看当前范围的关联记录")
                     }
                     if store.hasLoaded && store.eventCount == 0 {
                         NoDataCard().reveal(0)
@@ -78,6 +86,10 @@ struct OverviewPage: View {
             .pickerStyle(.segmented).frame(width: 230)
             .accessibilityLabel("首页主要显示的服务")
             Spacer(minLength: 0)
+            Button { page = .flow } label: { Label("流向", systemImage: "arrow.triangle.branch") }
+                .buttonStyle(.glass).controlSize(.small)
+            Button { showWeeklyReport = true } label: { Label("周报", systemImage: "square.and.arrow.up") }
+                .buttonStyle(.glass).controlSize(.small)
             Text("本地统计 · " + (store.vendorFilter?.label ?? "全部来源"))
                 .font(.mono(10.5)).foregroundStyle(.secondary)
             if store.vendorFilter != settings.homeProvider.vendor {
@@ -357,7 +369,7 @@ struct PlanCard: View {
                 valueColumn
             }
             .fixedSize(horizontal: false, vertical: true)
-            Text(footnote).font(.mono(10)).foregroundStyle(accountProblem ? AnyShapeStyle(Palette.warning) : AnyShapeStyle(.tertiary))
+            Text(footnote).font(.mono(10)).foregroundStyle(accountProblem ? AnyShapeStyle(Palette.warning) : AnyShapeStyle(.secondary))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .sheet(isPresented: $connecting) { ConnectClaudeSheet() }
@@ -444,7 +456,7 @@ struct PlanCard: View {
     }
 
     private var valueColumn: some View {
-        column(title: "本期价值", trailing: Fmt.span(status.period),
+        column(title: "API 等价金额对比", trailing: Fmt.span(status.period),
                big: status.monthlyPrice > 0 ? String(format: status.multiple >= 1 ? "%.1f×" : "%.2f×", status.multiple) : "—",
                basis: "订阅费",
                meter: { MeterBar(fraction: min(1, status.multiple / 30), color: Palette.series(4)) },

@@ -314,6 +314,7 @@ enum UsageLoader {
             let firstModel = file.codex?.firstModel
             for (key, raw) in rows where seen.insert(key).inserted {
                 var event = raw
+                event.recordID = key
                 // Codex records logged before the first turn_context belong to the file's first model.
                 if event.model == "gpt-unknown", let firstModel {
                     event.model = firstModel
@@ -344,8 +345,12 @@ enum UsageLoader {
         }
         let claudeFiles = cache.filter { owner[$0.key] == .claudeCode }
         let (hidden, reconciliation) = HiddenUsage.reconstruct(files: claudeFiles)
-        for (key, e) in hidden where seen.insert(key).inserted { events.append(e) }
-        events.sort { $0.date < $1.date }
+        for (key, raw) in hidden where seen.insert(key).inserted {
+            var event = raw
+            event.recordID = key
+            events.append(event)
+        }
+        events.sort { $0.date == $1.date ? $0.recordID < $1.recordID : $0.date < $1.date }
         var seenCompactions = Set<String>()
         compactions = compactions.filter { seenCompactions.insert($0.id).inserted }.sorted { $0.date < $1.date }
         var seenErrors = Set<String>()

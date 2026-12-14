@@ -17,6 +17,10 @@ struct Entry {
             MainActor.assumeIsolated { MenuBarDiagnostics.renderQuotaFixtures(to: URL(fileURLWithPath: args[i + 1])) }
             return
         }
+        if let i = args.firstIndex(of: "--render-exploration-fixtures"), i + 1 < args.count {
+            MainActor.assumeIsolated { ExplorationDiagnostics.render(to: URL(fileURLWithPath: args[i + 1])) }
+            return
+        }
         if args.contains("--sync-chat") {
             Task { @MainActor in
                 let account = ClaudeAccount()
@@ -129,6 +133,15 @@ struct Entry {
     }
 }
 
+enum AppPreferences {
+    static var isDemo: Bool {
+        CommandLine.arguments.contains("--demo") || Bundle.main.bundleIdentifier == "local.tokenlens.preview"
+    }
+    static var defaults: UserDefaults {
+        isDemo ? (UserDefaults(suiteName: "local.tokenlens.demo.preferences") ?? .standard) : .standard
+    }
+}
+
 struct TokenLensApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ViewState private var settings: AppSettings
@@ -136,8 +149,14 @@ struct TokenLensApp: App {
     @ViewState private var menuBar: MenuBarController
 
     init() {
-        let settings = AppSettings()
-        let store = UsageStore(settings: settings)
+        let demo = AppPreferences.isDemo
+        let defaults = AppPreferences.defaults
+        let settings = AppSettings(defaults: defaults)
+        if demo {
+            if CommandLine.arguments.contains("--demo-dark") { settings.theme = .dark }
+            if CommandLine.arguments.contains("--demo-light") { settings.theme = .light }
+        }
+        let store = UsageStore(settings: settings, demo: demo)
         _settings = ViewState(initialValue: settings)
         _store = ViewState(initialValue: store)
         _menuBar = ViewState(initialValue: MenuBarController(store: store, settings: settings))
@@ -149,6 +168,8 @@ struct TokenLensApp: App {
                 .environment(store)
                 .environment(settings)
                 .background(MenuBarInstaller(controller: menuBar))
+                .defaultAppStorage(AppPreferences.defaults)
+                .environment(\.motionDisabled, AppPreferences.isDemo && CommandLine.arguments.contains("--demo-reduced"))
         }
         .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
@@ -171,15 +192,15 @@ struct TokenLensApp: App {
     }
 }
 
-/// ⌘1…⌘9 jump between pages.
+/// Existing ⌘1…⌘9 shortcuts are preserved; ⌘0 opens the flow explorer.
 struct PageCommands: Commands {
-    @AppStorage("page") private var page: Page = .overview
+    @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
 
     var body: some Commands {
         CommandMenu("页面") {
             ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
                 Button(p.title) { page = p }
-                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+                    .keyboardShortcut(KeyEquivalent(Character("\((i + 1) % 10)")), modifiers: .command)
             }
         }
     }

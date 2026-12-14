@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 import Charts
 
 enum Page: String, CaseIterable, Identifiable, Hashable {
-    case overview, requests, trends, models, projects, sessions, activity, budget, sources
+    case overview, requests, trends, models, projects, sessions, activity, budget, sources, flow
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .overview: "控制台"
         case .requests: "请求流"
         case .trends: "趋势"
+        case .flow: "用量流向"
         case .models: "模型"
         case .projects: "项目"
         case .sessions: "会话"
@@ -26,6 +27,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .overview: "gauge.with.dots.needle.33percent"
         case .requests: "text.line.last.and.arrowtriangle.forward"
         case .trends: "chart.bar.xaxis"
+        case .flow: "arrow.triangle.branch"
         case .models: "cpu"
         case .projects: "folder"
         case .sessions: "bubble.left.and.text.bubble.right"
@@ -36,7 +38,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     }
 
     static let monitor: [Page] = [.overview, .requests]
-    static let analysis: [Page] = [.trends, .models, .projects, .sessions, .activity]
+    static let analysis: [Page] = [.trends, .flow, .models, .projects, .sessions, .activity]
     static let manage: [Page] = [.budget, .sources]
 }
 
@@ -108,7 +110,8 @@ struct CustomDaysEditor: View {
 struct RootView: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
-    @AppStorage("page") private var page: Page = .overview
+    @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
+    @ViewState private var showWeeklyReport = false
 
     var body: some View {
         NavigationSplitView {
@@ -129,13 +132,15 @@ struct RootView: View {
         .fontDesign(settings.codeFont ? .monospaced : .default)
         .id(settings.codeFont)
         .preferredColorScheme(settings.theme.scheme)
+        .sheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
     }
 
     @ViewBuilder private var detail: some View {
         switch page {
-        case .overview: OverviewPage(page: $page)
+        case .overview: OverviewPage(page: $page, showWeeklyReport: $showWeeklyReport)
         case .requests: RequestsPage()
         case .trends: TrendsPage()
+        case .flow: FlowPage()
         case .models: ModelsPage()
         case .projects: ProjectsPage()
         case .sessions: SessionsPage()
@@ -148,7 +153,7 @@ struct RootView: View {
     private var subtitle: String {
         guard let t = store.lastUpdated else { return "正在读取会话记录…" }
         let scope = store.vendorFilter?.label ?? "全部来源"
-        return "\(scope) · \(Fmt.span(store.snapshot.interval)) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
+        return (AppPreferences.isDemo ? "合成预览 · " : "") + "\(scope) · \(Fmt.span(store.snapshot.interval)) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -179,6 +184,8 @@ struct RootView: View {
 
         ToolbarItem(placement: .primaryAction) {
             Menu {
+                Button("生成用量周报…") { showWeeklyReport = true }
+                Divider()
                 Button("导出请求流 (CSV)…") { export(store.csvRequests(), name: "TokenLens-请求") }
                 Button("导出当前会话列表 (CSV)…") { export(store.csvSessions(), name: "TokenLens-会话") }
                 Button("导出按\(store.snapshot.unit == .hour ? "小时" : "天")明细 (CSV)…") {

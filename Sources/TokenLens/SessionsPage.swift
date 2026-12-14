@@ -154,9 +154,11 @@ struct SessionInspector: View {
     let row: SessionRow
     @Environment(UsageStore.self) private var store
     @ViewState private var hovered: Date?
+    @ViewState private var showTimeline = false
+    @ViewState private var timeline = SessionTimeline()
 
     var body: some View {
-        let requests = store.requests(for: row.id)
+        let requests = SessionTimeline.sampled(timeline.requests, limit: 120).map { (event: $0.event, cost: $0.cost) }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -169,10 +171,10 @@ struct SessionInspector: View {
                 }
 
                 HStack(spacing: 10) {
-                    inspectorStat("Token", Fmt.tokens(row.tokens))
-                    inspectorStat("费用", Fmt.money(row.cost))
-                    inspectorStat("请求", "\(row.requests)")
-                    inspectorStat("命中率", Fmt.percent(row.totals.hitRate))
+                    inspectorStat("Token", Fmt.tokens(timeline.totals.total))
+                    inspectorStat("API 等价", Fmt.money(timeline.totals.cost))
+                    inspectorStat("请求", "\(timeline.totals.requests)")
+                    inspectorStat("命中率", Fmt.percent(timeline.totals.hitRate))
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -180,7 +182,7 @@ struct SessionInspector: View {
                     GeometryReader { geo in
                         HStack(spacing: 2) {
                             ForEach(TokenKind.allCases) { k in
-                                let share = row.totals.share(k)
+                                let share = timeline.totals.share(k)
                                 if share > 0 {
                                     RoundedRectangle(cornerRadius: 3).fill(k.color)
                                         .frame(width: max(3, (geo.size.width - 6) * share))
@@ -194,14 +196,14 @@ struct SessionInspector: View {
                             Swatch(color: k.color, size: 8)
                             Text(k.label).font(.mono(11))
                             Spacer()
-                            Text(Fmt.tokens(row.totals.value(k))).font(.mono(11, weight: .medium).monospacedDigit())
+                            Text(Fmt.tokens(timeline.totals.value(k))).font(.mono(11, weight: .medium).monospacedDigit())
                         }
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("细节").font(.mono(12, weight: .semibold))
-                    let t = row.totals
+                    let t = timeline.totals
                     detail("思考", t.thinking > 0 ? Fmt.tokens(t.thinking) + " · 占输出 " + Fmt.percent(t.thinkingShare) : "—")
                     detail("平均耗时", t.latencyCount > 0 ? String(format: "%.1fs · %d tok/s", t.avgLatency, Int(t.outputSpeed)) : "—")
                     detail("联网调用", t.webCalls > 0 ? "\(t.webCalls) 次" : "—")
@@ -227,11 +229,19 @@ struct SessionInspector: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("每次请求的 Token").font(.mono(12, weight: .semibold))
+                    HStack {
+                        Text("请求上下文").font(.mono(12, weight: .semibold))
+                        Spacer()
+                        Button("展开时间轴") { showTimeline = true }.controlSize(.small)
+                    }
+                    Text("当前时间与来源筛选 · 后台用量不进入上下文曲线")
+                        .font(.mono(9)).foregroundStyle(.secondary)
                     Chart(requests.indices, id: \.self) { i in
                         let e = requests[i].event
-                        BarMark(x: .value("时间", e.date), y: .value("Token", e.total), width: .fixed(3))
-                            .foregroundStyle(e.kind.isHidden ? Palette.warning : e.vendor.color)
+                        if !e.kind.isHidden {
+                            BarMark(x: .value("时间", e.date), y: .value("上下文", e.promptSize), width: .fixed(3))
+                                .foregroundStyle(e.vendor.color)
+                        }
                     }
                     .chartXAxis {
                         AxisMarks(values: .automatic(desiredCount: 3)) { _ in
@@ -271,6 +281,12 @@ struct SessionInspector: View {
             }
             .padding(16)
         }
+        .task(id: "\(row.id)|\(store.analysisGeneration)") {
+            let result = await store.timeline(for: row.id, fullSession: false)
+            guard !Task.isCancelled else { return }
+            timeline = result
+        }
+        .sheet(isPresented: $showTimeline) { SessionTimelineView(sessionID: row.id, title: row.title) }
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

@@ -214,6 +214,7 @@ struct Pulse: Sendable {
 }
 
 private struct BuildOutput: Sendable {
+    var exploration: ExplorationSnapshot
     var snapshot: Snapshot
     var week: [Bucket]
     var today: Totals
@@ -287,6 +288,9 @@ final class UsageStore {
 
     private(set) var range: TimeRange = .month
     private(set) var vendorFilter: Vendor?
+    private(set) var exploration = ExplorationSnapshot()
+    private(set) var analysisGeneration = 0
+    var flowSelection: FlowFilter?
     private(set) var snapshot = Snapshot()
     private(set) var today = Totals()
     private(set) var scopedToday = Totals()
@@ -346,11 +350,30 @@ final class UsageStore {
     @ObservationIgnored private var lastReload = Date.distantPast
     @ObservationIgnored private var buildGeneration = 0
 
-    init(settings: AppSettings) {
+    @ObservationIgnored private let demo: Bool
+
+    init(settings: AppSettings, demo: Bool = false) {
+        self.demo = demo
         self.settings = settings
         selectedHomeProvider = settings.homeProvider
         vendorFilter = settings.homeProvider.vendor
         settings.onChange = { [weak self] in self?.settingsChanged() }
+        if demo {
+            let fixture = ExplorationDiagnostics.fixture(now: .now)
+            events = CommandLine.arguments.contains("--demo-empty") ? [] : fixture.events
+            metas = fixture.metas
+            compactions = fixture.compactions
+            detectedPlan = .pro
+            codexQuota = CodexQuota(observedAt: .now, planType: "pro", windows: [
+                .init(id: "primary", usedPercent: 36, minutes: 300, resetsAt: .now.addingTimeInterval(7200)),
+                .init(id: "secondary", usedPercent: 58, minutes: 10080, resetsAt: .now.addingTimeInterval(260000))])
+            eventCount = events.count
+            hasLoaded = true
+            lastUpdated = .now
+            recost()
+            Task { await rebuildNow(animated: false) }
+            return
+        }
         Task {
             await reload()
             await settings.refreshRateIfStale()
@@ -422,6 +445,7 @@ final class UsageStore {
 
     /// Reads every source again from scratch and asks claude.ai for changed conversations.
     func rescan() async {
+        if demo { await rebuildNow(animated: false); return }
         guard !isRescanning else { return }
         isRescanning = true
         defer { isRescanning = false }
@@ -439,6 +463,7 @@ final class UsageStore {
             vendorFilter = selectedHomeProvider.vendor
             revision += 1
         }
+        if demo { recost(); rebuild(animated: false); return }
         scheduleTimer()
         if loadConfig != lastConfig && hasLoaded {
             startWatching()
@@ -487,6 +512,7 @@ final class UsageStore {
     }
 
     func reload() async {
+        if demo { await rebuildNow(animated: false); return }
         guard !isLoading else { reloadPending = true; return }
         isLoading = true
         lastReload = .now
@@ -554,7 +580,7 @@ final class UsageStore {
         if first { revision += 1 }
         await rebuildNow(animated: first)
         hasLoaded = true
-        settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey)
+        if !demo { settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey) }
     }
 
     /// Turns percentages read off Claude's usage page into limit sizes, from the current windows' usage.
@@ -637,7 +663,8 @@ final class UsageStore {
                                                range: .today, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             let scopedMonth = range == .month ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings,
                                                metas: [:], range: .month, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
-            return BuildOutput(snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
+            return BuildOutput(exploration: ExplorationSnapshot.build(events: events, costs: costs, metas: metas,
+                                interval: snap.interval, vendor: vendor, book: book, now: now), snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
                                month: UsageStore.budget(events: events, costs: costs, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
                                                        vendor: vendor, now: now),
@@ -646,6 +673,9 @@ final class UsageStore {
         }.value
         guard generation == buildGeneration else { return }
         let apply = {
+            self.exploration = output.exploration
+            if self.demo { self.exploration.weekly.scope += " · 合成演示" }
+            self.analysisGeneration += 1
             self.snapshot = output.snapshot
             self.lastWeek = output.week
             self.today = output.today
@@ -664,6 +694,14 @@ final class UsageStore {
     /// Every request of one session, oldest first, with its cost.
     func requests(for sessionId: String) -> [(event: UsageEvent, cost: Double?)] {
         zip(events, costs).filter { $0.0.sessionId == sessionId }.map { ($0.0, $0.1) }
+    }
+
+    func timeline(for sessionID: String, fullSession: Bool) async -> SessionTimeline {
+        let input = (events, costs, metas, compactions, fullSession ? nil : snapshot.interval, vendorFilter, settings.priceBook)
+        return await Task.detached(priority: .userInitiated) {
+            SessionTimeline.build(events: input.0, costs: input.1, metas: input.2, compactions: input.3,
+                                  sessionID: sessionID, interval: input.4, vendor: input.5, book: input.6)
+        }.value
     }
 
     func filePath(for sessionId: String) -> String? { metas[sessionId]?.file }
@@ -943,19 +981,20 @@ final class UsageStore {
                                      compactions: [Compaction], errors: [ApiError],
                                      metas: [String: SessionMeta], vendor: Vendor?) {
         let interval = s.interval
-        let meta = Dictionary(compactions.map { ($0.date, $0) }, uniquingKeysWith: { a, _ in a })
-        var rows: [Date: CompactionRow] = [:]
+        let meta = Dictionary(compactions.map { (CompactionKey(session: $0.sessionId, date: $0.date), $0) }, uniquingKeysWith: { a, _ in a })
+        var rows: [CompactionKey: CompactionRow] = [:]
         for (i, e) in events.enumerated() where (e.kind == .compaction || e.kind == .compactionEstimate)
             && e.date >= interval.start && e.date < interval.end && (vendor == nil || e.vendor == vendor) {
-            let c = meta[e.date]
-            let prev = rows[e.date]
+            let key = CompactionKey(session: e.sessionId, date: e.date)
+            let c = meta[key]
+            let prev = rows[key]
             let title = metas[e.sessionId]?.title ?? metas[e.sessionId]?.firstPrompt ?? "未命名会话"
-            rows[e.date] = CompactionRow(id: "\(e.date.timeIntervalSince1970)", date: e.date, sessionId: e.sessionId,
+            rows[key] = CompactionRow(id: "\(e.sessionId)|\(e.date.timeIntervalSince1970)", date: e.date, sessionId: e.sessionId,
                                          title: title, project: e.project, trigger: c?.trigger ?? "auto",
                                          preTokens: c?.preTokens ?? 0, postTokens: c?.postTokens ?? 0,
                                          durationMs: c?.durationMs ?? 0, tokens: (prev?.tokens ?? 0) + e.total,
                                          cost: (prev?.cost ?? 0) + (costs[i] ?? 0),
-                                         estimated: e.kind == .compactionEstimate)
+                                         estimated: (prev?.estimated ?? false) || e.kind == .compactionEstimate)
         }
         s.compactions = rows.values.sorted { $0.date > $1.date }
 
@@ -1007,7 +1046,8 @@ final class UsageStore {
         let hi = events.partitioningIndex { $0.date >= s.interval.end }
 
         if range != .all && !light {
-            let prevStart = s.interval.start.addingTimeInterval(-s.interval.duration)
+            let elapsed = max(0, min(s.interval.end, now).timeIntervalSince(s.interval.start))
+            let prevStart = s.interval.start.addingTimeInterval(-elapsed)
             let plo = events.partitioningIndex { $0.date >= prevStart }
             var p = Totals()
             for i in plo..<lo where vendor == nil || events[i].vendor == vendor {
