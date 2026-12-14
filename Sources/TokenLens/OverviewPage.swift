@@ -445,7 +445,7 @@ struct PlanCard: View {
         }
         let detail = w.map { Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" } ?? idle
         let remaining = w?.end.map { "剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) }
-        return column(title: title, trailing: reset, big: share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? "—%",
+        return column(title: title, trailing: reset, big: share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? "—",
                       basis: basis, meter: {
             if let share {
                 MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))

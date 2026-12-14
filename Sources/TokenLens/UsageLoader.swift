@@ -9,6 +9,9 @@ struct CodexState: Sendable {
     var firstModel: String?
     var providerHint: Vendor = .openai
     var quota: CodexQuota?
+    var currentTurnID: String?
+    var currentThreadID: String?
+    var currentContextWindow: Int?
 }
 
 /// Everything parsed out of one transcript file. Transcripts are append-only JSONL,
@@ -24,6 +27,7 @@ struct FileParse: Sendable {
     var titles: [String: String] = [:]
     var prompts: [String: String] = [:]
     var codex: CodexState?
+    var execution = ExecutionLedger()
     var claude: ClaudeState?
     var harness: HarnessState?
     var compactions: [Compaction] = []
@@ -203,6 +207,7 @@ enum SourceLocator {
 }
 
 struct LoadResult: Sendable {
+    var execution = ExecutionLedger()
     var events: [UsageEvent]
     var metas: [String: SessionMeta]
     var cache: [String: FileParse]
@@ -300,11 +305,13 @@ enum UsageLoader {
         var perClient: [Client: (files: Int, events: Int, today: Int, latest: Date?)] = [:]
         var perLocation: [String: (files: Int, events: Int, latest: Date?)] = [:]
         let startOfToday = Calendar.current.startOfDay(for: .now)
+        var execution = ExecutionLedger()
         var compactions: [Compaction] = []
         var errors: [ApiError] = []
         var limitHits: [LimitHit] = []
         for path in cache.keys.sorted() {
             let file = cache[path]!
+            execution.merge(file.execution)
             let client = owner[path] ?? .claudeCode
             var stat = perClient[client] ?? (0, 0, 0, nil)
             stat.files += 1
@@ -377,13 +384,13 @@ enum UsageLoader {
         limitHits = limitHits.filter { seenHits.insert("\($0.type)|\($0.resetsAt.timeIntervalSince1970)").inserted }
             .sorted { $0.date < $1.date }
         let plan = config.claudeEnabled ? ClaudePlan.detect() : .api
-        return LoadResult(events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
+        return LoadResult(execution: execution, events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
                           errors: errors, limitHits: limitHits, plan: plan,
                           codexQuota: CodexQuota.latest(cache.values.compactMap { $0.codex?.quota }),
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
                           reconciliation: reconciliation,
-                          signature: signature + "|\(limitHits.count)")
+                          signature: signature + "|\(limitHits.count)|" + execution.fingerprint)
     }
 
     /// Reuses, extends or re-reads one file's parse.
@@ -799,6 +806,7 @@ enum CodexParser {
     private static let contextMark = Data(#""turn_context""#.utf8)
     private static let metaMark = Data(#""session_meta""#.utf8)
     private static let userMark = Data(#""role":"user""#.utf8)
+    private static let executionMarks = ["task_started", "task_complete", "turn_aborted", "item_completed", "compacted"].map { Data($0.utf8) }
 
     static func parse(_ data: Data, into out: inout FileParse) {
         let (isoFrac, iso) = UsageLoader.makeISO()
@@ -827,17 +835,24 @@ enum CodexParser {
             let isContext = !isRecord && !isCount && line.has(contextMark)
             let isMeta = !isRecord && !isCount && !isContext && line.has(metaMark)
             let isUser = !isRecord && !isCount && !isContext && !isMeta && line.has(userMark)
-            guard isRecord || isCount || isContext || isMeta || isUser,
+            let isExecution = executionMarks.contains { line.has($0) }
+            guard isRecord || isCount || isContext || isMeta || isUser || isExecution,
                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let payload = obj["payload"] as? [String: Any]
             else { continue }
             let type = obj["type"] as? String
+            let parsedDate = (obj["timestamp"] as? String).flatMap { isoFrac.date(from: $0) ?? iso.date(from: $0) }
+            if let type, let date = parsedDate {
+                ExecutionParser.consume(type: type, payload: payload, date: date, state: &st, ledger: &out.execution)
+            }
 
             if type == "session_meta" {
                 // Forked files repeat the parent's meta after their own; the first one is this file's.
                 if st.sessionId == nil { st.sessionId = payload["id"] as? String ?? payload["session_id"] as? String }
                 if st.cwd == nil { st.cwd = payload["cwd"] as? String }
-                if let p = payload["model_provider"] as? String {
+                if out.execution.threads[st.sessionId ?? ""] != nil,
+                   (payload["id"] as? String ?? payload["session_id"] as? String) == st.sessionId,
+                   let p = payload["model_provider"] as? String {
                     st.providerHint = p.lowercased().contains("deepseek") ? .deepseek : (p == "openai" ? .openai : .other)
                 }
                 continue
@@ -862,9 +877,14 @@ enum CodexParser {
             if type == "token_usage_record" {
                 out.hasRecords = true
                 guard let u = payload["usage"] as? [String: Any],
-                      let sid = payload["session_id"] as? String ?? payload["thread_id"] as? String ?? st.sessionId,
-                      let event = usageEvent(u, date: date, sid: sid)
+                      // session_id may identify the root conversation while thread_id owns
+                      // this response. Match execution activities and context to that owner.
+                      let sid = payload["thread_id"] as? String ?? payload["session_id"] as? String ?? st.sessionId,
+                      var event = usageEvent(u, date: date, sid: sid)
                 else { continue }
+                event.turnID = payload["turn_id"] as? String
+                event.rootTurnID = payload["root_turn_id"] as? String
+                event.contextWindow = event.turnID.flatMap { out.execution.turns[$0]?.contextLimit } ?? st.currentContextWindow
                 let rid = payload["response_id"] as? String ?? "\(sid)#\(ts)#\(obj["ordinal"] ?? "unknown")"
                 out.events.append(("cx|" + rid, event))
             } else if type == "event_msg", isCount, payload["type"] as? String == "token_count",

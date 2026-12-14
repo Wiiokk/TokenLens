@@ -21,6 +21,14 @@ struct Entry {
             MainActor.assumeIsolated { ExplorationDiagnostics.render(to: URL(fileURLWithPath: args[i + 1])) }
             return
         }
+        if args.contains("--audit-execution") {
+            MainActor.assumeIsolated { ExecutionDiagnostics.audit() }
+            return
+        }
+        if let i = args.firstIndex(of: "--render-execution-fixtures"), i + 1 < args.count {
+            MainActor.assumeIsolated { ExecutionDiagnostics.render(to: URL(fileURLWithPath: args[i + 1])) }
+            return
+        }
         if args.contains("--sync-chat") {
             Task { @MainActor in
                 let account = ClaudeAccount()
@@ -199,8 +207,12 @@ struct PageCommands: Commands {
     var body: some Commands {
         CommandMenu("页面") {
             ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
-                Button(p.title) { page = p }
-                    .keyboardShortcut(KeyEquivalent(Character("\((i + 1) % 10)")), modifiers: .command)
+                if p == .execution {
+                    Button(p.title) { page = p }.keyboardShortcut("e", modifiers: [.command, .shift])
+                } else {
+                    Button(p.title) { page = p }
+                        .keyboardShortcut(KeyEquivalent(Character("\((i + 1) % 10)")), modifiers: .command)
+                }
             }
         }
     }

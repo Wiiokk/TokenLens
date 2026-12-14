@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 import Charts
 
 enum Page: String, CaseIterable, Identifiable, Hashable {
-    case overview, requests, trends, models, projects, sessions, activity, budget, sources, flow
+    case overview, requests, trends, models, projects, sessions, activity, budget, sources, flow, execution
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .overview: "控制台"
         case .requests: "请求流"
         case .trends: "趋势"
+        case .execution: "执行分析"
         case .flow: "用量流向"
         case .models: "模型"
         case .projects: "项目"
@@ -27,6 +28,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .overview: "gauge.with.dots.needle.33percent"
         case .requests: "text.line.last.and.arrowtriangle.forward"
         case .trends: "chart.bar.xaxis"
+        case .execution: "chart.bar.doc.horizontal"
         case .flow: "arrow.triangle.branch"
         case .models: "cpu"
         case .projects: "folder"
@@ -38,7 +40,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     }
 
     static let monitor: [Page] = [.overview, .requests]
-    static let analysis: [Page] = [.trends, .flow, .models, .projects, .sessions, .activity]
+    static let analysis: [Page] = [.trends, .flow, .execution, .models, .projects, .sessions, .activity]
     static let manage: [Page] = [.budget, .sources]
 }
 
@@ -110,6 +112,8 @@ struct CustomDaysEditor: View {
 struct RootView: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionDisabled) private var motionDisabled
     @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
     @ViewState private var showWeeklyReport = false
 
@@ -133,6 +137,12 @@ struct RootView: View {
         .id(settings.codeFont)
         .preferredColorScheme(settings.theme.scheme)
         .sheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
+        .transaction { transaction in
+            if reduceMotion || motionDisabled {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
     }
 
     @ViewBuilder private var detail: some View {
@@ -141,6 +151,7 @@ struct RootView: View {
         case .requests: RequestsPage()
         case .trends: TrendsPage()
         case .flow: FlowPage()
+        case .execution: ExecutionPage()
         case .models: ModelsPage()
         case .projects: ProjectsPage()
         case .sessions: SessionsPage()

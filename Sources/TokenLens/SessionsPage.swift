@@ -155,6 +155,7 @@ struct SessionInspector: View {
     @Environment(UsageStore.self) private var store
     @ViewState private var hovered: Date?
     @ViewState private var showTimeline = false
+    @ViewState private var showExecution = false
     @ViewState private var timeline = SessionTimeline()
 
     var body: some View {
@@ -175,6 +176,12 @@ struct SessionInspector: View {
                     inspectorStat("API 等价", Fmt.money(timeline.totals.cost))
                     inspectorStat("请求", "\(timeline.totals.requests)")
                     inspectorStat("命中率", Fmt.percent(timeline.totals.hitRate))
+                }
+
+                if row.client == .codex {
+                    Button { showExecution = true } label: {
+                        Label("执行乐谱与协作", systemImage: "chart.bar.doc.horizontal")
+                    }.buttonStyle(.glass).controlSize(.small)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -287,6 +294,7 @@ struct SessionInspector: View {
             timeline = result
         }
         .sheet(isPresented: $showTimeline) { SessionTimelineView(sessionID: row.id, title: row.title) }
+        .sheet(isPresented: $showExecution) { ExecutionSessionView(sessionID: row.id) }
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

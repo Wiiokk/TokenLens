@@ -237,6 +237,9 @@ struct EventDetail: Sendable {
 struct UsageEvent: Sendable {
     /// Parser deduplication key, preserved through sorting and incremental refreshes.
     var recordID: String = ""
+    var turnID: String? = nil
+    var rootTurnID: String? = nil
+    var contextWindow: Int? = nil
     let date: Date
     let sessionId: String
     let project: String

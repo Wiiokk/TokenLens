@@ -214,6 +214,7 @@ struct Pulse: Sendable {
 }
 
 private struct BuildOutput: Sendable {
+    var execution: ExecutionSnapshot
     var exploration: ExplorationSnapshot
     var snapshot: Snapshot
     var week: [Bucket]
@@ -288,6 +289,8 @@ final class UsageStore {
 
     private(set) var range: TimeRange = .month
     private(set) var vendorFilter: Vendor?
+    private(set) var execution = ExecutionSnapshot()
+    @ObservationIgnored private var executionLedger = ExecutionLedger()
     private(set) var exploration = ExplorationSnapshot()
     private(set) var analysisGeneration = 0
     var flowSelection: FlowFilter?
@@ -362,6 +365,7 @@ final class UsageStore {
             let fixture = ExplorationDiagnostics.fixture(now: .now)
             events = CommandLine.arguments.contains("--demo-empty") ? [] : fixture.events
             metas = fixture.metas
+            executionLedger = ExecutionDiagnostics.fixture(events: &events)
             compactions = fixture.compactions
             detectedPlan = .pro
             codexQuota = CodexQuota(observedAt: .now, planType: "pro", windows: [
@@ -546,6 +550,7 @@ final class UsageStore {
         signature = fingerprint
 
         events = result.events
+        executionLedger = result.execution
         metas = result.metas
         eventCount = result.events.count
         compactions = result.compactions
@@ -637,6 +642,7 @@ final class UsageStore {
                          PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
                                   at: settings.planCalibratedAt), billingDay, UsageStore.officialUsage(account.usage, samples: planSamples))
         let samples = planSamples
+        let ledger = executionLedger
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             let now = Date()
@@ -663,7 +669,7 @@ final class UsageStore {
                                                range: .today, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             let scopedMonth = range == .month ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings,
                                                metas: [:], range: .month, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
-            return BuildOutput(exploration: ExplorationSnapshot.build(events: events, costs: costs, metas: metas,
+            return BuildOutput(execution: ExecutionSnapshot.build(ledger: ledger, events: events, costs: costs, interval: snap.interval, vendor: vendor), exploration: ExplorationSnapshot.build(events: events, costs: costs, metas: metas,
                                 interval: snap.interval, vendor: vendor, book: book, now: now), snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
                                month: UsageStore.budget(events: events, costs: costs, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
@@ -673,6 +679,7 @@ final class UsageStore {
         }.value
         guard generation == buildGeneration else { return }
         let apply = {
+            self.execution = output.execution
             self.exploration = output.exploration
             if self.demo { self.exploration.weekly.scope += " · 合成演示" }
             self.analysisGeneration += 1
@@ -689,6 +696,19 @@ final class UsageStore {
             self.appliedRevision = wanted
         }
         if animated { withAnimation(.spring(response: 0.5, dampingFraction: 0.86), apply) } else { apply() }
+    }
+
+    /// Scope an immutable snapshot off the UI thread; callers discard cancelled results.
+    func executionSnapshot(for sessionID: String, fullSession: Bool = false) async -> ExecutionSnapshot {
+        if fullSession {
+            let input = (executionLedger, events, costs, vendorFilter)
+            return await Task.detached(priority: .userInitiated) {
+                ExecutionSnapshot.build(ledger: input.0, events: input.1, costs: input.2,
+                    interval: DateInterval(start: .distantPast, end: .distantFuture), vendor: input.3).scoped(to: sessionID)
+            }.value
+        }
+        let snapshot = execution
+        return await Task.detached(priority: .userInitiated) { snapshot.scoped(to: sessionID) }.value
     }
 
     /// Every request of one session, oldest first, with its cost.

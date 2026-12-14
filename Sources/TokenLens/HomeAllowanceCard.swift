@@ -1,95 +1,224 @@
 import SwiftUI
 
-/// A quiet status strip; full account controls appear only on explicit expansion.
+/// One shared allowance surface, using the original Claude card's type, icon and spacing.
+/// Expanding adds context and controls; the percentages and meters are never duplicated.
 struct HomeAllowanceCard: View {
     let showSources: () -> Void
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
+    @Environment(\.openSettings) private var openSettings
     @ViewState private var expanded = false
+    @ViewState private var connecting = false
+    @ViewState private var calibrating = false
+
+    private var isChatGPT: Bool { settings.homeProvider == .chatgpt }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            GlassCard(padding: 10, spacing: 10) {
-                HStack(alignment: .center, spacing: 16) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 22) { windows(now: context.date) }
-                        VStack(alignment: .leading, spacing: 10) { windows(now: context.date) }
-                    }
-                    Spacer(minLength: 0)
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Text(sourceNote(now: context.date)).font(.mono(9)).foregroundStyle(.secondary)
-                            .lineLimit(1).help(sourceNote(now: context.date))
-                        HStack(spacing: 12) {
-                            Button { expanded.toggle() } label: {
-                                Label(expanded ? "收起" : "额度详情", systemImage: expanded ? "chevron.up" : "chevron.down")
-                            }.font(.mono(10)).buttonStyle(.plain)
-                            Button { Task { await store.reload() } } label: { Image(systemName: "arrow.clockwise") }
-                                .buttonStyle(.plain).disabled(store.isLoading).help("刷新本机记录")
-                                .accessibilityLabel("刷新额度记录")
-                        }
-                    }.fixedSize(horizontal: true, vertical: false)
-                }
+            GlassCard(padding: 12, spacing: 9) {
+                header(now: context.date)
+                quotaRows(now: context.date)
                 if expanded {
-                    Divider()
-                    if settings.homeProvider == .chatgpt {
-                        ChatGPTUsageCard(compact: true, showSources: showSources)
-                    } else if store.plan.active {
-                        PlanCard(status: store.plan, compact: true)
-                    }
+                    Divider().opacity(0.5)
+                    details
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
+        .sheet(isPresented: $connecting) { ConnectClaudeSheet() }
+        .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: store.plan) }
     }
 
-    @ViewBuilder private func windows(now: Date) -> some View {
-        if settings.homeProvider == .chatgpt {
+    private func header(now: Date) -> some View {
+        CardHeader(title: isChatGPT ? "ChatGPT 额度" : "Claude 套餐",
+                   symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
+            HStack(spacing: 12) {
+                Text(sourceNote(now: now)).font(.mono(9.5)).foregroundStyle(.secondary)
+                    .lineLimit(1).help(sourceNote(now: now))
+                Button { expanded.toggle() } label: {
+                    Label(expanded ? "收起" : "详情", systemImage: expanded ? "chevron.up" : "chevron.down")
+                }.font(.mono(10)).buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "收起额度详情" : "展开额度详情")
+                Button { Task { await store.reload() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.plain).disabled(store.isLoading).help("刷新本机记录")
+                    .accessibilityLabel("刷新额度记录")
+            }
+        }
+    }
+
+    @ViewBuilder private func quotaRows(now: Date) -> some View {
+        if isChatGPT {
             if settings.codexEnabled, let quota = store.codexQuota, !quota.windows.isEmpty {
-                ForEach(quota.windows) { window in
-                    let expired = window.expired(at: now)
-                    windowStrip(window.label, share: expired ? nil : window.fraction,
-                        detail: expired ? "窗口到期 · 等待新读数" : window.resetsAt.map { "重置 " + PlanCard.resetText($0) } ?? "未返回重置时间",
-                        expired: expired)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 20) {
+                        ForEach(quota.windows) { codexWindow($0, now: now).frame(minWidth: 220) }
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(quota.windows) { codexWindow($0, now: now) }
+                    }
                 }
             } else {
-                HStack(spacing: 12) {
-                    Text(settings.codexEnabled ? "暂无官方额度快照" : "Codex 数据源已关闭").font(.mono(11)).foregroundStyle(.secondary)
-                    Button("检查数据源", action: showSources).controlSize(.small)
-                }
+                emptyState(settings.codexEnabled ? "暂无官方额度快照" : "Codex 数据源已关闭")
             }
         } else if store.plan.active {
-            claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now)
-            claudeWindow("每周额度", store.plan.week, resetKnown: store.plan.weekResetKnown, now: now)
-        } else {
-            Text("未检测到订阅套餐 · 下方为本机用量").font(.mono(11)).foregroundStyle(.secondary)
-        }
-    }
-
-    private func windowStrip(_ title: String, share: Double?, detail: String, expired: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Text(title).font(.mono(10)).foregroundStyle(.secondary)
-                Text(expired ? "待更新" : share.map { Fmt.percent($0, digits: 0) } ?? "—")
-                    .font(.mono(16, weight: .semibold)).monospacedDigit()
-                if share != nil { Text("已用").font(.mono(9)).foregroundStyle(.secondary) }
-                MeterBar(fraction: share ?? 0, color: expired ? .secondary : (share ?? 0) >= 0.9 ? Palette.critical : (share ?? 0) >= 0.7 ? Palette.warning : Palette.accent, height: 3)
-                    .frame(width: 64).opacity(share == nil ? 0.3 : 1).accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 20) {
+                    claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now).frame(minWidth: 220)
+                    claudeWindow("每周额度", store.plan.week, resetKnown: store.plan.weekResetKnown, now: now).frame(minWidth: 220)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now)
+                    claudeWindow("每周额度", store.plan.week, resetKnown: store.plan.weekResetKnown, now: now)
+                }
             }
-            Text(detail).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1)
-        }.fixedSize(horizontal: true, vertical: false)
+        } else {
+            emptyState("未检测到订阅套餐 · 下方仍显示本机用量")
+        }
     }
 
-    private func sourceNote(now: Date) -> String {
-        if settings.homeProvider == .chatgpt {
-            guard settings.codexEnabled, let quota = store.codexQuota else { return "未知不等于 0%" }
-            return (quota.stale(at: now) ? "读数较旧 · " : "官方快照 · ") + LiveStrip.ago(now.timeIntervalSince(quota.observedAt))
+    private func emptyState(_ text: String) -> some View {
+        HStack(spacing: 12) {
+            Text(text).font(.mono(11)).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button("检查数据源", action: showSources).controlSize(.small)
         }
-        return store.plan.plan.label
+    }
+
+    private func windowStrip(_ title: String, share: Double?, basis: String, reset: String,
+                             extra: String? = nil, expired: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(title).font(.mono(10.5, weight: .semibold)).lineLimit(1)
+                Text(expired ? "待更新" : share.map { Fmt.percent($0, digits: 0) } ?? "—")
+                    .font(.mono(17, weight: .semibold)).monospacedDigit().lineLimit(1)
+                Text(basis).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                MeterBar(fraction: share ?? 0, color: meterColor(share), height: 3)
+                    .frame(width: 64).opacity(share == nil ? 0.25 : 1).accessibilityHidden(true)
+            }
+            Text(reset).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(reset)
+            if expanded, let extra {
+                Text(extra).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(extra)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func meterColor(_ share: Double?) -> Color {
+        guard let share else { return .secondary }
+        return share >= 0.9 ? Palette.critical : share >= 0.7 ? Palette.warning : Palette.accent
+    }
+
+    private func codexWindow(_ window: CodexQuota.Window, now: Date) -> some View {
+        let expired = window.expired(at: now)
+        let reset = expired ? "已过重置时间 · 等待新读数"
+            : window.resetsAt.map { "重置 " + PlanCard.resetText($0) } ?? "未返回重置时间"
+        let detail = expired ? "上次已用 " + Fmt.percent(window.fraction, digits: 0)
+            : "剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0)
+        return windowStrip(window.label, share: expired ? nil : window.fraction,
+                           basis: expired ? "" : "已用", reset: reset, extra: detail, expired: expired)
     }
 
     private func claudeWindow(_ title: String, _ window: PlanWindow?, resetKnown: Bool, now: Date) -> some View {
         let expired = window?.end.map { $0 <= now } ?? false
-        let source = window?.source == .official && store.plan.officialFromDesktop ? "官方 · 重置估算" : window?.source.label ?? "未开始"
-        let reset = expired ? "窗口到期 · 等待更新" : resetKnown ? window?.end.map { "重置 " + PlanCard.resetText($0) } ?? "暂无窗口" : "重置时间未知"
-        return windowStrip(title, share: expired ? nil : window?.share, detail: source + " · " + reset, expired: expired)
+        let basis = window?.source == .official ? "官方" : window == nil ? "未开始" : window?.share == nil ? "未校准" : "估算"
+        let reset = expired ? "窗口到期 · 等待更新"
+            : resetKnown ? window?.end.map { "重置 " + PlanCard.resetText($0) } ?? "暂无进行中的窗口" : "重置时间未知"
+        let source = window?.source == .official && store.plan.officialFromDesktop ? "官方快照 · 重置估算"
+            : window?.source.label ?? "未开始"
+        let detail = window.map { "本机记录 " + Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" }
+        return windowStrip(title, share: expired ? nil : window?.share,
+                           basis: basis, reset: source + " · " + reset, extra: detail, expired: expired)
+    }
+
+    private func sourceNote(now: Date) -> String {
+        if isChatGPT {
+            guard settings.codexEnabled, let quota = store.codexQuota else { return "未知不等于 0%" }
+            return (quota.stale(at: now) ? "读数较旧 · " : "官方快照 · ") + LiveStrip.ago(now.timeIntervalSince(quota.observedAt))
+        }
+        if let at = store.plan.officialAt {
+            return (store.plan.officialFromDesktop ? "桌面快照 · " : "已核对 · ") + LiveStrip.ago(now.timeIntervalSince(at))
+        }
+        return store.plan.active ? "本机估算" : "暂无套餐"
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isChatGPT {
+                Text((store.codexQuota?.planLabel ?? "Codex / Work") + " · 账户额度")
+                    .font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary)
+            } else if store.plan.active {
+                claudeValue
+            }
+            Text(coverageNote).font(.mono(10)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            actions
+        }
+    }
+
+    private var claudeValue: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                Text(planLabel)
+                Spacer(minLength: 0)
+                Text(valueLabel)
+            }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(planLabel)
+                Text(valueLabel)
+            }
+        }.font(.mono(10.5)).foregroundStyle(.secondary)
+    }
+
+    private var planLabel: String {
+        let status = store.plan
+        return status.plan.label + (status.detected ? "（自动检测）" : "") + " · 月费 " + Fmt.money(status.monthlyPrice, digits: 0)
+    }
+
+    private var valueLabel: String {
+        let status = store.plan
+        let multiple = status.monthlyPrice > 0 ? String(format: "%.1f×", status.multiple) : "—"
+        return "API 等价对比 " + Fmt.money(status.periodValue) + " · " + multiple + " 订阅费 · " + Fmt.span(status.period)
+    }
+
+    @ViewBuilder private var actions: some View {
+        HStack(spacing: 12) {
+            if isChatGPT {
+                Link("官方用量 ↗", destination: URL(string: "https://chatgpt.com/codex/settings/usage")!)
+            } else {
+                Button("连接 claude.ai…") { connecting = true }
+                Button("校准…") { calibrating = true }.disabled(!store.plan.active)
+                if store.plan.officialAt != nil || store.account.isConnected {
+                    Button("刷新官方额度") { Task { await store.account.refresh(manual: true) } }
+                        .disabled(store.account.status == .checking)
+                }
+            }
+            Button("检查数据源", action: showSources)
+            Spacer(minLength: 0)
+            Button("设置…") {
+                AppPreferences.defaults.set(SettingsTab.general.rawValue, forKey: "settingsTab")
+                openSettings()
+            }
+        }.font(.mono(10)).buttonStyle(.plain).foregroundStyle(Palette.accent)
+    }
+
+    private var coverageNote: String {
+        if isChatGPT {
+            return "额度为官方账户快照；Token 与 API 等价金额来自本机记录，不含普通 ChatGPT 网页对话及未在本地留存的云端任务。"
+        }
+        switch store.account.status {
+        case .needsLogin:
+            return "claude.ai 登录已过期，当前使用本机估算，不含网页与 App 对话。连接后可重新核对官方额度。"
+        case .failed:
+            return "官方额度读取失败，当前使用本机估算，不含网页与 App 对话。可刷新或重新连接。"
+        default: break
+        }
+        if store.plan.officialFromDesktop {
+            return "官方百分比来自 Claude 桌面快照，重置时间为估算；其余窗口保留各自来源。Token 与金额仅统计本机 Claude Code 记录。"
+        }
+        if store.plan.officialAt != nil {
+            let limits = [store.plan.opusWeek.map { "Opus 周限额 " + Fmt.percent($0, digits: 0) },
+                          store.plan.sonnetWeek.map { "Sonnet 周限额 " + Fmt.percent($0, digits: 0) }].compactMap { $0 }
+            return "官方窗口含网页与 App 用量；其余窗口保留估算来源。Token 与金额仅统计本机 Claude Code 记录。" + limits.joined(separator: " · ")
+        }
+        return "当前为本机估算，不含网页与 App 对话；连接 claude.ai 可核对官方额度，或按 /usage 手动校准。API 等价金额不是订阅账单。"
     }
 }

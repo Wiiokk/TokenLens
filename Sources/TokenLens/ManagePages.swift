@@ -151,6 +151,7 @@ struct SourcesPage: View {
         ScrollView {
             VStack(spacing: 12) {
                 ScanStatusCard()
+                ExecutionCoverageCard(snapshot: store.execution)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(store.sources) { s in SourceCard(source: s) }
                 }

@@ -8,6 +8,7 @@ struct SessionTimelineView: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var fullSession = false
     @ViewState private var timeline = SessionTimeline()
+    @ViewState private var execution = ExecutionSnapshot()
     @ViewState private var selectedID: String?
     @ViewState private var zoom: ClosedRange<Date>?
     @ViewState private var dragStart: Date?
@@ -19,8 +20,9 @@ struct SessionTimelineView: View {
     private var selected: AnalysisRecord? { requests.first { $0.id == selectedID } }
     private var domain: ClosedRange<Date> {
         if let zoom { return zoom }
-        let first = timeline.interval.start
-        let last = max(first.addingTimeInterval(1), timeline.interval.end)
+        let first = fullSession ? min(timeline.interval.start, execution.compactions.first?.date ?? timeline.interval.start) : timeline.interval.start
+        let lastEvent = fullSession ? max(timeline.interval.end, execution.compactions.last?.date ?? timeline.interval.end) : timeline.interval.end
+        let last = max(first.addingTimeInterval(1), lastEvent)
         let pad = max(1, last.timeIntervalSince(first) * 0.02)
         return first.addingTimeInterval(-pad)...last.addingTimeInterval(pad)
     }
@@ -78,6 +80,9 @@ struct SessionTimelineView: View {
             let result = await store.timeline(for: sessionID, fullSession: fullSession)
             guard !Task.isCancelled else { return }
             timeline = result
+            let executionResult = await store.executionSnapshot(for: sessionID, fullSession: fullSession)
+            guard !Task.isCancelled else { return }
+            execution = executionResult
             if !result.requests.contains(where: { $0.id == selectedID }) { selectedID = result.requests.first?.id }
             loading = false
         }
@@ -128,6 +133,10 @@ struct SessionTimelineView: View {
             }
             ForEach(timeline.compactions.filter { domain.contains($0.date) }) { c in
                 RuleMark(x: .value("压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+            ForEach(execution.compactions.filter { domain.contains($0.date) }) { c in
+                RuleMark(x: .value("Codex 压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
             cursorMarks
@@ -226,6 +235,11 @@ struct SessionTimelineView: View {
                 Text(r.event.project).font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
                 Divider()
                 stat("上下文", Fmt.tokens(r.event.promptSize))
+                if let limit = r.event.contextWindow, limit > 0 {
+                    stat("窗口占用", Fmt.percent(Double(r.event.promptSize) / Double(limit)))
+                    MeterBar(fraction: Double(r.event.promptSize) / Double(limit), color: Palette.accent, height: 3)
+                    stat("记录的窗口上限", Fmt.tokens(limit))
+                }
                 stat("缓存占比", r.event.promptSize > 0 ? Fmt.percent(Double(r.event.cacheRead) / Double(r.event.promptSize)) : "—")
                 stat("输出（含思考）", Fmt.tokens(r.event.output))
                 stat("其中思考", Fmt.tokens(r.event.thinking))
@@ -248,12 +262,16 @@ struct SessionTimelineView: View {
                          + (c.postTokens > 0 ? Fmt.tokens(c.postTokens) : "未知"))
                         .foregroundStyle(Palette.warning)
                 }
+                ForEach(execution.compactions) { c in
+                    Text("Codex 压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()))
+                        .foregroundStyle(Palette.warning)
+                }
                 ForEach(switches) { r in
                     Button { selectedID = r.id; zoom = nil } label: {
                         Text("切换 " + r.event.date.formatted(.dateTime.month().day().hour().minute()) + " · " + Pricing.displayName(r.event.model))
                     }.buttonStyle(.plain).foregroundStyle(Palette.accent)
                 }
-                if timeline.compactions.isEmpty && switches.isEmpty {
+                if timeline.compactions.isEmpty && execution.compactions.isEmpty && switches.isEmpty {
                     Text("此范围没有记录到压缩或模型切换").foregroundStyle(.secondary)
                 }
             }.font(.mono(9)).padding(.vertical, 3)

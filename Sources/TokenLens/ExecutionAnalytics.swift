@@ -1,0 +1,563 @@
+import Foundation
+
+/// Only structured execution metadata lives here. Commands, prompts, patches and tool results are discarded.
+enum ExecutionActivityKind: String, CaseIterable, Sendable, Identifiable {
+    case model, command, edit, search, connector, agent, compaction, image, plan, other
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .model: "模型响应"
+        case .command: "命令 / 测试"
+        case .edit: "文件编辑"
+        case .search: "搜索"
+        case .connector: "连接器"
+        case .agent: "子代理"
+        case .compaction: "上下文压缩"
+        case .image: "图像"
+        case .plan: "计划"
+        case .other: "其他工具"
+        }
+    }
+    static func parse(_ type: String) -> Self? {
+        switch type {
+        case "Reasoning", "AgentMessage": .model
+        case "CommandExecution": .command
+        case "FileChange": .edit
+        case "WebSearch", "Extension": .search
+        case "McpToolCall": .connector
+        case "SubAgentActivity", "CollabAgentToolCall": .agent
+        case "ContextCompaction": .compaction
+        case "ImageView", "ImageGeneration": .image
+        case "Plan": .plan
+        case "FunctionCall": .other
+        default: nil // UserMessage / FunctionCallOutput are not additional operations.
+        }
+    }
+}
+
+struct ExecutionActivity: Identifiable, Sendable {
+    var id: String
+    var threadID: String
+    var turnID: String
+    var kind: ExecutionActivityKind
+    var startedAt: Date?
+    var endedAt: Date
+    var durationMs: Double?
+    var status: String = "recorded"
+    var exitCode: Int?
+    var fileChanges = 0
+    var isPartial = false
+}
+
+struct ExecutionCompaction: Identifiable, Sendable {
+    var id: String
+    var threadID: String
+    var turnID: String?
+    var date: Date
+    var sessionID: String { threadID }
+}
+
+struct ExecutionThread: Identifiable, Sendable {
+    var id: String
+    var parentID: String?
+    var forkParentID: String?
+    var label = "主会话"
+    var model = ""
+}
+
+struct ExecutionTurnRecord: Identifiable, Sendable {
+    var id: String
+    var threadID: String
+    var ownerIsExplicit = false
+    var rootTurnID: String?
+    var startedAt: Date?
+    var endedAt: Date?
+    var observedAt: Date
+    var durationMs: Double?
+    var firstTokenMs: Double?
+    var model = ""
+    var effort = "unknown"
+    var contextLimit: Int?
+    var status = "inProgress"
+}
+
+struct ExecutionLedger: Sendable {
+    var turns: [String: ExecutionTurnRecord] = [:]
+    var activities: [String: ExecutionActivity] = [:]
+    var threads: [String: ExecutionThread] = [:]
+    var compactions: [String: ExecutionCompaction] = [:]
+
+    mutating func merge(_ other: ExecutionLedger) {
+        for (id, thread) in other.threads where threads[id] == nil { threads[id] = thread }
+        for (id, activity) in other.activities { activities[id] = activity }
+        for (id, mark) in other.compactions { compactions[id] = mark }
+        for (id, incoming) in other.turns {
+            guard var old = turns[id] else { turns[id] = incoming; continue }
+            if incoming.ownerIsExplicit { old.threadID = incoming.threadID; old.ownerIsExplicit = true }
+            old.rootTurnID = incoming.rootTurnID ?? old.rootTurnID
+            old.startedAt = old.startedAt ?? incoming.startedAt
+            if let end = incoming.endedAt, old.endedAt == nil || end >= old.endedAt! {
+                old.endedAt = end; old.status = incoming.status
+            }
+            old.durationMs = incoming.durationMs ?? old.durationMs
+            old.firstTokenMs = incoming.firstTokenMs ?? old.firstTokenMs
+            if !incoming.model.isEmpty { old.model = incoming.model }
+            if incoming.effort != "unknown" { old.effort = incoming.effort }
+            old.contextLimit = incoming.contextLimit ?? old.contextLimit
+            old.observedAt = max(old.observedAt, incoming.observedAt)
+            turns[id] = old
+        }
+        // Lifecycle rows often omit thread_id. Explicit response/item ownership wins over copied file history.
+        for (id, var mark) in compactions {
+            if let turnID = mark.turnID, let owner = turns[turnID], owner.ownerIsExplicit {
+                mark.threadID = owner.threadID; compactions[id] = mark
+            }
+        }
+    }
+
+    var fingerprint: String {
+        var h = Hasher()
+        for t in turns.values.sorted(by: { $0.id < $1.id }) {
+            h.combine(t.id); h.combine(t.threadID); h.combine(t.startedAt); h.combine(t.endedAt)
+            h.combine(t.durationMs); h.combine(t.firstTokenMs); h.combine(t.model); h.combine(t.effort); h.combine(t.rootTurnID); h.combine(t.ownerIsExplicit)
+            h.combine(t.contextLimit); h.combine(t.status)
+        }
+        for a in activities.values.sorted(by: { $0.id < $1.id }) {
+            h.combine(a.id); h.combine(a.startedAt); h.combine(a.endedAt); h.combine(a.status); h.combine(a.durationMs)
+            h.combine(a.threadID); h.combine(a.turnID); h.combine(a.kind); h.combine(a.exitCode); h.combine(a.fileChanges)
+        }
+        for t in threads.values.sorted(by: { $0.id < $1.id }) { h.combine(t.id); h.combine(t.parentID); h.combine(t.forkParentID); h.combine(t.label); h.combine(t.model) }
+        for c in compactions.values.sorted(by: { $0.id < $1.id }) { h.combine(c.id); h.combine(c.threadID); h.combine(c.date); h.combine(c.turnID) }
+        return String(h.finalize())
+    }
+}
+
+struct ExecutionTurn: Identifiable, Sendable {
+    var id: String
+    var threadID: String
+    var rootTurnID: String?
+    var project = ""
+    var model = ""
+    var effort = "unknown"
+    var startedAt: Date?
+    var endedAt: Date?
+    var date: Date
+    var durationMs: Double?
+    var firstTokenMs: Double?
+    var contextLimit: Int?
+    var totals = Totals()
+    var activities: [ExecutionActivity] = []
+    /// Union of observed tool intervals. Never a sum of parallel operations.
+    var toolBusyMs: Double?
+    /// Wall-clock interval not covered by observed tool intervals; not model thinking time.
+    var unassignedMs: Double?
+    var status = "recorded"
+    var isPartial = false
+    var responseIDs: [String] = []
+}
+
+struct ExecutionHealthPoint: Identifiable, Sendable {
+    var id: String
+    var threadID: String
+    var turnID: String?
+    var date: Date
+    var promptTokens: Int
+    var contextLimit: Int?
+    var cacheShare: Double
+    var occupancy: Double? { contextLimit.flatMap { $0 > 0 ? Double(promptTokens) / Double($0) : nil } }
+}
+
+struct ExecutionAgent: Identifiable, Sendable {
+    var id: String
+    var parentID: String?
+    var forkParentID: String?
+    var label: String
+    var model: String
+    var depth = 0
+    var directTokens = 0
+    var directCost = 0.0
+    var subtreeTokens = 0
+    var subtreeCost = 0.0
+    var unpriced = 0
+    var subtreeUnpriced = 0
+    var childrenIDs: [String] = []
+}
+
+struct ExecutionMatrixCell: Identifiable, Sendable {
+    var model: String
+    var effort: String
+    var turns = 0
+    var tokens = 0
+    var cost = 0.0
+    var unpriced = 0
+    var durationSamples = 0
+    var firstTokenSamples = 0
+    var medianDurationMs: Double?
+    var medianFirstTokenMs: Double?
+    var id: String { model + "|" + effort }
+}
+
+struct ExecutionToolSummary: Identifiable, Sendable {
+    var kind: ExecutionActivityKind
+    var count = 0
+    var timedCount = 0
+    /// Per-operation sum for ranking only; may overlap, never displayed as total wall-clock duration.
+    var summedDurationMs = 0.0
+    var nonzeroExits = 0
+    var fileChanges = 0
+    var slowest: [ExecutionActivity] = []
+    var id: String { kind.rawValue }
+}
+
+struct ExecutionCoverage: Sendable {
+    var turns = 0
+    var timedTurns = 0
+    var firstTokenTurns = 0
+    var responses = 0
+    var linkedResponses = 0
+    var contextResponses = 0
+    var pricedResponses = 0
+    var activities = 0
+    var positionedActivities = 0
+    var unpriced: Int { responses - pricedResponses }
+}
+
+struct ExecutionSnapshot: Sendable {
+    var interval = DateInterval()
+    var turns: [ExecutionTurn] = []
+    var activities: [ExecutionActivity] = []
+    var agents: [ExecutionAgent] = []
+    var matrix: [ExecutionMatrixCell] = []
+    var tools: [ExecutionToolSummary] = []
+    var compactions: [ExecutionCompaction] = []
+    var health: [ExecutionHealthPoint] = []
+    var coverage = ExecutionCoverage()
+
+    func scoped(to sessionID: String) -> ExecutionSnapshot {
+        var copy = self
+        copy.turns = turns.filter { $0.threadID == sessionID }
+        copy.activities = activities.filter { $0.threadID == sessionID }
+        copy.compactions = compactions.filter { $0.threadID == sessionID }
+        copy.health = health.filter { $0.threadID == sessionID }
+        var related: Set<String> = [sessionID]
+        var cursor = agents.first { $0.id == sessionID }?.parentID
+        while let id = cursor, related.insert(id).inserted { cursor = agents.first { $0.id == id }?.parentID }
+        var children = agents.first { $0.id == sessionID }?.childrenIDs ?? []
+        while let id = children.popLast(), related.insert(id).inserted { children += agents.first { $0.id == id }?.childrenIDs ?? [] }
+        copy.agents = agents.filter { related.contains($0.id) }
+        copy.coverage = Self.coverage(turns: copy.turns, activities: copy.activities, health: copy.health)
+        copy.matrix = Self.matrix(copy.turns)
+        copy.tools = Self.tools(copy.activities)
+        return copy
+    }
+
+    static func build(ledger: ExecutionLedger, events: [UsageEvent], costs: [Double?], interval: DateInterval, vendor: Vendor?) -> ExecutionSnapshot {
+        var result = ExecutionSnapshot(interval: interval)
+        var byTurn: [String: ExecutionTurn] = [:]
+        var allowedThreads = Set<String>()
+        var direct: [String: Totals] = [:]
+        var threadVendors: [String: Set<Vendor>] = [:]
+        var modelsByTurn: [String: Set<String>] = [:]
+        var vendorsByTurn: [String: Set<Vendor>] = [:]
+        for e in events where e.client == .codex {
+            threadVendors[e.sessionId, default: []].insert(e.vendor)
+            if let turnID = e.turnID { modelsByTurn[turnID, default: []].insert(e.model); vendorsByTurn[turnID, default: []].insert(e.vendor) }
+        }
+        func inside(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
+        for (index, e) in events.enumerated() where e.client == .codex && inside(e.date) && (vendor == nil || e.vendor == vendor) {
+            allowedThreads.insert(e.sessionId)
+            let cost = costs.indices.contains(index) ? costs[index] : nil
+            direct[e.sessionId, default: Totals()].add(e, cost: cost)
+            let key = e.turnID ?? "unlinked:" + e.recordID
+            var turn = byTurn[key] ?? ExecutionTurn(id: key, threadID: e.sessionId, date: e.date)
+            turn.totals.add(e, cost: cost); turn.responseIDs.append(e.recordID)
+            turn.project = e.project
+            turn.model = (modelsByTurn[key]?.count ?? 0) > 1 ? "多模型" : e.model
+            turn.rootTurnID = e.rootTurnID; turn.contextLimit = e.contextWindow
+            if e.turnID == nil { turn.status = "unlinked" }
+            byTurn[key] = turn
+            result.health.append(ExecutionHealthPoint(id: e.recordID, threadID: e.sessionId, turnID: e.turnID, date: e.date,
+                promptTokens: e.promptSize, contextLimit: e.contextWindow,
+                cacheShare: e.promptSize > 0 ? Double(e.cacheRead) / Double(e.promptSize) : 0))
+        }
+        func allowed(_ thread: String, model: String) -> Bool {
+            guard let vendor else { return true }
+            if !model.isEmpty && model != "gpt-unknown" { return Vendor.detect(model: model, hint: .openai) == vendor }
+            // A mixed-vendor thread is not evidence for an unlabelled turn's provider.
+            return threadVendors[thread] == Set([vendor])
+        }
+        for row in ledger.turns.values {
+            let overlaps: Bool
+            if let start = row.startedAt {
+                overlaps = start < interval.end && (row.endedAt.map { $0 >= interval.start } ?? true)
+            } else { overlaps = inside(row.endedAt ?? row.observedAt) }
+            guard byTurn[row.id] != nil || (allowed(row.threadID, model: row.model) && overlaps) else { continue }
+            var turn = byTurn[row.id] ?? ExecutionTurn(id: row.id, threadID: row.threadID, date: row.endedAt ?? row.startedAt ?? row.observedAt)
+            turn.threadID = row.threadID
+            turn.rootTurnID = row.rootTurnID ?? turn.rootTurnID
+            turn.startedAt = row.startedAt; turn.endedAt = row.endedAt
+            turn.date = row.endedAt ?? row.startedAt ?? row.observedAt
+            let knownStart = row.startedAt ?? row.endedAt.flatMap { end in row.durationMs.map { end.addingTimeInterval(-$0 / 1000) } }
+            turn.isPartial = knownStart.map { $0 < interval.start } ?? false
+            if let vendor, let providers = vendorsByTurn[row.id], providers != Set([vendor]) { turn.isPartial = true }
+            if let end = row.endedAt, end >= interval.end { turn.isPartial = true }
+            turn.durationMs = turn.isPartial ? nil : row.durationMs
+            turn.firstTokenMs = turn.isPartial ? nil : row.firstTokenMs
+            if turn.model.isEmpty { turn.model = row.model }
+            turn.effort = row.effort; turn.contextLimit = row.contextLimit ?? turn.contextLimit
+            turn.status = row.status
+            byTurn[row.id] = turn; allowedThreads.insert(row.threadID)
+        }
+        for original in ledger.activities.values {
+            let overlaps = original.startedAt.map { $0 < interval.end && original.endedAt >= interval.start } ?? inside(original.endedAt)
+            guard overlaps, allowed(original.threadID, model: ledger.turns[original.turnID]?.model ?? "") else { continue }
+            var item = original
+            if let start = original.startedAt {
+                item.isPartial = start < interval.start || original.endedAt >= interval.end
+                item.startedAt = max(start, interval.start)
+                item.endedAt = min(original.endedAt, interval.end)
+                if item.isPartial { item.durationMs = nil }
+            }
+            var turn = byTurn[item.turnID] ?? ExecutionTurn(id: item.turnID, threadID: item.threadID, date: item.endedAt)
+            if let row = ledger.turns[item.turnID] {
+                if turn.model.isEmpty { turn.model = row.model }; turn.effort = row.effort
+            }
+            turn.activities.append(item); byTurn[item.turnID] = turn
+            result.activities.append(item); allowedThreads.insert(item.threadID)
+        }
+        result.compactions = ledger.compactions.values.filter { mark in
+            inside(mark.date) && allowed(mark.threadID, model: mark.turnID.flatMap { ledger.turns[$0]?.model } ?? ledger.threads[mark.threadID]?.model ?? "")
+        }.sorted { $0.date < $1.date }
+        for (id, var turn) in byTurn {
+            turn.activities.sort { ($0.startedAt ?? $0.endedAt) < ($1.startedAt ?? $1.endedAt) }
+            let timed = turn.activities.filter { $0.kind != .model }.compactMap { activity -> DateInterval? in
+                guard let start = activity.startedAt, activity.endedAt >= start else { return nil }
+                let a = max(max(start, interval.start), turn.startedAt ?? start)
+                let b = min(min(activity.endedAt, interval.end), turn.endedAt ?? activity.endedAt)
+                return b >= a ? DateInterval(start: a, end: b) : nil
+            }
+            if !timed.isEmpty { turn.toolBusyMs = unionDuration(timed) * 1000 }
+            if let total = turn.durationMs, let busy = turn.toolBusyMs { turn.unassignedMs = max(0, total - busy) }
+            byTurn[id] = turn
+        }
+        result.turns = byTurn.values.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
+        result.activities.sort { $0.endedAt > $1.endedAt }
+        result.health.sort { $0.date < $1.date }
+        result.coverage = coverage(turns: result.turns, activities: result.activities, health: result.health)
+        result.matrix = matrix(result.turns)
+        result.tools = tools(result.activities)
+        result.agents = agents(ledger.threads, direct: direct, active: allowedThreads)
+        return result
+    }
+
+    static func unionDuration(_ spans: [DateInterval]) -> Double {
+        let sorted = spans.sorted { $0.start < $1.start }
+        guard var current = sorted.first else { return 0 }
+        var seconds = 0.0
+        for span in sorted.dropFirst() {
+            if span.start <= current.end { current = DateInterval(start: current.start, end: max(current.end, span.end)) }
+            else { seconds += current.duration; current = span }
+        }
+        return seconds + current.duration
+    }
+
+    static func median(_ values: [Double]) -> Double? {
+        let sorted = values.filter { $0.isFinite && $0 >= 0 }.sorted()
+        guard !sorted.isEmpty else { return nil }
+        let i = sorted.count / 2
+        return sorted.count.isMultiple(of: 2) ? (sorted[i - 1] + sorted[i]) / 2 : sorted[i]
+    }
+
+    private static func coverage(turns: [ExecutionTurn], activities: [ExecutionActivity], health: [ExecutionHealthPoint]) -> ExecutionCoverage {
+        let realTurns = turns.filter { $0.status != "unlinked" }
+        return ExecutionCoverage(turns: realTurns.count, timedTurns: realTurns.filter { $0.durationMs != nil }.count,
+            firstTokenTurns: realTurns.filter { $0.firstTokenMs != nil }.count,
+            responses: turns.reduce(0) { $0 + $1.totals.requests },
+            linkedResponses: realTurns.reduce(0) { $0 + $1.totals.requests },
+            contextResponses: health.filter { $0.contextLimit != nil }.count,
+            pricedResponses: turns.reduce(0) { $0 + $1.totals.requests - $1.totals.unpriced },
+            activities: activities.count, positionedActivities: activities.filter { $0.startedAt != nil }.count)
+    }
+
+    private static func matrix(_ turns: [ExecutionTurn]) -> [ExecutionMatrixCell] {
+        let grouped = Dictionary(grouping: turns.filter { $0.status != "unlinked" }) { $0.model + "|" + $0.effort }
+        return grouped.values.map { rows in
+            let first = rows[0], durations = rows.compactMap(\.durationMs), firstTokens = rows.compactMap(\.firstTokenMs)
+            return ExecutionMatrixCell(model: first.model, effort: first.effort, turns: rows.count,
+                tokens: rows.reduce(0) { $0 + $1.totals.total }, cost: rows.reduce(0) { $0 + $1.totals.cost },
+                unpriced: rows.reduce(0) { $0 + $1.totals.unpriced }, durationSamples: durations.count,
+                firstTokenSamples: firstTokens.count, medianDurationMs: median(durations), medianFirstTokenMs: median(firstTokens))
+        }.sorted { $0.model == $1.model ? $0.effort < $1.effort : $0.model < $1.model }
+    }
+
+    private static func tools(_ activities: [ExecutionActivity]) -> [ExecutionToolSummary] {
+        let grouped: [ExecutionActivityKind: [ExecutionActivity]] = Dictionary(grouping: activities.filter { $0.kind != .model }, by: \.kind)
+        var output: [ExecutionToolSummary] = []
+        for (kind, rows) in grouped {
+            let timed = rows.filter { $0.durationMs != nil }
+            let sum = timed.reduce(0.0) { $0 + ($1.durationMs ?? 0) }
+            let nonzero = rows.filter { $0.exitCode.map { $0 != 0 } ?? false }.count
+            let changes = rows.reduce(0) { $0 + $1.fileChanges }
+            let slowest = Array(timed.sorted { ($0.durationMs ?? 0) > ($1.durationMs ?? 0) }.prefix(5))
+            let summary = ExecutionToolSummary(kind: kind, count: rows.count, timedCount: timed.count,
+                summedDurationMs: sum, nonzeroExits: nonzero, fileChanges: changes, slowest: slowest)
+            output.append(summary)
+        }
+        return output.sorted { $0.count == $1.count ? $0.kind.rawValue < $1.kind.rawValue : $0.count > $1.count }
+    }
+
+    private static func agents(_ threads: [String: ExecutionThread], direct: [String: Totals], active: Set<String>) -> [ExecutionAgent] {
+        var included = active
+        for id in active {
+            var cursor = threads[id]?.parentID, seen: Set<String> = [id]
+            while let parent = cursor, seen.insert(parent).inserted {
+                included.insert(parent); cursor = threads[parent]?.parentID
+            }
+        }
+        var nodes: [String: ExecutionAgent] = [:]
+        for id in included.sorted() {
+            let raw = threads[id], totals = direct[id] ?? Totals()
+            var parent = raw?.parentID
+            var cursor = parent, seen: Set<String> = [id]
+            while let next = cursor {
+                if !seen.insert(next).inserted { parent = nil; break }
+                cursor = threads[next]?.parentID
+            }
+            nodes[id] = ExecutionAgent(id: id, parentID: parent, forkParentID: raw?.forkParentID,
+                label: raw?.label ?? "未关联会话", model: raw?.model ?? "", directTokens: totals.total,
+                directCost: totals.cost, subtreeTokens: totals.total, subtreeCost: totals.cost,
+                unpriced: totals.unpriced, subtreeUnpriced: totals.unpriced)
+        }
+        for id in nodes.keys.sorted() {
+            if let parent = nodes[id]?.parentID { nodes[parent]?.childrenIDs.append(id) }
+        }
+        func descendants(_ id: String) -> [String] {
+            var output: [String] = [], pending = [id], seen = Set<String>()
+            while let next = pending.popLast(), seen.insert(next).inserted {
+                output.append(next); pending += nodes[next]?.childrenIDs ?? []
+            }
+            return output
+        }
+        for id in nodes.keys.sorted() {
+            let members = descendants(id)
+            nodes[id]?.subtreeTokens = members.reduce(0) { $0 + (direct[$1]?.total ?? 0) }
+            nodes[id]?.subtreeCost = members.reduce(0) { $0 + (direct[$1]?.cost ?? 0) }
+            nodes[id]?.subtreeUnpriced = members.reduce(0) { $0 + (direct[$1]?.unpriced ?? 0) }
+            var cursor = nodes[id]?.parentID, depth = 0
+            while let parent = cursor { depth += 1; cursor = nodes[parent]?.parentID }
+            nodes[id]?.depth = depth
+        }
+        var ordered: [ExecutionAgent] = []
+        func visit(_ id: String) { guard let node = nodes[id] else { return }; ordered.append(node); for child in node.childrenIDs.sorted() { visit(child) } }
+        for root in nodes.keys.sorted() where nodes[root]?.parentID == nil { visit(root) }
+        return ordered
+    }
+}
+
+/// Consumes the existing decoded JSONL rows; it never performs another file scan.
+enum ExecutionParser {
+    static func consume(type: String, payload p: [String: Any], date: Date, state st: inout CodexState,
+                        ledger: inout ExecutionLedger) {
+        func number(_ value: Any?) -> Double? {
+            guard let n = value as? NSNumber, String(cString: n.objCType) != "c", n.doubleValue.isFinite, n.doubleValue >= 0 else { return nil }
+            return n.doubleValue
+        }
+        func milliseconds(_ value: Any?) -> Date? { number(value).map { Date(timeIntervalSince1970: $0 / 1000) } }
+        func seconds(_ value: Any?) -> Date? { number(value).map { Date(timeIntervalSince1970: $0) } }
+        func touch(_ turnID: String, thread: String?, explicit: Bool = false) -> ExecutionTurnRecord {
+            var row = ledger.turns[turnID] ?? ExecutionTurnRecord(id: turnID, threadID: thread ?? st.sessionId ?? "", observedAt: date)
+            if let thread, explicit { row.threadID = thread; row.ownerIsExplicit = true }
+            row.observedAt = max(row.observedAt, date)
+            return row
+        }
+        if type == "session_meta", st.sessionId == nil,
+           let id = p["id"] as? String ?? p["session_id"] as? String {
+            let parent = p["parent_thread_id"] as? String
+            let nickname = p["agent_nickname"] as? String
+            // Nicknames are short labels; never retain filesystem/agent paths or instructions.
+            let label = nickname.map { String($0.replacingOccurrences(of: "\n", with: " ").prefix(48)) } ?? (parent == nil ? "主会话" : "子代理")
+            ledger.threads[id] = ExecutionThread(id: id, parentID: parent, forkParentID: p["forked_from_id"] as? String, label: label)
+            return
+        }
+        let subtype = p["type"] as? String ?? ""
+        let turnID = p["turn_id"] as? String
+        if let turnID, turnID != st.currentTurnID {
+            st.currentTurnID = turnID
+            st.currentContextWindow = ledger.turns[turnID]?.contextLimit
+        }
+        if type == "turn_context", let id = turnID {
+            st.currentTurnID = id
+            var row = touch(id, thread: st.sessionId)
+            row.model = p["model"] as? String ?? row.model
+            let mode = p["collaboration_mode"] as? [String: Any]
+            let settings = mode?["settings"] as? [String: Any]
+            row.effort = p["effort"] as? String ?? settings?["reasoning_effort"] as? String ?? row.effort
+            if let limit = p["model_context_window"] as? Int, limit > 0 { row.contextLimit = limit; st.currentContextWindow = limit }
+            ledger.turns[id] = row
+            if let sid = st.sessionId { ledger.threads[sid]?.model = row.model }
+        } else if type == "token_usage_record", let id = turnID {
+            let thread = p["thread_id"] as? String ?? p["session_id"] as? String
+            if let thread { st.currentThreadID = thread }
+            st.currentTurnID = id
+            var row = touch(id, thread: thread, explicit: thread != nil)
+            row.rootTurnID = p["root_turn_id"] as? String ?? row.rootTurnID
+            if row.model.isEmpty { row.model = st.model }
+            row.contextLimit = row.contextLimit ?? st.currentContextWindow
+            ledger.turns[id] = row
+        } else if type == "event_msg", ["task_started", "task_complete", "turn_aborted"].contains(subtype), let id = turnID {
+            st.currentTurnID = id
+            let thread = p["thread_id"] as? String
+            var row = touch(id, thread: thread ?? st.sessionId, explicit: thread != nil)
+            if subtype == "task_started" {
+                st.currentContextWindow = nil
+                row.startedAt = seconds(p["started_at"]) ?? date
+                if row.endedAt == nil { row.status = "inProgress" }
+                if let limit = p["model_context_window"] as? Int, limit > 0 { row.contextLimit = limit; st.currentContextWindow = limit }
+            } else {
+                row.endedAt = seconds(p["completed_at"]) ?? date
+                row.durationMs = number(p["duration_ms"])
+                row.firstTokenMs = number(p["time_to_first_token_ms"])
+                row.status = subtype == "turn_aborted" ? "interrupted" : "completed"
+            }
+            ledger.turns[id] = row
+        } else if type == "event_msg", subtype == "token_count", let info = p["info"] as? [String: Any],
+                  let limit = info["model_context_window"] as? Int, limit > 0 {
+            st.currentContextWindow = limit
+            if let id = st.currentTurnID { ledger.turns[id]?.contextLimit = limit }
+        } else if type == "event_msg", subtype == "item_completed", let item = p["item"] as? [String: Any],
+                  let type = item["type"] as? String, let kind = ExecutionActivityKind.parse(type),
+                  let itemID = item["id"] as? String, let id = turnID,
+                  let thread = p["thread_id"] as? String ?? st.sessionId {
+            st.currentThreadID = thread; st.currentTurnID = id
+            var row = touch(id, thread: thread, explicit: p["thread_id"] != nil)
+            if row.model.isEmpty { row.model = st.model }
+            ledger.turns[id] = row
+            let end = milliseconds(p["completed_at_ms"]) ?? date
+            let candidateStart = milliseconds(p["started_at_ms"])
+            let start = candidateStart.flatMap { $0 <= end ? $0 : nil }
+            let duration = item["duration"] as? [String: Any]
+            let measuredDuration = duration.flatMap { d -> Double? in
+                guard let sec = number(d["secs"]) else { return nil }
+                return sec * 1000 + (number(d["nanos"]) ?? 0) / 1_000_000
+            }
+            let elapsed = start.map { end.timeIntervalSince($0) * 1000 }
+            let changes = (item["changes"] as? [String: Any])?.count ?? 0
+            let key = thread + "|" + id + "|" + itemID
+            ledger.activities[key] = ExecutionActivity(id: key, threadID: thread, turnID: id, kind: kind,
+                startedAt: start, endedAt: end, durationMs: measuredDuration ?? elapsed,
+                status: item["status"] as? String ?? "recorded", exitCode: item["exit_code"] as? Int, fileChanges: changes)
+        } else if type == "compacted" {
+            let latest = p["latest_token_usage_record"] as? [String: Any]
+            // Embedded usage can belong to inherited parent history. Current turn ownership takes precedence.
+            let turn = p["turn_id"] as? String ?? st.currentTurnID ?? latest?["turn_id"] as? String
+            let owner = turn.flatMap { ledger.turns[$0]?.threadID }
+            let thread = p["thread_id"] as? String ?? p["session_id"] as? String ?? owner
+                ?? st.currentThreadID ?? st.sessionId ?? latest?["thread_id"] as? String ?? latest?["session_id"] as? String
+            guard let thread else { return }
+            let responseID = p["compaction_response_id"] as? String
+            let id = responseID.map { "cxcompact:" + $0 } ?? "cxcompact:\(turn ?? thread)|\(date.timeIntervalSince1970)"
+            ledger.compactions[id] = ExecutionCompaction(id: id, threadID: thread, turnID: turn, date: date)
+            // latest_token_usage_record is historical context, never another chargeable event.
+        }
+    }
+}

@@ -1,0 +1,227 @@
+import Foundation
+import Testing
+@testable import TokenLens
+
+struct ExecutionTests {
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    var interval: DateInterval { DateInterval(start: base, duration: 1000) }
+    func json(_ type: String, _ payload: [String: Any], seconds: Double = 0) -> Data {
+        let iso = ISO8601DateFormatter()
+        let obj: [String: Any] = ["timestamp": iso.string(from: base.addingTimeInterval(seconds)), "type": type, "payload": payload]
+        return try! JSONSerialization.data(withJSONObject: obj) + Data([10])
+    }
+    func event(_ id: String, thread: String = "root", turn: String? = "turn", model: String = "gpt-test", at: Double = 5) -> UsageEvent {
+        var e = UsageEvent(date: base.addingTimeInterval(at), sessionId: thread, project: "Synthetic",
+            model: model, vendor: Vendor.detect(model: model), client: .codex,
+            input: 80, output: 20, write5m: 0, write1h: 0, cacheRead: 100, fast: false)
+        e.recordID = id; e.turnID = turn; e.rootTurnID = "turn"; e.contextWindow = 1000
+        return e
+    }
+    func turn(_ id: String, thread: String = "root", duration: Double = 10000, model: String = "gpt-test") -> ExecutionTurnRecord {
+        ExecutionTurnRecord(id: id, threadID: thread, ownerIsExplicit: true, startedAt: base, endedAt: base.addingTimeInterval(10),
+            observedAt: base.addingTimeInterval(10), durationMs: duration, firstTokenMs: 800, model: model, effort: "high", contextLimit: 1000, status: "completed")
+    }
+    func activity(_ id: String, start: Double?, end: Double, thread: String = "root", turn: String = "turn") -> ExecutionActivity {
+        ExecutionActivity(id: id, threadID: thread, turnID: turn, kind: .command, startedAt: start.map { base.addingTimeInterval($0) },
+            endedAt: base.addingTimeInterval(end), durationMs: start.map { (end - $0) * 1000 }, status: "completed", exitCode: 0)
+    }
+
+    @Test func realSchemaParsingIncrementalCompletionAndPrivacyProjection() {
+        var file = FileParse(modified: base, size: 0)
+        let setup = json("session_meta", ["id": "root", "cwd": "/synthetic/Project", "model_provider": "openai"])
+            + json("event_msg", ["type": "task_started", "turn_id": "turn", "started_at": 1_700_000_000, "model_context_window": 128000])
+            + json("turn_context", ["turn_id": "turn", "model": "gpt-test", "effort": "high"], seconds: 1)
+            + json("event_msg", ["type": "item_completed", "thread_id": "root", "turn_id": "turn",
+                "started_at_ms": 1_700_000_002_000, "completed_at_ms": 1_700_000_004_000,
+                "item": ["type": "CommandExecution", "id": "cmd", "command": ["PRIVATE_COMMAND"], "aggregated_output": "PRIVATE_OUTPUT", "status": "completed", "exit_code": 0, "duration": ["secs": 2, "nanos": 0]]], seconds: 4)
+            + json("token_usage_record", ["thread_id": "root", "session_id": "root", "turn_id": "turn", "root_turn_id": "turn", "response_id": "resp", "usage": ["input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 100]], seconds: 5)
+        CodexParser.parse(setup, into: &file)
+        #expect(file.events.count == 1)
+        #expect(file.events.first?.event.turnID == "turn")
+        #expect(file.events.first?.event.contextWindow == 128000)
+        let previous = file.execution.fingerprint
+        CodexParser.parse(json("event_msg", ["type": "task_complete", "turn_id": "turn", "completed_at": 1_700_000_010,
+            "duration_ms": 10000, "time_to_first_token_ms": 300], seconds: 10), into: &file)
+        #expect(file.execution.fingerprint != previous)
+        #expect(file.events.count == 1)
+        #expect(file.execution.turns["turn"]?.durationMs == 10000)
+        #expect(file.execution.turns["turn"]?.firstTokenMs == 300)
+        #expect(file.execution.activities.values.first?.durationMs == 2000)
+        #expect(!String(describing: file.execution).contains("PRIVATE_"))
+        #expect(file.execution.activities.values.first?.kind == .command)
+    }
+
+    @Test func forkHistoryKeepsOwnMetaButDeduplicatesExplicitParentActivity() {
+        let parentMeta = json("session_meta", ["id": "root", "model_provider": "openai"])
+        let history = json("event_msg", ["type": "task_started", "turn_id": "turn", "started_at": 1_700_000_000])
+            + json("turn_context", ["turn_id": "turn", "model": "gpt-test", "effort": "high"])
+            + json("event_msg", ["type": "item_completed", "thread_id": "root", "turn_id": "turn",
+                "item": ["id": "command", "type": "CommandExecution", "status": "completed", "exit_code": 0]], seconds: 3)
+        var parent = FileParse(modified: base, size: 0), fork = FileParse(modified: base, size: 0)
+        CodexParser.parse(parentMeta + history, into: &parent)
+        CodexParser.parse(json("session_meta", ["id": "fork", "forked_from_id": "root", "model_provider": "openai"]) + parentMeta + history, into: &fork)
+        #expect(fork.codex?.sessionId == "fork")
+        #expect(fork.execution.threads.count == 1)
+        #expect(fork.execution.threads["fork"]?.parentID == nil)
+        #expect(fork.execution.threads["fork"]?.forkParentID == "root")
+        var merged = ExecutionLedger(); merged.merge(fork.execution); merged.merge(parent.execution)
+        #expect(merged.activities.count == 1)
+        #expect(merged.turns.count == 1)
+        #expect(merged.turns["turn"]?.threadID == "root")
+    }
+
+    @Test func responseThreadOwnsUsageAndHealthWhenSessionIdentifiesRoot() throws {
+        var file = FileParse(modified: base, size: 0)
+        CodexParser.parse(json("session_meta", ["id": "child", "parent_thread_id": "root", "model_provider": "openai"])
+            + json("event_msg", ["type": "task_started", "turn_id": "child-turn", "model_context_window": 1000])
+            + json("turn_context", ["turn_id": "child-turn", "model": "gpt-test", "effort": "high"])
+            + json("token_usage_record", ["session_id": "root", "thread_id": "child", "turn_id": "child-turn",
+                "root_turn_id": "root-turn", "response_id": "child-response",
+                "usage": ["input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 20]], seconds: 5), into: &file)
+        let response = try #require(file.events.first?.event)
+        #expect(response.sessionId == "child")
+        #expect(response.rootTurnID == "root-turn")
+        let snapshot = ExecutionSnapshot.build(ledger: file.execution, events: [response], costs: [1], interval: interval, vendor: .openai)
+        let row = try #require(snapshot.turns.first)
+        #expect(row.threadID == "child" && row.totals.total == 120)
+        #expect(snapshot.health.first?.threadID == row.threadID)
+        #expect(snapshot.scoped(to: row.threadID).health.count == 1)
+        #expect(snapshot.scoped(to: "root").health.isEmpty)
+        #expect(snapshot.agents.first { $0.id == "root" }?.directTokens == 0)
+        #expect(snapshot.agents.first { $0.id == "root" }?.subtreeTokens == 120)
+        #expect(snapshot.agents.first { $0.id == "child" }?.directTokens == 120)
+    }
+
+    @Test func compactionMetadataNeverChargesEmbeddedUsageAndSameDateStaysSeparate() {
+        var file = FileParse(modified: base, size: 0)
+        for id in ["root", "child"] {
+            CodexParser.parse(json("compacted", ["compaction_response_id": "compact-" + id,
+                "message": "PRIVATE_SUMMARY", "latest_token_usage_record": ["thread_id": id, "turn_id": id + "-turn", "usage": ["input_tokens": 1000, "output_tokens": 100]]], seconds: 5), into: &file)
+        }
+        #expect(file.events.isEmpty)
+        #expect(file.execution.compactions.count == 2)
+        #expect(Set(file.execution.compactions.values.map(\.threadID)) == ["root", "child"])
+        #expect(!String(describing: file.execution).contains("PRIVATE_SUMMARY"))
+        let scoped = ExecutionSnapshot.build(ledger: file.execution, events: [], costs: [], interval: interval, vendor: nil).scoped(to: "root")
+        #expect(scoped.compactions.count == 1)
+    }
+
+    @Test func concurrentToolTimeUsesUnionAndMissingStartIsNotFabricated() throws {
+        var ledger = ExecutionLedger()
+        ledger.turns["turn"] = turn("turn")
+        ledger.activities["a"] = activity("a", start: 1, end: 6)
+        ledger.activities["b"] = activity("b", start: 4, end: 8)
+        ledger.activities["c"] = activity("c", start: nil, end: 9)
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: [event("r")], costs: [1], interval: interval, vendor: nil)
+        let row = try #require(snapshot.turns.first)
+        #expect(row.toolBusyMs == 7000)
+        #expect(row.unassignedMs == 3000)
+        #expect(snapshot.coverage.positionedActivities == 2)
+        #expect(snapshot.tools.first?.summedDurationMs == 9000)
+        #expect(snapshot.activities.first { $0.id == "c" }?.startedAt == nil)
+    }
+
+    @Test func sourceAndHalfOpenFilteringRespectMixedVendorThreads() {
+        var ledger = ExecutionLedger()
+        ledger.turns["openai"] = turn("openai")
+        ledger.turns["deepseek"] = turn("deepseek", model: "deepseek-chat")
+        ledger.activities["a"] = activity("a", start: 1, end: 4, turn: "openai")
+        ledger.activities["b"] = activity("b", start: 1, end: 4, turn: "deepseek")
+        ledger.activities["edge"] = activity("edge", start: 20, end: 21, turn: "openai")
+        let events = [event("a", turn: "openai"), event("b", turn: "deepseek", model: "deepseek-chat"), event("edge", turn: "openai", at: 20)]
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, 2, 3],
+            interval: DateInterval(start: base, duration: 20), vendor: .openai)
+        #expect(snapshot.turns.count == 1)
+        #expect(snapshot.activities.count == 1)
+        #expect(snapshot.health.count == 1)
+        #expect(snapshot.turns.first?.totals.cost == 1)
+    }
+
+    @Test func agentsSeparateDirectFromSubtreeAndDoNotFollowForksOrCycles() throws {
+        var ledger = ExecutionLedger()
+        ledger.threads["root"] = ExecutionThread(id: "root")
+        ledger.threads["child"] = ExecutionThread(id: "child", parentID: "root", label: "Worker")
+        ledger.threads["fork"] = ExecutionThread(id: "fork", forkParentID: "root")
+        ledger.threads["cycle-a"] = ExecutionThread(id: "cycle-a", parentID: "cycle-b")
+        ledger.threads["cycle-b"] = ExecutionThread(id: "cycle-b", parentID: "cycle-a")
+        let events = [event("r"), event("c", thread: "child", turn: "child-turn"), event("f", thread: "fork", turn: "fork-turn"), event("cy", thread: "cycle-a", turn: "cy-turn")]
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, 2, 3, 4], interval: interval, vendor: nil)
+        let root = try #require(snapshot.agents.first { $0.id == "root" })
+        #expect(root.directTokens == 200 && root.subtreeTokens == 400)
+        #expect(root.directCost == 1 && root.subtreeCost == 3)
+        #expect(snapshot.agents.first { $0.id == "fork" }?.parentID == nil)
+        #expect(snapshot.agents.filter { $0.id.hasPrefix("cycle-") }.allSatisfy { $0.parentID == nil })
+        #expect(Set(snapshot.scoped(to: "child").agents.map(\.id)) == ["root", "child"])
+    }
+
+    @Test func matrixMediansCoverageUnknownPricesAndPartialTurns() throws {
+        var ledger = ExecutionLedger()
+        ledger.turns["a"] = turn("a", duration: 1000)
+        ledger.turns["b"] = turn("b", duration: 3000)
+        ledger.turns["b"]?.firstTokenMs = nil
+        let events = [event("a", turn: "a"), event("b", turn: "b"), event("unknown", turn: nil)]
+        let all = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, nil, 0], interval: interval, vendor: nil)
+        let cell = try #require(all.matrix.first)
+        #expect(cell.medianDurationMs == 2000)
+        #expect(cell.firstTokenSamples == 1)
+        #expect(all.coverage.responses == 3 && all.coverage.linkedResponses == 2)
+        #expect(all.coverage.unpriced == 1)
+        let partial = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, nil, 0],
+            interval: DateInterval(start: base.addingTimeInterval(3), end: base.addingTimeInterval(30)), vendor: nil)
+        #expect(partial.turns.filter { $0.status != "unlinked" }.allSatisfy { $0.isPartial && $0.durationMs == nil && $0.firstTokenMs == nil })
+    }
+
+    @Test func fingerprintTracksMetadataOnlyAndExitCodeChanges() {
+        var ledger = ExecutionLedger(); ledger.turns["turn"] = turn("turn")
+        ledger.activities["a"] = activity("a", start: 1, end: 2)
+        let a = ledger.fingerprint
+        ledger.activities["a"]?.exitCode = 1
+        #expect(ledger.fingerprint != a)
+        let b = ledger.fingerprint
+        ledger.turns["turn"]?.rootTurnID = "different-root"
+        #expect(ledger.fingerprint != b)
+    }
+    @Test func contextCapacityIsBoundToTheCurrentTurnAndRangeSpansAreClipped() {
+        var file = FileParse(modified: base, size: 0)
+        CodexParser.parse(json("session_meta", ["id": "root"])
+            + json("event_msg", ["type": "task_started", "turn_id": "a", "model_context_window": 100000])
+            + json("turn_context", ["turn_id": "a", "model": "gpt-test"])
+            + json("turn_context", ["turn_id": "b", "model": "gpt-other"])
+            + json("token_usage_record", ["thread_id": "root", "turn_id": "b", "response_id": "b0", "usage": ["input_tokens": 100, "output_tokens": 1]]), into: &file)
+        #expect(file.events.first?.event.contextWindow == nil)
+        CodexParser.parse(json("event_msg", ["type": "token_count", "info": ["model_context_window": 50000]])
+            + json("token_usage_record", ["thread_id": "root", "turn_id": "b", "response_id": "b1", "usage": ["input_tokens": 100, "output_tokens": 1]]), into: &file)
+        #expect(file.events.last?.event.contextWindow == 50000)
+        var ledger = ExecutionLedger(); ledger.turns["turn"] = turn("turn", duration: 100000)
+        ledger.turns["turn"]?.endedAt = base.addingTimeInterval(100)
+        ledger.activities["a"] = activity("a", start: 0, end: 100)
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: [], costs: [],
+            interval: DateInterval(start: base.addingTimeInterval(20), duration: 20), vendor: nil)
+        #expect(snapshot.turns.count == 1 && snapshot.activities.count == 1)
+        #expect(snapshot.activities.first?.startedAt == base.addingTimeInterval(20))
+        #expect(snapshot.activities.first?.endedAt == base.addingTimeInterval(40))
+        #expect(snapshot.activities.first?.durationMs == nil)
+        #expect(snapshot.turns.first?.toolBusyMs == 20000)
+        #expect(snapshot.turns.first?.durationMs == nil)
+    }
+
+    @Test func modelSwitchWithinOneTurnDoesNotAssignEverythingToLastModel() {
+        var ledger = ExecutionLedger(); ledger.turns["turn"] = turn("turn")
+        let events = [event("a", model: "gpt-a"), event("b", model: "gpt-b")]
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, 2], interval: interval, vendor: nil)
+        #expect(snapshot.matrix.count == 1)
+        #expect(snapshot.matrix.first?.model == "多模型")
+        #expect(snapshot.matrix.first?.cost == 3)
+    }
+
+    @Test func forkCompactionUsesCurrentTurnInsteadOfEmbeddedParentUsage() {
+        var file = FileParse(modified: base, size: 0)
+        CodexParser.parse(json("session_meta", ["id": "child", "forked_from_id": "parent"])
+            + json("event_msg", ["type": "task_started", "turn_id": "child-turn"])
+            + json("turn_context", ["turn_id": "child-turn", "model": "gpt-test"])
+            + json("compacted", ["compaction_response_id": "comp", "latest_token_usage_record": ["thread_id": "parent", "turn_id": "parent-turn"]]), into: &file)
+        #expect(file.execution.compactions.values.first?.threadID == "child")
+        #expect(file.execution.compactions.values.first?.turnID == "child-turn")
+    }
+
+}
