@@ -233,7 +233,7 @@ struct ModelsPage: View {
 struct ModelTable: View {
     let rows: [ModelRow]
     @ViewState private var sortOrder = [KeyPathComparator(\ModelRow.tokens, order: .reverse)]
-    @ViewState private var columns = ColumnStore<ModelRow>(key: "models").load()
+    @ViewState private var columns = ColumnStore<ModelRow>(key: "models.v2").load()
 
     var body: some View {
         Table(of: ModelRow.self, sortOrder: $sortOrder, columnCustomization: $columns) {
@@ -256,6 +256,19 @@ struct ModelTable: View {
                     .width(min: 46, ideal: 58).customizationID("output")
                 TableColumn("命中率", value: \ModelRow.hitRate) { (m: ModelRow) in Text(Fmt.percent(m.hitRate)) }
                     .width(min: 46, ideal: 56).customizationID("hit")
+                TableColumn("思考", value: \ModelRow.thinking) { (m: ModelRow) in
+                    Text(m.thinking > 0 ? Fmt.tokens(m.thinking) : "—").foregroundStyle(m.thinking > 0 ? .primary : .tertiary)
+                        .help(m.thinking > 0 ? "占输出 " + Fmt.percent(m.thinkingShare) : "记录中没有思考 token")
+                }
+                .width(min: 40, ideal: 54).customizationID("thinking")
+                TableColumn("耗时", value: \ModelRow.latency) { (m: ModelRow) in
+                    Text(m.latency > 0 ? String(format: "%.1fs", m.latency) : "—").foregroundStyle(.secondary)
+                }
+                .width(min: 38, ideal: 48).customizationID("latency")
+                TableColumn("速度", value: \ModelRow.speed) { (m: ModelRow) in
+                    Text(m.speed > 0 ? "\(Int(m.speed))/s" : "—").foregroundStyle(.secondary)
+                }
+                .width(min: 38, ideal: 50).customizationID("speed")
             }
             Group {
                 TableColumn("平均上下文", value: \ModelRow.avgPrompt) { (m: ModelRow) in Text(Fmt.tokens(m.avgPrompt)) }
@@ -265,7 +278,11 @@ struct ModelTable: View {
                 TableColumn("每次", value: \ModelRow.perRequest) { (m: ModelRow) in Text(Fmt.money(m.perRequest)) }
                     .width(min: 46, ideal: 56).customizationID("perReq")
                 TableColumn("单价/M", value: \ModelRow.blended) { (m: ModelRow) in Text(Fmt.money(m.blended)) }
-                    .width(min: 46, ideal: 58).customizationID("blended")
+                    .width(min: 46, ideal: 58).customizationID("blended").defaultVisibility(.hidden)
+                TableColumn("隐藏用量", value: \ModelRow.hidden) { (m: ModelRow) in
+                    Text(m.hidden > 0 ? Fmt.tokens(m.hidden) : "—").foregroundStyle(.secondary)
+                }
+                .width(min: 46, ideal: 60).customizationID("hidden").defaultVisibility(.hidden)
                 TableColumn("费用", value: \ModelRow.cost) { (m: ModelRow) in
                     Text(m.priced ? Fmt.money(m.cost) : "未定价").fontWeight(.semibold)
                 }
@@ -273,7 +290,7 @@ struct ModelTable: View {
                 TableColumn("计价说明") { (m: ModelRow) in
                     Text(m.priceNote ?? (m.priced ? "官方单价" : "在设置中添加价格")).foregroundStyle(.tertiary)
                 }
-                .width(min: 50, ideal: 96).customizationID("note")
+                .width(min: 50, ideal: 96).customizationID("note").defaultVisibility(.hidden)
             }
         } rows: {
             ForEach(rows.sorted(using: sortOrder)) { TableRow($0) }

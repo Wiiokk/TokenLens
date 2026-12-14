@@ -15,7 +15,7 @@ struct SessionsPage: View {
             HStack(spacing: 10) {
                 Picker("工具", selection: $client) {
                     Text("全部工具").tag(Client?.none)
-                    ForEach(Client.allCases, id: \.self) { Text($0.rawValue).tag(Client?.some($0)) }
+                    ForEach(Client.allCases, id: \.self) { Text($0.short).tag(Client?.some($0)) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -72,7 +72,10 @@ struct SessionsPage: View {
         let biggest = rows.max { $0.tokens < $1.tokens }
         return [
             .init(label: "会话", value: "\(rows.count)",
-                  note: "Claude Code \(rows.filter { $0.client == .claudeCode }.count) · Codex \(rows.filter { $0.client == .codex }.count)"),
+                  note: Client.allCases.compactMap { c in
+                      let n = rows.filter { $0.client == c }.count
+                      return n > 0 ? "\(c.short) \(n)" : nil
+                  }.joined(separator: " · ")),
             .init(label: "平均请求", value: "\(rows.reduce(0) { $0 + $1.requests } / n)", note: "次/会话"),
             .init(label: "平均费用", value: Fmt.money(rows.reduce(0) { $0 + $1.cost } / Double(n)), note: "/会话"),
             .init(label: "最长会话", value: longest.map { Fmt.shortDuration($0.duration) } ?? "—"),
@@ -194,12 +197,39 @@ struct SessionInspector: View {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("细节").font(.mono(12, weight: .semibold))
+                    let t = row.totals
+                    detail("思考", t.thinking > 0 ? Fmt.tokens(t.thinking) + " · 占输出 " + Fmt.percent(t.thinkingShare) : "—")
+                    detail("平均耗时", t.latencyCount > 0 ? String(format: "%.1fs · %d tok/s", t.avgLatency, Int(t.outputSpeed)) : "—")
+                    detail("联网调用", t.webCalls > 0 ? "\(t.webCalls) 次" : "—")
+                    detail("压缩与后台", t.hiddenTokens > 0 ? Fmt.tokens(t.hiddenTokens) + " · " + Fmt.money(t.hiddenCost) : "—")
+                }
+
+                let compactions = store.snapshot.compactions.filter { $0.sessionId == row.id }
+                if !compactions.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("会话压缩").font(.mono(12, weight: .semibold))
+                        ForEach(compactions, id: \.id) { c in
+                            HStack(spacing: 6) {
+                                Text(Fmt.stamp(c.date)).foregroundStyle(.secondary)
+                                Text(c.trigger == "manual" ? "手动" : "自动")
+                                Spacer()
+                                Text(Fmt.tokens(c.preTokens) + "→" + Fmt.tokens(c.postTokens)).foregroundStyle(.secondary)
+                                Text(Fmt.money(c.cost))
+                                if c.estimated { TagLabel(text: "估算") }
+                            }
+                            .font(.mono(11).monospacedDigit())
+                        }
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text("每次请求的 Token").font(.mono(12, weight: .semibold))
                     Chart(requests.indices, id: \.self) { i in
                         let e = requests[i].event
                         BarMark(x: .value("时间", e.date), y: .value("Token", e.total), width: .fixed(3))
-                            .foregroundStyle(e.vendor.color)
+                            .foregroundStyle(e.kind.isHidden ? Palette.warning : e.vendor.color)
                     }
                     .chartXAxis {
                         AxisMarks(values: .automatic(desiredCount: 3)) { _ in
@@ -238,6 +268,14 @@ struct SessionInspector: View {
                 .controlSize(.small)
             }
             .padding(16)
+        }
+    }
+
+    private func detail(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).font(.mono(11)).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.mono(11, weight: .medium).monospacedDigit())
         }
     }
 

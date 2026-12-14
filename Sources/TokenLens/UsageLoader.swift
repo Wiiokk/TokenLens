@@ -23,6 +23,30 @@ struct FileParse: Sendable {
     var titles: [String: String] = [:]
     var prompts: [String: String] = [:]
     var codex: CodexState?
+    var claude: ClaudeState?
+    var harness: HarnessState?
+    var compactions: [Compaction] = []
+    var costStates: [CostState] = []
+    var errors: [ApiError] = []
+}
+
+/// Claude Code parse state carried across incremental reads.
+struct ClaudeState: Sendable {
+    var pendingRequest: Date?
+    var lastTimestamp: Date?
+    var lastModel: String?
+    var pendingSummary: (date: Date, chars: Int)?
+}
+
+/// Claude Code's own cost figure next to ours, for the reconciliation card.
+struct Reconciliation: Sendable {
+    var sessions = 0
+    var reportedUSD = 0.0
+    var hiddenTokens = 0
+    var compactions = 0
+    var estimated = 0
+    /// Sessions Claude Code reported a total for, so our side of the comparison covers the same ones.
+    var sessionIds: Set<String> = []
 }
 
 struct SourceStatus: Sendable, Identifiable {
@@ -43,9 +67,12 @@ struct LoadConfig: Sendable, Equatable {
     var codexEnabled: Bool
     var codexPath: String
     var codexArchived: Bool
+    var harnessEnabled: Bool
+    var harnessPath: String
 
     var watchedPaths: [String] {
         (claudeEnabled ? [claudePath] : []) + (codexEnabled ? [codexPath + "/sessions"] : [])
+            + (harnessEnabled ? [harnessPath + "/sessions"] : [])
     }
 }
 
@@ -54,11 +81,15 @@ struct LoadResult: Sendable {
     var metas: [String: SessionMeta]
     var cache: [String: FileParse]
     var sources: [SourceStatus]
+    var compactions: [Compaction]
+    var errors: [ApiError]
+    var reconciliation: Reconciliation
     /// Cheap fingerprint of the merged data; unchanged means nothing to redraw.
     var signature: String
 }
 
-/// Reads Claude Code (~/.claude/projects/**/*.jsonl) and Codex (~/.codex/sessions, archived_sessions) transcripts.
+/// Reads Claude Code (~/.claude/projects/**/*.jsonl), Codex (~/.codex/sessions, archived_sessions)
+/// and DeepSeek Harness (~/.dsh/sessions/**/session.v4.jsonl.zstd) transcripts.
 enum UsageLoader {
     static func load(config: LoadConfig, cache old: [String: FileParse]) -> LoadResult {
         var cache: [String: FileParse] = [:]
@@ -66,6 +97,7 @@ enum UsageLoader {
 
         var claude = SourceStatus(client: .claudeCode, root: config.claudePath, enabled: config.claudeEnabled)
         var codex = SourceStatus(client: .codex, root: config.codexPath, enabled: config.codexEnabled)
+        var harness = SourceStatus(client: .harness, root: config.harnessPath, enabled: config.harnessEnabled)
         var codexTitles: [String: String] = [:]
         var targets: [(url: URL, modified: Date, size: Int, kind: Client)] = []
 
@@ -74,16 +106,23 @@ enum UsageLoader {
             claude.exists = FileManager.default.fileExists(atPath: root.path)
             targets += files(under: root, suffixes: [".jsonl"]).map { ($0.0, $0.1, $0.2, Client.claudeCode) }
         }
-        let zstd = config.codexArchived ? Zstd.binary : nil
+        let zstd = config.codexArchived || config.harnessEnabled ? Zstd.binary : nil
         if config.codexEnabled {
             let root = URL(fileURLWithPath: config.codexPath, isDirectory: true)
             codex.exists = FileManager.default.fileExists(atPath: root.appending(path: "sessions").path)
             codexTitles = CodexParser.threadNames(root.appending(path: "session_index.jsonl"))
             var found = files(under: root.appending(path: "sessions"), suffixes: [".jsonl"])
             found += files(under: root.appending(path: "archived_sessions"),
-                           suffixes: zstd == nil ? [".jsonl"] : [".jsonl", ".jsonl.zst"])
+                           suffixes: zstd == nil || !config.codexArchived ? [".jsonl"] : [".jsonl", ".jsonl.zst"])
             if config.codexArchived && zstd == nil { codex.note = "未找到 zstd，已跳过压缩的归档会话" }
             targets += found.map { ($0.0, $0.1, $0.2, Client.codex) }
+        }
+        if config.harnessEnabled {
+            let root = URL(fileURLWithPath: config.harnessPath, isDirectory: true).appending(path: "sessions")
+            harness.exists = FileManager.default.fileExists(atPath: root.path)
+            let found = files(under: root, suffixes: zstd == nil ? [".jsonl"] : [".jsonl", ".jsonl.zstd"])
+            if harness.exists && zstd == nil { harness.note = "未找到 zstd，无法读取压缩的会话记录" }
+            targets += found.map { ($0.0, $0.1, $0.2, Client.harness) }
         }
         for t in targets { owner[t.url.path] = t.kind }
 
@@ -106,6 +145,8 @@ enum UsageLoader {
         var events: [UsageEvent] = []
         var metas: [String: SessionMeta] = [:]
         var perClient: [Client: (files: Int, events: Int, latest: Date?)] = [:]
+        var compactions: [Compaction] = []
+        var errors: [ApiError] = []
         for path in cache.keys.sorted() {
             let file = cache[path]!
             let client = owner[path] ?? .claudeCode
@@ -117,10 +158,8 @@ enum UsageLoader {
                 var event = raw
                 // Codex records logged before the first turn_context belong to the file's first model.
                 if event.model == "gpt-unknown", let firstModel {
-                    event = UsageEvent(date: raw.date, sessionId: raw.sessionId, project: raw.project, model: firstModel,
-                                       vendor: Vendor.detect(model: firstModel, hint: file.codex?.providerHint),
-                                       client: .codex, input: raw.input, output: raw.output, write5m: raw.write5m,
-                                       write1h: raw.write1h, cacheRead: raw.cacheRead, fast: raw.fast)
+                    event.model = firstModel
+                    event.vendor = Vendor.detect(model: firstModel, hint: file.codex?.providerHint)
                 }
                 events.append(event)
                 stat.events += 1
@@ -128,16 +167,25 @@ enum UsageLoader {
                 if metas[event.sessionId]?.file == nil { metas[event.sessionId, default: SessionMeta()].file = path }
             }
             perClient[client] = stat
+            compactions += file.compactions
+            errors += file.errors
             for (sid, title) in file.titles { metas[sid, default: SessionMeta()].title = title }
             for (sid, prompt) in file.prompts where metas[sid]?.firstPrompt == nil {
                 metas[sid, default: SessionMeta()].firstPrompt = prompt
             }
         }
         for (sid, title) in codexTitles { metas[sid, default: SessionMeta()].title = title }
+        let claudeFiles = cache.filter { owner[$0.key] == .claudeCode }
+        let (hidden, reconciliation) = HiddenUsage.reconstruct(files: claudeFiles)
+        for (key, e) in hidden where seen.insert(key).inserted { events.append(e) }
         events.sort { $0.date < $1.date }
+        var seenCompactions = Set<String>()
+        compactions = compactions.filter { seenCompactions.insert($0.id).inserted }.sorted { $0.date < $1.date }
+        var seenErrors = Set<String>()
+        errors = errors.filter { seenErrors.insert("\($0.date.timeIntervalSince1970)|\($0.category)").inserted }
 
         var sources: [SourceStatus] = []
-        for var s in [claude, codex] {
+        for var s in [claude, codex, harness] {
             if let stat = perClient[s.client] {
                 s.files = stat.files
                 s.events = stat.events
@@ -145,15 +193,16 @@ enum UsageLoader {
             }
             sources.append(s)
         }
-        let signature = "\(events.count)|\(events.last?.date.timeIntervalSince1970 ?? 0)|\(metas.count)|\(cache.count)"
-        return LoadResult(events: events, metas: metas, cache: cache, sources: sources, signature: signature)
+        let signature = "\(events.count)|\(events.last?.date.timeIntervalSince1970 ?? 0)|\(metas.count)|\(cache.count)|\(compactions.count)|\(errors.count)|\(hidden.count)"
+        return LoadResult(events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
+                          errors: errors, reconciliation: reconciliation, signature: signature)
     }
 
     /// Reuses, extends or re-reads one file's parse.
     private static func refresh(_ url: URL, modified: Date, size: Int, old: FileParse?, kind: Client,
                                 zstd: String?) -> FileParse? {
         if let old, old.modified == modified, old.size == size { return old }
-        let compressed = url.path.hasSuffix(".zst")
+        let compressed = url.path.hasSuffix(".zst") || url.path.hasSuffix(".zstd")
 
         if !compressed, var p = old, size > p.size, p.offset > 0, p.offset <= size {
             p.modified = modified
@@ -163,7 +212,11 @@ enum UsageLoader {
         }
 
         var p = FileParse(modified: modified, size: size)
-        if kind == .codex { p.codex = CodexState() }
+        switch kind {
+        case .codex: p.codex = CodexState()
+        case .claudeCode: p.claude = ClaudeState()
+        case .harness: p.harness = HarnessState()
+        }
         let data: Data?
         if compressed, let zstd {
             data = Zstd.decompress(url, binary: zstd)
@@ -183,6 +236,7 @@ enum UsageLoader {
         switch kind {
         case .claudeCode: ClaudeParser.parse(complete, into: &p)
         case .codex: CodexParser.parse(complete, into: &p)
+        case .harness: HarnessParser.parse(complete, into: &p)
         }
         p.offset += complete.count
     }
@@ -239,26 +293,102 @@ enum ClaudeParser {
     private static let titleMark = Data(#""type":"custom-title""#.utf8)
     private static let userMark = Data(#""type":"user""#.utf8)
     private static let toolResultMark = Data(#""tool_result""#.utf8)
+    private static let requestMark = Data(#""type":"api-request","#.utf8)
+    private static let costMark = Data(#""type":"cost-state""#.utf8)
+    private static let compactMark = Data(#""subtype":"compact_boundary""#.utf8)
+    private static let summaryMark = Data(#""isCompactSummary":true"#.utf8)
+    private static let errorMark = Data(#""subtype":"api_error""#.utf8)
+
+    private enum Line { case assistant, title, user, request, cost, compact, summary, error }
+
+    private static func classify(_ line: Data) -> Line? {
+        if line.has(assistantMark) { return line.has(usageMark) ? .assistant : nil }
+        if line.has(requestMark) { return .request }
+        if line.has(costMark) { return .cost }
+        if line.has(compactMark) { return .compact }
+        if line.has(errorMark) { return .error }
+        if line.has(titleMark) { return .title }
+        if line.has(userMark) {
+            if line.has(summaryMark) { return .summary }
+            return line.has(toolResultMark) ? nil : .user
+        }
+        return nil
+    }
 
     static func parse(_ data: Data, into out: inout FileParse) {
         let (isoFrac, iso) = UsageLoader.makeISO()
+        var st = out.claude ?? ClaudeState()
+        defer { out.claude = st }
+        func date(_ obj: [String: Any]) -> Date? {
+            (obj["timestamp"] as? String).flatMap { isoFrac.date(from: $0) ?? iso.date(from: $0) }
+        }
 
         for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
-            let isAssistant = line.has(assistantMark) && line.has(usageMark)
-            let isTitle = !isAssistant && line.has(titleMark)
-            let isUser = !isAssistant && !isTitle && line.has(userMark)
-                && !line.has(toolResultMark)
-            guard isAssistant || isTitle || isUser,
+            guard let kind = classify(line),
                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let sid = obj["sessionId"] as? String
             else { continue }
+            let when = date(obj)
+            if let when { st.lastTimestamp = when }
 
-            if isTitle {
+            switch kind {
+            case .title:
                 if let t = obj["customTitle"] as? String, !t.isEmpty { out.titles[sid] = t }
-                continue
-            }
 
-            if isUser {
+            case .request:
+                st.pendingRequest = when
+
+            case .cost:
+                guard let at = st.lastTimestamp, let mu = obj["modelUsage"] as? [String: Any] else { continue }
+                var usage: [String: [Int]] = [:]
+                for (model, raw) in mu {
+                    guard let u = raw as? [String: Any] else { continue }
+                    usage[model] = [u["inputTokens"] as? Int ?? 0, u["outputTokens"] as? Int ?? 0,
+                                    u["cacheReadInputTokens"] as? Int ?? 0, u["cacheCreationInputTokens"] as? Int ?? 0]
+                }
+                let start = (obj["startTime"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? at
+                out.costStates.append(CostState(sessionId: sid, at: at, startTime: start,
+                                                totalUSD: obj["totalCostUSD"] as? Double ?? 0, usage: usage,
+                                                eventIndex: out.events.count))
+
+            case .compact:
+                guard let when, let meta = obj["compactMetadata"] as? [String: Any] else { continue }
+                var c = Compaction(date: when, sessionId: sid, trigger: meta["trigger"] as? String ?? "auto",
+                                   preTokens: meta["preTokens"] as? Int ?? 0, postTokens: meta["postTokens"] as? Int ?? 0,
+                                   durationMs: meta["durationMs"] as? Int ?? 0, model: st.lastModel,
+                                   eventIndex: out.events.count)
+                if let p = st.pendingSummary, abs(p.date.timeIntervalSince(when)) < 30 {
+                    c.summaryChars = p.chars
+                    st.pendingSummary = nil
+                }
+                out.compactions.append(c)
+
+            case .summary:
+                guard let when, let msg = obj["message"] as? [String: Any] else { continue }
+                let chars: Int
+                if let text = msg["content"] as? String {
+                    chars = text.count
+                } else if let blocks = msg["content"] as? [[String: Any]] {
+                    chars = blocks.reduce(0) { $0 + (($1["text"] as? String)?.count ?? 0) }
+                } else { continue }
+                // The summary can be written just before or just after its boundary marker.
+                if let i = out.compactions.lastIndex(where: { $0.sessionId == sid && $0.summaryChars == nil }),
+                   abs(out.compactions[i].date.timeIntervalSince(when)) < 30 {
+                    out.compactions[i].summaryChars = chars
+                } else {
+                    st.pendingSummary = (when, chars)
+                }
+
+            case .error:
+                guard let when else { continue }
+                var text = (obj["error"] as? String) ?? ""
+                if let e = obj["error"] as? [String: Any] {
+                    text = [e["formatted"], e["message"], e["status"], (e["connection"] as? [String: Any])?["code"]]
+                        .compactMap { $0.map { "\($0)" } }.joined(separator: " ")
+                }
+                out.errors.append(ApiError(date: when, sessionId: sid, category: ApiError.categorize(text)))
+
+            case .user:
                 guard out.prompts[sid] == nil, obj["isSidechain"] as? Bool != true, obj["isMeta"] as? Bool != true,
                       let msg = obj["message"] as? [String: Any]
                 else { continue }
@@ -267,38 +397,144 @@ enum ClaudeParser {
                     text = blocks.first(where: { $0["type"] as? String == "text" })?["text"] as? String
                 }
                 if let p = UsageLoader.cleanPrompt(text) { out.prompts[sid] = p }
-                continue
+
+            case .assistant:
+                guard let msg = obj["message"] as? [String: Any],
+                      let usage = msg["usage"] as? [String: Any],
+                      let model = msg["model"] as? String, !model.hasPrefix("<"),
+                      let when
+                else { continue }
+                let key = "cc|\(msg["id"] as? String ?? UUID().uuidString)|\(obj["requestId"] as? String ?? "")"
+                // Later content blocks of the same response: only stretch its latency.
+                if let last = out.events.indices.last, out.events[last].key == key {
+                    if let start = st.pendingRequest {
+                        out.events[last].event.latencyMs = max(0, Int(when.timeIntervalSince(start) * 1000))
+                    }
+                    continue
+                }
+
+                let input = usage["input_tokens"] as? Int ?? 0
+                let output = usage["output_tokens"] as? Int ?? 0
+                let write = usage["cache_creation_input_tokens"] as? Int ?? 0
+                let read = usage["cache_read_input_tokens"] as? Int ?? 0
+                guard input + output + write + read > 0 else { continue }
+
+                var write1h = 0
+                if let split = usage["cache_creation"] as? [String: Any] {
+                    write1h = min(write, split["ephemeral_1h_input_tokens"] as? Int ?? 0)
+                }
+                let branch = (obj["gitBranch"] as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 }
+
+                var event = UsageEvent(
+                    date: when, sessionId: sid, project: UsageLoader.projectName(cwd: obj["cwd"] as? String),
+                    model: model, vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
+                    input: input, output: output, write5m: write - write1h, write1h: write1h, cacheRead: read,
+                    fast: (usage["speed"] as? String) == "fast"
+                )
+                event.branch = branch
+                event.thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0
+                if let tools = usage["server_tool_use"] as? [String: Any] {
+                    event.webCalls = (tools["web_search_requests"] as? Int ?? 0) + (tools["web_fetch_requests"] as? Int ?? 0)
+                }
+                if let start = st.pendingRequest, when >= start, when.timeIntervalSince(start) < 1800 {
+                    event.latencyMs = Int(when.timeIntervalSince(start) * 1000)
+                }
+                // Keep the request start for this response's later blocks; the next api-request replaces it.
+                st.lastModel = model
+                out.events.append((key, event))
             }
-
-            guard let msg = obj["message"] as? [String: Any],
-                  let usage = msg["usage"] as? [String: Any],
-                  let model = msg["model"] as? String, !model.hasPrefix("<"),
-                  let ts = obj["timestamp"] as? String,
-                  let date = isoFrac.date(from: ts) ?? iso.date(from: ts)
-            else { continue }
-
-            let input = usage["input_tokens"] as? Int ?? 0
-            let output = usage["output_tokens"] as? Int ?? 0
-            let write = usage["cache_creation_input_tokens"] as? Int ?? 0
-            let read = usage["cache_read_input_tokens"] as? Int ?? 0
-            guard input + output + write + read > 0 else { continue }
-
-            var write1h = 0
-            if let split = usage["cache_creation"] as? [String: Any] {
-                write1h = min(write, split["ephemeral_1h_input_tokens"] as? Int ?? 0)
-            }
-            let branch = (obj["gitBranch"] as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 }
-
-            var event = UsageEvent(
-                date: date, sessionId: sid, project: UsageLoader.projectName(cwd: obj["cwd"] as? String),
-                model: model, vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
-                input: input, output: output, write5m: write - write1h, write1h: write1h, cacheRead: read,
-                fast: (usage["speed"] as? String) == "fast"
-            )
-            event.branch = branch
-            let key = "cc|\(msg["id"] as? String ?? UUID().uuidString)|\(obj["requestId"] as? String ?? "")"
-            out.events.append((key, event))
         }
+    }
+}
+
+/// Rebuilds usage that Claude Code bills but never writes as a response: conversation compaction
+/// and background side calls. Each transcript carries `cost-state` lines with Claude Code's cumulative
+/// totals for the conversation in that file (continued sessions replay the earlier history first), so
+/// between two of them, the totals' increase minus the responses written in between is hidden usage.
+enum HiddenUsage {
+    static func reconstruct(files: [String: FileParse]) -> ([(key: String, event: UsageEvent)], Reconciliation) {
+        var hidden: [(key: String, event: UsageEvent)] = []
+        var rec = Reconciliation()
+        var counted = Set<String>()
+        var reported: [String: Double] = [:]
+
+        for (path, file) in files where !path.contains("/subagents/") {
+            // Side agents (web fetch etc.) log to <session>/subagents/*.jsonl and count toward the parent's totals.
+            let prefix = String(path.dropLast(".jsonl".count)) + "/"
+            let side = files.filter { $0.key.hasPrefix(prefix) }.flatMap { $0.value.events.map(\.event) }
+            let project = file.events.last?.event.project ?? side.last?.project ?? "未知项目"
+            var covered = Set<String>()
+
+            var prev: [String: [Int]] = [:]
+            var prevIndex = 0
+            var prevAt = file.costStates.first?.startTime ?? .distantPast
+            for cs in file.costStates {
+                reported[cs.sessionId] = cs.totalUSD
+                let reset = cs.usage.contains { model, v in zip(v, prev[model] ?? [0, 0, 0, 0]).contains { $0 < $1 } }
+                if reset { prev = [:] }
+                let main = file.events[min(prevIndex, cs.eventIndex)..<cs.eventIndex].map(\.event)
+                let window = main + side.filter { $0.date > prevAt && $0.date <= cs.at }
+                let inWindow = file.compactions.filter { $0.eventIndex >= prevIndex && $0.eventIndex <= cs.eventIndex
+                    && $0.date <= cs.at.addingTimeInterval(60) }
+
+                for (model, now) in cs.usage {
+                    let before = prev[model] ?? [0, 0, 0, 0]
+                    var seen = [0, 0, 0, 0]
+                    for e in window where e.model == model {
+                        seen[0] += e.input; seen[1] += e.output; seen[2] += e.cacheRead; seen[3] += e.cacheWrite
+                    }
+                    let gap = (0..<4).map { max(0, now[$0] - before[$0] - seen[$0]) }
+                    guard gap.reduce(0, +) >= 200 else { continue }
+
+                    // Spread the gap over this interval's compactions by size; with none, it is background work.
+                    let targets: [Compaction?] = inWindow.isEmpty ? [nil] : inWindow
+                    let weights = targets.map { Double($0?.preTokens ?? 1) }
+                    let sum = max(1, weights.reduce(0, +))
+                    for (j, c) in targets.enumerated() {
+                        let part = gap.map { Int((Double($0) * weights[j] / sum).rounded()) }
+                        var e = UsageEvent(date: c?.date ?? cs.at, sessionId: cs.sessionId, project: project, model: model,
+                                           vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
+                                           input: part[0], output: part[1], write5m: part[3], write1h: 0,
+                                           cacheRead: part[2], fast: false)
+                        e.kind = c == nil ? .background : .compaction
+                        // Identical in a replayed copy of this file, so the copy is dropped by the caller.
+                        let key = "hid|\(cs.sessionId)|\(model)|\(now)|\(before)|\(c?.id ?? "-")"
+                        hidden.append((key, e))
+                        if counted.insert(key).inserted { rec.hiddenTokens += e.total }
+                    }
+                }
+                for c in inWindow { covered.insert(c.id) }
+                prev = cs.usage
+                prevIndex = cs.eventIndex
+                prevAt = cs.at
+            }
+
+            // Compactions after the file's last cost-state: estimate until Claude Code writes the next total.
+            for c in file.compactions where !covered.contains(c.id) {
+                let model = c.model ?? file.events.last?.event.model ?? "claude-opus-5-5"
+                hidden.append(("est|\(c.id)", estimate(c, project: project, model: model)))
+            }
+        }
+        rec.sessions = reported.count
+        rec.sessionIds = Set(reported.keys)
+        rec.reportedUSD = reported.values.reduce(0, +)
+        rec.compactions = Set(files.values.flatMap { $0.compactions.map(\.id) }).count
+        rec.estimated = Set(hidden.filter { $0.event.kind == .compactionEstimate }.map(\.key)).count
+        // A compaction estimated in one file but reconciled in another (a continued session) is not an estimate.
+        let reconciled = Set(hidden.filter { $0.event.kind == .compaction }.compactMap { $0.key.split(separator: "|").last.map(String.init) })
+        hidden.removeAll { $0.event.kind == .compactionEstimate && reconciled.contains(String($0.key.dropFirst(4))) }
+        return (hidden, rec)
+    }
+
+    /// The summary request re-reads the whole conversation (almost all from cache) and writes the summary.
+    /// Output ≈ 0.64 tokens per summary character, measured on this machine's reconciled compactions.
+    private static func estimate(_ c: Compaction, project: String, model: String) -> UsageEvent {
+        var e = UsageEvent(date: c.date, sessionId: c.sessionId, project: project, model: model,
+                           vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
+                           input: 0, output: Int(Double(c.summaryChars ?? 12_000) * 0.64), write5m: 0, write1h: 0,
+                           cacheRead: c.preTokens, fast: false)
+        e.kind = .compactionEstimate
+        return e
     }
 }
 
@@ -322,12 +558,14 @@ enum CodexParser {
             let write = u["cache_write_input_tokens"] as? Int ?? 0
             let output = u["output_tokens"] as? Int ?? 0
             guard input + output > 0 else { return nil }
-            return UsageEvent(
+            var e = UsageEvent(
                 date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: st.model,
                 vendor: Vendor.detect(model: st.model, hint: st.providerHint), client: .codex,
                 input: max(0, input - cached - write), output: output, write5m: write, write1h: 0,
                 cacheRead: cached, fast: false
             )
+            e.thinking = u["reasoning_output_tokens"] as? Int ?? 0
+            return e
         }
 
         for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
@@ -397,6 +635,98 @@ enum CodexParser {
             out[id] = name
         }
         return out
+    }
+}
+
+// MARK: - DeepSeek Harness
+
+/// Harness parse state carried across reads of the same session file.
+struct HarnessState: Sendable {
+    var sessionId: String?
+    var cwd: String?
+    var isSubagent = false
+    var model = "deepseek-unknown"
+    var stepStart: Date?
+}
+
+/// session.v4.jsonl: one event per line with a millisecond `time`. Every `assistant/message`
+/// carries that response's usage; `inputTokens` excludes the cache hits counted in `cacheReadTokens`.
+/// Subagents get their own session file pointing at `parentSession`; their usage is filed under the parent.
+enum HarnessParser {
+    private static let assistantMark = Data(#""type":"assistant/message""#.utf8)
+    private static let sessionMark = Data(#""type":"session","#.utf8)
+    private static let stepMark = Data(#""type":"step/start""#.utf8)
+    private static let titleMark = Data(#""type":"session/title""#.utf8)
+    private static let userMark = Data(#""type":"user/message""#.utf8)
+    private static let searchMark = Data(#""type":"web/deepseek-search-llm-request""#.utf8)
+    private static let modelMark = Data(#""type":"model/selection""#.utf8)
+
+    static func parse(_ data: Data, into out: inout FileParse) {
+        var st = out.harness ?? HarnessState()
+        defer { out.harness = st }
+
+        for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
+            let isAssistant = line.has(assistantMark)
+            let isStep = !isAssistant && line.has(stepMark)
+            let isSearch = !isAssistant && !isStep && line.has(searchMark)
+            if isSearch, !out.events.isEmpty {
+                // The web-search tool runs its own LLM calls; their usage is not logged, only the count.
+                out.events[out.events.count - 1].event.webCalls += 1
+                continue
+            }
+            guard isAssistant || isStep || line.has(sessionMark) || line.has(titleMark) || line.has(userMark)
+                    || line.has(modelMark),
+                  let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  let type = obj["type"] as? String
+            else { continue }
+            let data = obj["data"] as? [String: Any] ?? [:]
+            let date = (obj["time"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+
+            switch type {
+            case "session":
+                let id = obj["id"] as? String
+                let parent = obj["parentSession"] as? String
+                st.isSubagent = parent != nil
+                st.sessionId = parent ?? id
+                st.cwd = obj["cwd"] as? String
+            case "step/start":
+                st.stepStart = date
+            case "model/selection":
+                if let m = data["model"] as? String { st.model = m }
+            case "session/title":
+                if !st.isSubagent, let sid = st.sessionId, let t = data["title"] as? String, !t.isEmpty {
+                    out.titles[sid] = t
+                }
+            case "user/message":
+                guard !st.isSubagent, let sid = st.sessionId, out.prompts[sid] == nil,
+                      let message = data["message"] as? [String: Any],
+                      let content = message["content"] as? [[String: Any]] else { continue }
+                let text = content.first { $0["type"] as? String == "text" }?["text"] as? String
+                if let p = UsageLoader.cleanPrompt(text) { out.prompts[sid] = p }
+            case "assistant/message":
+                guard let date, let sid = st.sessionId,
+                      let u = data["usage"] as? [String: Any],
+                      let message = data["message"] as? [String: Any] else { continue }
+                let input = u["inputTokens"] as? Int ?? 0
+                let output = u["outputTokens"] as? Int ?? 0
+                let read = u["cacheReadTokens"] as? Int ?? 0
+                let write = u["cacheWriteTokens"] as? Int ?? 0
+                guard input + output + read + write > 0 else { continue }
+                let source = message["source"] as? [String: Any]
+                if let m = source?["model"] as? String, !m.isEmpty { st.model = m }
+                var e = UsageEvent(
+                    date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: st.model,
+                    vendor: Vendor.detect(model: st.model, hint: .deepseek), client: .harness,
+                    input: input, output: output, write5m: write, write1h: 0, cacheRead: read, fast: false
+                )
+                if let start = st.stepStart, date > start { e.latencyMs = Int(date.timeIntervalSince(start) * 1000) }
+                st.stepStart = nil
+                let id = message["id"] as? String ?? "\(sid)#\(obj["seq"] ?? date.timeIntervalSince1970)"
+                out.events.append(("dsh|" + id, e))
+            default:
+                continue
+            }
+        }
     }
 }
 

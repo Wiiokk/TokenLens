@@ -21,7 +21,8 @@ struct Entry {
         let settings = AppSettings()
         let config = LoadConfig(claudeEnabled: settings.claudeEnabled, claudePath: settings.claudePath,
                                 codexEnabled: settings.codexEnabled, codexPath: settings.codexPath,
-                                codexArchived: settings.codexArchived)
+                                codexArchived: settings.codexArchived,
+                                harnessEnabled: settings.harnessEnabled, harnessPath: settings.harnessPath)
         let t0 = Date()
         let result = UsageLoader.load(config: config, cache: [:])
         print("full load \(Int(Date().timeIntervalSince(t0) * 1000))ms")
@@ -37,6 +38,12 @@ struct Entry {
                                     savings: result.events.map { book.savings($0) }, metas: result.metas,
                                     range: .month, vendor: nil, now: .now, modelOrder: [:], book: book)
         print("month total=\(snap.totals.total) cost=\(Fmt.money(snap.totals.cost)) saved=\(Fmt.money(snap.totals.saved)) unpriced=\(snap.totals.unpriced) avgCtx=\(snap.totals.avgPrompt) p95=\(snap.p95Prompt) feed=\(snap.feed.count) build=\(Int(Date().timeIntervalSince(start) * 1000))ms")
+        let t = snap.totals
+        print("hidden=\(t.hiddenTokens) hiddenCost=\(Fmt.money(t.hiddenCost)) compactions=\(t.compactions) estimated=\(t.estimatedTokens) thinking=\(t.thinking) webCalls=\(t.webCalls) avgLatency=\(String(format: "%.1f", t.avgLatency))s speed=\(Int(t.outputSpeed))tok/s errors=\(result.errors.count)")
+        print("reconciliation: \(result.reconciliation)")
+        for e in result.events where e.kind != .request {
+            print("  hidden \(e.kind.rawValue) \(e.date) \(e.sessionId.prefix(8)) \(e.model) in=\(e.input) out=\(e.output) read=\(e.cacheRead) write=\(e.cacheWrite)")
+        }
         for m in snap.models {
             print("  \(m.vendor.label)\t\(m.model)\t\(m.name)\ttokens=\(m.tokens)\tin=\(m.totals.input) read=\(m.totals.cacheRead) write=\(m.totals.cacheWrite) out=\(m.output)\treq=\(m.requests)\tcost=\(Fmt.money(m.cost))")
         }

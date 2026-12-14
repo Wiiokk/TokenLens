@@ -150,13 +150,13 @@ struct SourcesPage: View {
         let unpriced = store.snapshot.models.filter { !$0.priced || $0.priceNote?.contains("估算") == true }
         ScrollView {
             VStack(spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(store.sources) { s in SourceCard(source: s) }
                 }
-                .fixedSize(horizontal: false, vertical: true)
                 .reveal(0)
 
                 HStack(alignment: .top, spacing: 12) {
+                    ReconcileCard()
                     DeepSeekCard()
                     RateCard()
                 }
@@ -191,7 +191,9 @@ struct SourcesPage: View {
                     VStack(alignment: .leading, spacing: 5) {
                         note("Claude Code：读取 ~/.claude/projects 下每条 API 响应的 usage，按消息 ID 去重。")
                         note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除。")
-                        note("DeepSeek：通过 CC Switch 等工具在 Claude Code 或 Codex 中使用 DeepSeek 模型时自动识别；DeepSeek 只提供余额接口，不提供用量明细。")
+                        note("DeepSeek Harness：解压 ~/.dsh/sessions 下的 session.v4.jsonl.zstd，读取每条 assistant/message 的 usage；子代理计入父会话。联网搜索内部的模型调用不记录用量，只统计次数。")
+                        note("DeepSeek：Harness 之外，通过 CC Switch 等工具在 Claude Code 或 Codex 中使用 DeepSeek 模型时也会自动识别。")
+                        note("压缩与后台：Claude Code 不把会话压缩、后台调用写成响应记录。Token Lens 用记录里的累计用量（cost-state）减去已记录的响应，把差额补回；还没有下一条累计时，按压缩前上下文估算，并标为「估算」。")
                         note("费用按各家 API 官方单价估算（OpenAI 超过 272K 输入用长上下文价，DeepSeek 区分高峰与闲时），订阅套餐不按此计费。")
                     }
                 }
@@ -215,10 +217,18 @@ struct SourceCard: View {
 
     var body: some View {
         @Bindable var settings = settings
-        let enabled = source.client == .claudeCode ? $settings.claudeEnabled : $settings.codexEnabled
+        let enabled = switch source.client {
+        case .claudeCode: $settings.claudeEnabled
+        case .codex: $settings.codexEnabled
+        case .harness: $settings.harnessEnabled
+        }
+        let subtitle = switch source.client {
+        case .claudeCode: "Anthropic 官方 CLI / 桌面端"
+        case .codex: "OpenAI Codex CLI / 桌面端"
+        case .harness: "DeepSeek 官方智能体桌面端"
+        }
         GlassCard {
-            CardHeader(title: source.client.rawValue, subtitle: source.client == .claudeCode ? "Anthropic 官方 CLI / 桌面端" : "OpenAI Codex CLI / 桌面端",
-                       symbol: source.client.symbol) {
+            CardHeader(title: source.client.rawValue, subtitle: subtitle, symbol: source.client.symbol) {
                 Toggle("启用", isOn: enabled).toggleStyle(.switch).labelsHidden().controlSize(.small)
             }
             HStack(spacing: 6) {
@@ -257,6 +267,48 @@ struct SourceCard: View {
 
     private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary) }
     private func value(_ s: String) -> some View { Text(s).font(.mono(11.5).monospacedDigit()) }
+}
+
+/// Claude Code's own running cost next to ours for the same sessions; a big gap means usage we can't see.
+struct ReconcileCard: View {
+    @Environment(UsageStore.self) private var store
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        let r = store.reconciliation
+        let reported = settings.priceBook.convert(r.reportedUSD, from: .usd)
+        let ours = store.reconciledCost
+        let diff = reported > 0 ? (ours - reported) / reported : 0
+        GlassCard {
+            CardHeader(title: "Claude Code 对账", subtitle: "与 Claude Code 自报的累计费用比较", symbol: "checklist")
+            if r.sessions == 0 {
+                Text("记录里还没有 Claude Code 的累计费用（cost-state）。").font(.mono(11.5)).foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
+                    row("Claude Code 自报", Fmt.money(reported))
+                    row("Token Lens 估算", Fmt.money(ours))
+                    GridRow {
+                        label("差异")
+                        Text((diff >= 0 ? "+" : "") + Fmt.percent(diff))
+                            .font(.mono(11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(abs(diff) < 0.05 ? Color(hex: 0x0ca30c) : Palette.warning)
+                    }
+                    Divider().gridCellColumns(2)
+                    row("覆盖会话", "\(r.sessions)")
+                    row("补回的隐藏用量", Fmt.tokens(r.hiddenTokens) + " tok")
+                    row("会话压缩", "\(r.compactions) 次" + (r.estimated > 0 ? "（\(r.estimated) 次估算）" : ""))
+                }
+                Text("只比较带累计费用的会话（全部时间）；差异主要来自价格表与 Claude Code 内置价格的不同。")
+                    .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func row(_ l: String, _ v: String) -> some View {
+        GridRow { label(l); Text(v).font(.mono(11.5).monospacedDigit()) }
+    }
+
+    private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary) }
 }
 
 struct DeepSeekCard: View {

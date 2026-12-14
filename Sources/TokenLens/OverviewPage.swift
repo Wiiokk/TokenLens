@@ -35,6 +35,13 @@ struct OverviewPage: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .reveal(3)
+
+                    HStack(alignment: .top, spacing: 10) {
+                        CompactionCard(rows: s.compactions)
+                        ErrorCard(snapshot: s).frame(width: 360)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .reveal(4)
                 }
             }
             .padding(14)
@@ -201,7 +208,14 @@ struct ReadoutCard: View {
             ReadoutRow(key: "命中率", value: Fmt.percent(t.hitRate), note: "读取÷输入侧")
             ReadoutRow(key: "请求", value: Fmt.exact(t.requests), note: Fmt.money(t.requests > 0 ? t.cost / Double(t.requests) : 0) + "/次")
             ReadoutRow(key: "平均上下文", value: Fmt.tokens(t.avgPrompt), note: "p95 " + Fmt.tokens(snapshot.p95Prompt))
-            ReadoutRow(key: "会话", value: "\(snapshot.sessionCount)", note: "\(snapshot.projects.count) 个项目")
+            ReadoutRow(key: "思考", value: Fmt.tokens(t.thinking), note: "占输出 " + Fmt.percent(t.thinkingShare, digits: 0))
+            ReadoutRow(key: "平均耗时", value: t.latencyCount > 0 ? String(format: "%.1fs", t.avgLatency) : "—",
+                       note: t.latencyCount > 0 ? "\(Int(t.outputSpeed)) tok/s" : nil)
+            Divider().opacity(0.4)
+            ReadoutRow(key: "压缩与后台", value: Fmt.tokens(t.hiddenTokens),
+                       note: t.compactions > 0 ? "压缩 \(t.compactions) 次" : "无压缩", color: Palette.series[4])
+            ReadoutRow(key: "API 错误", value: "\(snapshot.errorCount)",
+                       note: snapshot.errorKinds.first.map { "\($0.0) \($0.1)" })
         }
     }
 }
@@ -309,6 +323,7 @@ struct RequestTailCard: View {
                             HStack(spacing: 4) {
                                 Circle().fill(r.vendor.color).frame(width: 5, height: 5)
                                 Text(r.model).lineLimit(1)
+                                if r.kind.isHidden { KindTag(kind: r.kind) }
                             }
                             Text(Fmt.tokens(r.prompt)).gridColumnAlignment(.trailing)
                             Text(Fmt.tokens(r.output)).gridColumnAlignment(.trailing)
@@ -363,6 +378,79 @@ struct ContextCard: View {
     }
 }
 
+// MARK: - Compaction & errors
+
+/// Compactions in range: Claude Code bills the summary request but never writes it as a response.
+struct CompactionCard: View {
+    let rows: [CompactionRow]
+
+    var body: some View {
+        GlassCard(spacing: 7) {
+            CardHeader(title: "会话压缩", subtitle: "/compact 与自动压缩的用量（对账自 Claude Code 累计记录）",
+                       symbol: "arrow.down.right.and.arrow.up.left", tag: "compact")
+            if rows.isEmpty {
+                EmptyHint(text: "这个时间段没有压缩")
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
+                    GridRow {
+                        ForEach(["时间", "会话", "方式", "压缩前 → 后", "用量", "费用"], id: \.self) { h in
+                            Text(h).font(.mono(9.5, weight: .medium)).foregroundStyle(.tertiary)
+                        }
+                    }
+                    ForEach(rows.prefix(6)) { r in
+                        GridRow {
+                            Text(Fmt.stamp(r.date)).foregroundStyle(.secondary)
+                            Text(r.title).lineLimit(1).frame(maxWidth: 220, alignment: .leading)
+                            Text(r.trigger == "manual" ? "手动" : "自动").foregroundStyle(.secondary)
+                            Text(r.preTokens > 0 ? Fmt.tokens(r.preTokens) + " → " + Fmt.tokens(r.postTokens) : "—")
+                            HStack(spacing: 4) {
+                                Text(Fmt.tokens(r.tokens)).fontWeight(.semibold)
+                                if r.estimated { TagLabel(text: "估算") }
+                            }
+                            Text(Fmt.money(r.cost)).gridColumnAlignment(.trailing)
+                        }
+                        .font(.mono(10.5))
+                        .monospacedDigit()
+                    }
+                }
+                if rows.contains(where: \.estimated) {
+                    Text("估算：按压缩前上下文（缓存读取）与摘要长度推算；Claude Code 写入下一条累计记录后自动换成准确值。")
+                        .font(.mono(9.5)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+struct ErrorCard: View {
+    let snapshot: Snapshot
+
+    var body: some View {
+        let peak = Double(max(1, snapshot.errorKinds.first?.1 ?? 1))
+        GlassCard(spacing: 8) {
+            CardHeader(title: "API 错误", subtitle: "Claude Code 记录的失败与重试", symbol: "exclamationmark.triangle", tag: "errors") {
+                Text("\(snapshot.errorCount)").font(.mono(14, weight: .semibold)).monospacedDigit()
+            }
+            if snapshot.errorKinds.isEmpty {
+                EmptyHint(text: "没有错误")
+            } else {
+                RankedBarList(rows: snapshot.errorKinds.prefix(5).map { k in
+                    RankedRow(id: k.0, name: k.0, color: Palette.series[7], fraction: Double(k.1) / peak,
+                              value: "\(k.1) 次", share: Double(k.1) / Double(max(1, snapshot.errorCount)))
+                }, nameWidth: 80)
+            }
+        }
+    }
+}
+
+struct KindTag: View {
+    let kind: EventKind
+
+    var body: some View {
+        TagLabel(text: kind.label, color: kind == .background ? Palette.other : Palette.series[4])
+    }
+}
+
 // MARK: - Shared
 
 struct BudgetRing: View {
@@ -399,7 +487,7 @@ struct NoDataCard: View {
             VStack(spacing: 10) {
                 Image(systemName: "tray").font(.system(size: 30)).foregroundStyle(.secondary)
                 Text("还没有找到用量记录").font(.mono(15, weight: .semibold))
-                Text("Token Lens 读取 Claude Code（~/.claude/projects）与 Codex（~/.codex/sessions）的本地记录。可以在「数据源」或设置里调整路径。")
+                Text("Token Lens 读取 Claude Code（~/.claude/projects）、Codex（~/.codex/sessions）与 DeepSeek Harness（~/.dsh/sessions）的本地记录。可以在「数据源」或设置里调整路径。")
                     .font(.mono(11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)

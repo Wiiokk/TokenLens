@@ -59,8 +59,21 @@ struct GeneralSettings: View {
                     Text(err).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Section("关于") {
+                LabeledContent("版本", value: Self.version)
+                LabeledContent("数据") {
+                    Text("只读取本机记录，不上传任何内容").foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
+    }
+
+    static var version: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String
+        return "v" + short + (build.map { " (\($0))" } ?? "")
     }
 
     private var rateCaption: String {
@@ -90,6 +103,13 @@ struct SourceSettings: View {
                 Text(Zstd.binary.map { "使用 \($0) 解压归档。" } ?? "未找到 zstd，可用 Homebrew 安装：brew install zstd")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("DeepSeek Harness") {
+                Toggle("读取 DeepSeek Harness 记录", isOn: $settings.harnessEnabled)
+                PathRow(title: ".dsh 目录", path: $settings.harnessPath, defaultPath: AppSettings.home + "/.dsh")
+                Text(Zstd.binary == nil ? "会话记录是 zstd 压缩的，需要先安装 zstd：brew install zstd"
+                                        : "读取 sessions/**/session.v4.jsonl.zstd；子代理的用量计入父会话。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("DeepSeek") {
                 LabeledContent("API Key") {
                     HStack {
@@ -111,7 +131,7 @@ struct SourceSettings: View {
                 }
                 Text(savedNote ?? "只用于查询账户余额（GET https://api.deepseek.com/user/balance），保存在本机钥匙串，不会写入任何文件。")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("在 Claude Code 或 Codex 中通过 CC Switch 等工具使用 DeepSeek 模型时，用量会自动识别为 DeepSeek。")
+                Text("DeepSeek Harness 的用量直接读取；在 Claude Code 或 Codex 中通过 CC Switch 等工具使用 DeepSeek 模型时，也会自动识别为 DeepSeek。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

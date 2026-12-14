@@ -67,8 +67,17 @@ enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
 enum Client: String, CaseIterable, Codable, Sendable {
     case claudeCode = "Claude Code"
     case codex = "Codex"
+    case harness = "DeepSeek Harness"
 
-    var symbol: String { self == .claudeCode ? "terminal" : "chevron.left.forwardslash.chevron.right" }
+    var symbol: String {
+        switch self {
+        case .claudeCode: "terminal"
+        case .codex: "chevron.left.forwardslash.chevron.right"
+        case .harness: "point.3.connected.trianglepath.dotted"
+        }
+    }
+    /// Short name for tight spots (segmented pickers, tags).
+    var short: String { self == .harness ? "DS Harness" : rawValue }
 }
 
 // MARK: - Raw records
@@ -77,8 +86,8 @@ struct UsageEvent: Sendable {
     let date: Date
     let sessionId: String
     let project: String
-    let model: String
-    let vendor: Vendor
+    var model: String
+    var vendor: Vendor
     let client: Client
     let input: Int
     let output: Int
@@ -87,11 +96,81 @@ struct UsageEvent: Sendable {
     let cacheRead: Int
     let fast: Bool
     var branch: String? = nil
+    var kind: EventKind = .request
+    /// Reasoning tokens, already included in `output`.
+    var thinking = 0
+    /// Server-side web search / fetch calls made during the request.
+    var webCalls = 0
+    /// Send-to-last-block time, when the transcript records the request.
+    var latencyMs: Int? = nil
 
     var cacheWrite: Int { write5m + write1h }
     var total: Int { input + output + cacheWrite + cacheRead }
     /// Prompt-side size of the request, for long-context price tiers.
     var promptSize: Int { input + cacheWrite + cacheRead }
+}
+
+/// What produced a usage record. Only `.request` appears in transcripts as a response;
+/// the others are reconstructed from Claude Code's per-session totals.
+enum EventKind: String, Sendable, Codable {
+    case request, compaction, compactionEstimate, background
+
+    var label: String {
+        switch self {
+        case .request: "请求"
+        case .compaction: "压缩"
+        case .compactionEstimate: "压缩·估算"
+        case .background: "后台"
+        }
+    }
+
+    var isHidden: Bool { self != .request }
+}
+
+/// A `/compact` (manual or automatic) seen in a Claude Code transcript.
+struct Compaction: Sendable, Identifiable {
+    let date: Date
+    let sessionId: String
+    let trigger: String
+    let preTokens: Int
+    let postTokens: Int
+    let durationMs: Int
+    var model: String?
+    var summaryChars: Int?
+    /// Number of responses parsed from the same file before this line.
+    var eventIndex = 0
+    /// Replayed copies in continued sessions share date and size.
+    var id: String { "\(date.timeIntervalSince1970)|\(preTokens)" }
+}
+
+/// Claude Code's cumulative per-session usage, written as `cost-state` lines.
+struct CostState: Sendable {
+    let sessionId: String
+    let at: Date
+    let startTime: Date
+    let totalUSD: Double
+    /// model -> [input, output, cacheRead, cacheWrite]
+    let usage: [String: [Int]]
+    /// Number of responses parsed from the same file before this line.
+    var eventIndex = 0
+}
+
+/// A failed API call that Claude Code retried or gave up on.
+struct ApiError: Sendable {
+    let date: Date
+    let sessionId: String
+    let category: String
+
+    static func categorize(_ text: String) -> String {
+        let t = text.lowercased()
+        if t.contains("429") || t.contains("rate") { return "限流" }
+        if t.contains("529") || t.contains("overload") { return "过载" }
+        if t.contains("timeout") || t.contains("timed out") { return "超时" }
+        if t.contains("econn") || t.contains("connection") || t.contains("network") || t.contains("socket") { return "连接中断" }
+        if t.contains("500") || t.contains("502") || t.contains("503") || t.contains("504") { return "服务端错误" }
+        if t.contains("401") || t.contains("403") || t.contains("auth") { return "认证" }
+        return "其他"
+    }
 }
 
 struct SessionMeta: Sendable {
@@ -114,9 +193,23 @@ struct Totals: Sendable, Equatable {
     var saved = 0.0
     var promptSum = 0
     var promptMax = 0
+    var thinking = 0
+    var webCalls = 0
+    var compactions = 0
+    /// Tokens from compactions and other calls that never appear as responses in transcripts.
+    var hiddenTokens = 0
+    var hiddenCost = 0.0
+    var estimatedTokens = 0
+    var latencySum = 0
+    var latencyCount = 0
+    var timedOutput = 0
 
     var total: Int { input + output + cacheWrite + cacheRead }
     var avgPrompt: Int { requests > 0 ? promptSum / requests : 0 }
+    var avgLatency: Double { latencyCount > 0 ? Double(latencySum) / Double(latencyCount) / 1000 : 0 }
+    /// Output tokens per second of request time (includes queueing and thinking).
+    var outputSpeed: Double { latencySum > 0 ? Double(timedOutput) / (Double(latencySum) / 1000) : 0 }
+    var thinkingShare: Double { output > 0 ? Double(thinking) / Double(output) : 0 }
     /// Blended price per million tokens.
     var blendedRate: Double { total > 0 ? cost / Double(total) * 1_000_000 : 0 }
 
@@ -134,8 +227,25 @@ struct Totals: Sendable, Equatable {
         requests += 1
         if let c { cost += c } else { unpriced += 1 }
         saved += s
-        promptSum += e.promptSize
-        promptMax = max(promptMax, e.promptSize)
+        thinking += e.thinking
+        webCalls += e.webCalls
+        switch e.kind {
+        case .request:
+            promptSum += e.promptSize
+            promptMax = max(promptMax, e.promptSize)
+            if let l = e.latencyMs, l > 0 {
+                latencySum += l
+                latencyCount += 1
+                timedOutput += e.output
+            }
+        case .compaction, .compactionEstimate, .background:
+            // Keep context statistics about real requests only.
+            requests -= 1
+            if e.kind != .background { compactions += 1 }
+            if e.kind == .compactionEstimate { estimatedTokens += e.total }
+            hiddenTokens += e.total
+            hiddenCost += c ?? 0
+        }
     }
 
     func value(_ kind: TokenKind) -> Int {

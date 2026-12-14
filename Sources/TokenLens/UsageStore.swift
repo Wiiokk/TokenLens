@@ -42,6 +42,11 @@ struct ModelRow: Identifiable, Sendable {
     var vendorName: String { vendor.label }
     var perRequest: Double { requests > 0 ? cost / Double(requests) : 0 }
     var blended: Double { totals.blendedRate }
+    var thinking: Int { totals.thinking }
+    var thinkingShare: Double { totals.thinkingShare }
+    var latency: Double { totals.avgLatency }
+    var speed: Double { totals.outputSpeed }
+    var hidden: Int { totals.hiddenTokens }
 }
 
 struct VendorRow: Identifiable, Sendable {
@@ -102,10 +107,34 @@ struct FeedItem: Identifiable, Sendable {
     let output: Int
     let cost: Double?
     let saved: Double
+    var kind: EventKind = .request
+    var thinking = 0
+    var webCalls = 0
+    var latencyMs: Int?
     var total: Int { input + cacheRead + cacheWrite + output }
     var costValue: Double { cost ?? 0 }
     var clientName: String { client.rawValue }
+    var kindName: String { kind.label }
     var hitRate: Double { prompt > 0 ? Double(cacheRead) / Double(prompt) : 0 }
+    var latency: Double { Double(latencyMs ?? 0) / 1000 }
+    /// Output tokens per second; 0 when the request time is unknown.
+    var speed: Double { (latencyMs ?? 0) > 0 ? Double(output) / latency : 0 }
+}
+
+/// A compaction as shown in the UI: metadata joined with its (exact or estimated) usage.
+struct CompactionRow: Identifiable, Sendable {
+    let id: String
+    let date: Date
+    let sessionId: String
+    let title: String
+    let project: String
+    let trigger: String
+    let preTokens: Int
+    let postTokens: Int
+    let durationMs: Int
+    let tokens: Int
+    let cost: Double
+    let estimated: Bool
 }
 
 struct ContextBin: Identifiable, Sendable {
@@ -138,6 +167,9 @@ struct Snapshot: Sendable {
     var p50Prompt = 0
     var p95Prompt = 0
     var activeDays = 0
+    var compactions: [CompactionRow] = []
+    var errorCount = 0
+    var errorKinds: [(String, Int)] = []
 
     var sessionCount: Int { sessions.count }
     var peakBucket: Bucket? { buckets.max { $0.tokens < $1.tokens } }
@@ -188,6 +220,9 @@ final class UsageStore {
     private(set) var hasLoaded = false
     private(set) var lastUpdated: Date?
     private(set) var eventCount = 0
+    private(set) var reconciliation = Reconciliation()
+    /// Token Lens's own cost for the sessions in `reconciliation`, all time, in the display currency.
+    private(set) var reconciledCost = 0.0
     /// Bumps when the visible data set changes shape (range or filter switch, first load) to replay chart growth.
     private(set) var revision = 0
 
@@ -195,6 +230,10 @@ final class UsageStore {
     @ObservationIgnored private var costs: [Double?] = []
     @ObservationIgnored private var savings: [Double] = []
     @ObservationIgnored private var metas: [String: SessionMeta] = [:]
+    @ObservationIgnored private var compactions: [Compaction] = []
+    @ObservationIgnored private var errors: [ApiError] = []
+    @ObservationIgnored private var ticker: Timer?
+    @ObservationIgnored private var lastBuild = Date.distantPast
     @ObservationIgnored private var cache: [String: FileParse] = [:]
     @ObservationIgnored private var modelOrder: [String: Int] = [:]
     @ObservationIgnored private var modelRank: [String: Int] = [:]
@@ -204,6 +243,8 @@ final class UsageStore {
     @ObservationIgnored private var lastConfig: LoadConfig?
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var reloadPending = false
+    @ObservationIgnored private var reloadScheduled = false
+    @ObservationIgnored private var lastReload = Date.distantPast
     @ObservationIgnored private var buildGeneration = 0
 
     init(settings: AppSettings) {
@@ -216,6 +257,20 @@ final class UsageStore {
         }
         scheduleTimer()
         startWatching()
+        startTicker()
+    }
+
+    /// Time moves even when no file does: refresh the live rate, the hourly "today" chart and the day rollover.
+    private func startTicker() {
+        ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.hasLoaded, !self.isLoading else { return }
+                let cal = Calendar.current
+                let hourChanged = !cal.isDate(self.lastBuild, equalTo: .now, toGranularity: .hour)
+                if hourChanged || self.pulse.requestsLastHour > 0 { self.rebuild(animated: false) }
+            }
+        }
+        ticker?.tolerance = 10
     }
 
     var menuBarTitle: String {
@@ -245,7 +300,8 @@ final class UsageStore {
     private var loadConfig: LoadConfig {
         LoadConfig(claudeEnabled: settings.claudeEnabled, claudePath: settings.claudePath,
                    codexEnabled: settings.codexEnabled, codexPath: settings.codexPath,
-                   codexArchived: settings.codexArchived)
+                   codexArchived: settings.codexArchived,
+                   harnessEnabled: settings.harnessEnabled, harnessPath: settings.harnessPath)
     }
 
     private func settingsChanged() {
@@ -279,14 +335,24 @@ final class UsageStore {
         timer?.tolerance = Double(interval) * 0.2
     }
 
+    /// File events arrive every couple of seconds while an agent is writing; reload at most every 5 s.
     func requestReload() {
         if isLoading { reloadPending = true; return }
-        Task { await reload() }
+        let wait = 5 - Date().timeIntervalSince(lastReload)
+        guard wait > 0 else { Task { await reload() }; return }
+        guard !reloadScheduled else { return }
+        reloadScheduled = true
+        Task {
+            try? await Task.sleep(for: .seconds(wait))
+            reloadScheduled = false
+            await reload()
+        }
     }
 
     func reload() async {
         guard !isLoading else { reloadPending = true; return }
         isLoading = true
+        lastReload = .now
         defer {
             isLoading = false
             if reloadPending {
@@ -312,6 +378,9 @@ final class UsageStore {
         events = result.events
         metas = result.metas
         eventCount = result.events.count
+        compactions = result.compactions
+        errors = result.errors
+        reconciliation = result.reconciliation
 
         var allTime: [String: Int] = [:]
         for e in events { allTime[e.model, default: 0] += e.total }
@@ -345,6 +414,10 @@ final class UsageStore {
         let book = settings.priceBook
         costs = events.map { book.cost($0) }
         savings = events.map { book.savings($0) }
+        let ids = reconciliation.sessionIds
+        reconciledCost = zip(events, costs).reduce(0) { sum, pair in
+            pair.0.client == .claudeCode && ids.contains(pair.0.sessionId) ? sum + (pair.1 ?? 0) : sum
+        }
     }
 
     private func rebuild(animated: Bool) {
@@ -356,11 +429,14 @@ final class UsageStore {
         buildGeneration += 1
         let generation = buildGeneration
         let input = (events, costs, savings, metas, range, vendorFilter, modelOrder, modelRank, settings.priceBook)
+        let extras = (compactions, errors)
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             let now = Date()
-            let snap = UsageStore.build(events: events, costs: costs, savings: savings, metas: metas, range: range,
+            var snap = UsageStore.build(events: events, costs: costs, savings: savings, metas: metas, range: range,
                                         vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book)
+            UsageStore.annotate(&snap, events: events, costs: costs, compactions: extras.0, errors: extras.1,
+                                metas: metas, vendor: vendor)
             let week = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:], range: .week,
                                         vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
                                         light: true)
@@ -376,6 +452,7 @@ final class UsageStore {
             self.today = output.today
             self.month = output.month
             self.pulse = output.pulse
+            self.lastBuild = .now
         }
         if animated { withAnimation(.smooth(duration: 0.45), apply) } else { apply() }
     }
@@ -421,12 +498,13 @@ final class UsageStore {
     }
 
     func csvRequests() -> String {
-        var lines = ["时间,工具,厂商,模型,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,费用(\(settings.currency.rawValue))"]
+        var lines = ["时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),费用(\(settings.currency.rawValue))"]
         let df = ISO8601DateFormatter()
         for r in snapshot.feed {
-            let cells: [String] = [df.string(from: r.date), r.client.rawValue, r.vendor.label, r.model, r.project,
-                                   r.branch ?? "", "\(r.prompt)", "\(r.input)", "\(r.cacheRead)", "\(r.cacheWrite)",
-                                   "\(r.output)", r.cost.map { String(format: "%.5f", $0) } ?? ""]
+            let cells: [String] = [df.string(from: r.date), r.kind.rawValue, r.client.rawValue, r.vendor.label, r.model,
+                                   r.sessionId, r.project, r.branch ?? "", "\(r.prompt)", "\(r.input)", "\(r.cacheRead)",
+                                   "\(r.cacheWrite)", "\(r.output)", "\(r.thinking)", "\(r.webCalls)",
+                                   r.latencyMs.map(String.init) ?? "", r.cost.map { String(format: "%.5f", $0) } ?? ""]
             lines.append(cells.map(Self.csvCell).joined(separator: ","))
         }
         return lines.joined(separator: "\n")
@@ -467,7 +545,35 @@ final class UsageStore {
         FeedItem(id: index, date: e.date, client: e.client, vendor: e.vendor, model: Pricing.displayName(e.model),
                  project: e.project, branch: e.branch, sessionId: e.sessionId, prompt: e.promptSize,
                  input: e.input, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, output: e.output,
-                 cost: cost, saved: saved)
+                 cost: cost, saved: saved, kind: e.kind, thinking: e.thinking, webCalls: e.webCalls,
+                 latencyMs: e.latencyMs)
+    }
+
+    /// Compaction rows and API errors for the snapshot's range.
+    nonisolated static func annotate(_ s: inout Snapshot, events: [UsageEvent], costs: [Double?],
+                                     compactions: [Compaction], errors: [ApiError],
+                                     metas: [String: SessionMeta], vendor: Vendor?) {
+        let interval = s.interval
+        let meta = Dictionary(compactions.map { ($0.date, $0) }, uniquingKeysWith: { a, _ in a })
+        var rows: [Date: CompactionRow] = [:]
+        for (i, e) in events.enumerated() where (e.kind == .compaction || e.kind == .compactionEstimate)
+            && e.date >= interval.start && e.date < interval.end && (vendor == nil || e.vendor == vendor) {
+            let c = meta[e.date]
+            let prev = rows[e.date]
+            let title = metas[e.sessionId]?.title ?? metas[e.sessionId]?.firstPrompt ?? "未命名会话"
+            rows[e.date] = CompactionRow(id: "\(e.date.timeIntervalSince1970)", date: e.date, sessionId: e.sessionId,
+                                         title: title, project: e.project, trigger: c?.trigger ?? "auto",
+                                         preTokens: c?.preTokens ?? 0, postTokens: c?.postTokens ?? 0,
+                                         durationMs: c?.durationMs ?? 0, tokens: (prev?.tokens ?? 0) + e.total,
+                                         cost: (prev?.cost ?? 0) + (costs[i] ?? 0),
+                                         estimated: e.kind == .compactionEstimate)
+        }
+        s.compactions = rows.values.sorted { $0.date > $1.date }
+
+        guard vendor == nil || vendor == .anthropic else { return }
+        let inRange = errors.filter { $0.date >= interval.start && $0.date < interval.end }
+        s.errorCount = inRange.count
+        s.errorKinds = Dictionary(grouping: inRange, by: \.category).map { ($0.key, $0.value.count) }.sorted { $0.1 > $1.1 }
     }
 
     nonisolated static func budget(events: [UsageEvent], costs: [Double?], now: Date) -> MonthBudget {
@@ -618,7 +724,7 @@ final class UsageStore {
 
         s.sessions = bySession.map { sid, v in
             let meta = metas[sid]
-            let title = meta?.title ?? meta?.firstPrompt ?? (v.5 == .codex ? "Codex 会话" : "未命名会话")
+            let title = meta?.title ?? meta?.firstPrompt ?? (v.5 == .claudeCode ? "未命名会话" : v.5.rawValue + " 会话")
             let models = v.4.sorted { (modelRank[$0] ?? 99) < (modelRank[$1] ?? 99) }.map(Pricing.displayName)
             return SessionRow(id: sid, title: title, project: v.3, branch: v.7, client: v.5, vendor: v.6,
                               start: v.1, end: v.2, totals: v.0, models: models, file: meta?.file)

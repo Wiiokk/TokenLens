@@ -53,6 +53,8 @@ final class AppSettings {
     var codexEnabled: Bool { didSet { save("codexEnabled", codexEnabled) } }
     var codexPath: String { didSet { save("codexPath", codexPath) } }
     var codexArchived: Bool { didSet { save("codexArchived", codexArchived) } }
+    var harnessEnabled: Bool { didSet { save("harnessEnabled", harnessEnabled) } }
+    var harnessPath: String { didSet { save("harnessPath", harnessPath) } }
 
     var rules: [PriceRule] { didSet { saveRules() } }
 
@@ -90,6 +92,8 @@ final class AppSettings {
         codexEnabled = d.object(forKey: "codexEnabled") as? Bool ?? true
         codexPath = d.string(forKey: "codexPath") ?? Self.home + "/.codex"
         codexArchived = d.object(forKey: "codexArchived") as? Bool ?? true
+        harnessEnabled = d.object(forKey: "harnessEnabled") as? Bool ?? true
+        harnessPath = d.string(forKey: "harnessPath") ?? Self.home + "/.dsh"
         if let data = d.data(forKey: "rules"), let saved = try? JSONDecoder().decode([PriceRule].self, from: data) {
             rules = saved
         } else {
