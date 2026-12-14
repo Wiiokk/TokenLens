@@ -1,6 +1,23 @@
 import Foundation
 import Observation
 
+extension AntigravityQuota {
+    /// Require matching pool identifiers even when a CLI snapshot omits group names.
+    func pacePair(for item: Bucket) -> (placement: QuotaPacePlacement, until: Date)? {
+        guard accountKey?.isEmpty == false, !item.disabled, let reset = item.reset, reset > observed,
+              let fraction = item.fraction, fraction > 0 else { return nil }
+        let period = item.window ?? String(item.id.split(separator: "-").last ?? "")
+        guard period == "5h" || period == "weekly", item.id.hasSuffix("-" + period) else { return nil }
+        let other = period == "5h" ? "weekly" : "5h"
+        let id = String(item.id.dropLast(period.count)) + other
+        guard let peer = buckets.first(where: { $0.id == id && $0.group == item.group }),
+              peer.window == nil || peer.window == other, !peer.disabled,
+              let remaining = peer.fraction, remaining > 0,
+              let end = peer.reset, end > observed else { return nil }
+        return (period == "5h" ? .shortOnly : .longOnly, min(end, reset))
+    }
+}
+
 /// Only compare observations from the same known account, model pool and reset cycle.
 /// A token is not a quota unit. A CLI poll cannot by itself establish recent activity.
 struct AntigravityPace: Equatable, Sendable {
@@ -31,9 +48,25 @@ struct AntigravityPace: Equatable, Sendable {
         let reset: Date
         let lastConsumption: Date
         let fit: AntigravityPace?
+        let shortComparison: QuotaPaceComparison?
+        let horizons: QuotaPaceHorizons
+
+        private func isActive(at now: Date) -> Bool {
+            now >= observed && now < reset && StatusDot.isLive(lastConsumption, at: now)
+        }
 
         func isSampling(at now: Date) -> Bool {
-            fit == nil && now >= observed && now < reset && StatusDot.isLive(lastConsumption, at: now)
+            fit == nil && isActive(at: now)
+        }
+
+        // Visibility follows measured activity. Keep the independent backtest
+        // and its forecast unchanged when the user switches the chart window.
+        func displayedComparison(at now: Date, mode: QuotaPaceWindow) -> QuotaPaceComparison? {
+            guard isActive(at: now) else { return nil }
+            if mode != .long, let shortComparison, shortComparison.current(at: now) { return shortComparison }
+            if let comparison = fit?.comparison, comparison.current(at: now) { return comparison }
+            guard mode == .automatic else { return nil }
+            return [horizons.short, horizons.long].compactMap { $0 }.first { $0.current(at: now) }
         }
     }
 
@@ -105,7 +138,9 @@ struct AntigravityPace: Equatable, Sendable {
         } else {
             fit = nil
         }
-        return Assessment(observed: current.observed, reset: reset, lastConsumption: lastChange, fit: fit)
+        return Assessment(observed: current.observed, reset: reset, lastConsumption: lastChange, fit: fit,
+                          shortComparison: QuotaPaceComparison.shortTrend(points),
+                          horizons: .adaptive(points, now: current.observed))
     }
 }
 

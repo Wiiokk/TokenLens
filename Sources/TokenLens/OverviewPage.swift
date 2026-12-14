@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 /// The pinned strip and the allowance card share one guide. Keep the width
 /// classes discrete so a window resize doesn't invalidate every reading.
@@ -7,6 +6,13 @@ struct DashboardColumns: Equatable {
     static let liveInset: CGFloat = 9
     static let allowanceInset: CGFloat = 10
     static let gap: CGFloat = 8
+    static let gutter: CGFloat = 12
+    static let minChartWidth: CGFloat = 404
+    static let minDetailWidth: CGFloat = 266
+    static func detailWidth(for width: CGFloat) -> CGFloat? {
+        guard width >= minChartWidth + gutter + minDetailWidth else { return nil }
+        return min(388, max(minDetailWidth, (width * 0.35).rounded()))
+    }
     let statusWidth: CGFloat
     let inlineContext: Bool
 
@@ -45,20 +51,19 @@ struct OverviewPage: View {
         // The right-hand column narrows with the window and moves under the left one when there's no room.
         GeometryReader { geo in
             let width = geo.size.width - 28
-            let wide = width >= 676
-            let side = min(345, max(232, width * 0.33))
+            let side = DashboardColumns.detailWidth(for: width)
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    providerPicker.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 6)
+                    providerPicker.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
                     Section {
                         // The live counters own the motion during Boost. Avoid replaying native
                         // slides across every secondary metric on each ledger reconciliation.
-                        dashboardRows(s, wide: wide, side: side)
+                        dashboardRows(s, side: side)
                             .environment(\.boostCounting, store.boost.enabled)
                     } header: {
                         if store.eventCount > 0 || store.boost.enabled || store.hasScopedWait {
                             LiveStrip(goToBudget: { page = .budget }, openRecentRequest: openRecentRequest)
-                                .padding(.vertical, 5).padding(.horizontal, 14)
+                                .padding(.top, 6).padding(.bottom, 10).padding(.horizontal, 14)
                                 .background { if liveStripPinned { Rectangle().fill(.regularMaterial) } }
                         }
                     }
@@ -73,7 +78,7 @@ struct OverviewPage: View {
 
     // Expose each row to the pinned lazy stack so that offscreen charts can stay unmounted.
     @ViewBuilder
-    private func dashboardRows(_ s: Snapshot, wide: Bool, side: CGFloat) -> some View {
+    private func dashboardRows(_ s: Snapshot, side: CGFloat?) -> some View {
         Group {
             if settings.homeProvider == .antigravity {
                 GlassCard(padding: DashboardColumns.allowanceInset, spacing: 7) { AntigravityAllowance() }
@@ -85,7 +90,7 @@ struct OverviewPage: View {
             if store.hasLoaded && store.eventCount == 0 {
                 NoDataCard()
             } else {
-                pair(wide: wide, side: side) {
+                pair(side: side) {
                     HeroCard(snapshot: s) { insight in
                         store.flowSelection = FlowFilter(projects: [insight.project], label: insight.project)
                         page = .flow
@@ -94,20 +99,20 @@ struct OverviewPage: View {
                     ReadoutCard(snapshot: s)
                 }
 
-                pair(wide: wide, side: side) {
+                pair(side: side) {
                     OverviewTrendCard(snapshot: s)
                 } right: {
                     ModelMixCard(snapshot: s) { page = .models }
                 }
 
-                pair(wide: wide, side: side) {
+                pair(side: side) {
                     RequestTailCard(feed: s.feed) { page = .requests }
                 } right: {
                     ContextCard(snapshot: s)
                 }
 
                 if store.scope == .all || store.vendorFilter == .anthropic {
-                    pair(wide: wide, side: side) {
+                    pair(side: side) {
                         CompactionCard(rows: s.compactions)
                     } right: {
                         ErrorCard(snapshot: s)
@@ -116,7 +121,7 @@ struct OverviewPage: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.bottom, 10)
+        .padding(.bottom, DashboardColumns.gutter)
     }
 
     private var providerChoice: some View {
@@ -130,7 +135,7 @@ struct OverviewPage: View {
     private var providerPicker: some View {
         ProviderBarLayout {
             providerChoice
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 scopeChoice
                 Spacer(minLength: 4)
                 providerActions
@@ -152,31 +157,31 @@ struct OverviewPage: View {
     }
 
     private var providerActions: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             BoostSwitch()
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button { page = .flow } label: { Label("用量流向", systemImage: "arrow.triangle.branch") }
                 Divider().frame(height: 12)
                 Button { showWeeklyReport = true } label: { Label("周报", systemImage: "square.and.arrow.up") }
             }
             .buttonStyle(.plain).font(.mono(10.5, weight: .medium)).foregroundStyle(.primary)
-            .padding(.vertical, 5).padding(.horizontal, 10)
+            .padding(.horizontal, 10).frame(height: 23)
             .lensSurface(in: Capsule())
         }
         .fixedSize()
     }
 
     @ViewBuilder
-    private func pair<L: View, R: View>(wide: Bool, side: CGFloat, @ViewBuilder left: () -> L,
+    private func pair<L: View, R: View>(side: CGFloat?, @ViewBuilder left: () -> L,
                                         @ViewBuilder right: () -> R) -> some View {
-        if wide {
-            HStack(alignment: .top, spacing: 10) {
+        if let side {
+            HStack(alignment: .top, spacing: DashboardColumns.gutter) {
                 left().frame(minWidth: 0, maxWidth: .infinity)
                 right().frame(width: side)
             }
             .fixedSize(horizontal: false, vertical: true)
         } else {
-            VStack(spacing: 10) {
+            VStack(spacing: DashboardColumns.gutter) {
                 left()
                 right()
             }
@@ -371,7 +376,6 @@ struct LiveStrip: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
-
     var body: some View {
         let on = store.boost.enabled
         GlassCard(padding: DashboardColumns.liveInset, spacing: 0) {
@@ -493,7 +497,7 @@ struct LiveStrip: View {
                                       @ViewBuilder extra: () -> Extra) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Text(label).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 HStack(spacing: 3) {
                     RollingNumber(value, value: raw, counting: counting)
                         .font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
@@ -527,16 +531,15 @@ private struct HeroNumbers: View {
     let snapshot: Snapshot
     @Environment(UsageStore.self) private var store
 
-
     var body: some View {
         let boosted = store.boost.enabled
         let live = BoostProjection(snapshot: snapshot, pending: store.boost.outstanding)
         let amount = live.amount
         let total = live.tokens
         GeometryReader { bounds in
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(boosted ? "Token · 实时" : "Token").font(.mono(10)).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(boosted ? "实时 Token" : "Token 总量").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                     ZStack(alignment: .leading) {
                         if boosted {
                             RollingNumber(Fmt.exact(total), value: Double(total), counting: { Fmt.exact(Int($0.rounded())) })
@@ -547,30 +550,31 @@ private struct HeroNumbers: View {
                             let (number, unit) = Fmt.compactParts(Double(total))
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
                                 RollingNumber(number, value: Double(total))
-                                    .font(.mono(32, weight: .semibold)).minimumScaleFactor(0.6)
-                                Text(unit).font(.mono(13, weight: .medium)).foregroundStyle(.secondary)
+                                    .font(.mono(34, weight: .semibold)).minimumScaleFactor(0.6)
+                                Text(unit).font(.system(size: 16, weight: .semibold)).foregroundStyle(.secondary)
                             }.transition(BoostStyle.regular)
                         }
                     }
-                    .frame(height: 39, alignment: .leading)
+                    .frame(height: 41, alignment: .leading)
                     .lineLimit(1).help(Fmt.exact(total) + " Token")
                     .interactionMotion(value: boosted)
                 }
-                .frame(width: min(217, bounds.size.width * 0.51), alignment: .leading)
-                Divider().frame(height: 31)
+                .frame(width: bounds.size.width * 0.46, alignment: .leading)
+                Divider().frame(height: 36).padding(.top, 9).opacity(0.6)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text("API 等价金额")
                         if amount.unpriced > 0 { Image(systemName: "info.circle") }
-                    }.font(.mono(10)).foregroundStyle(.secondary)
+                    }.font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                         .help(amount.unpriced > 0 ? "\(amount.unpriced) 条记录金额待核，已知分项已计入。" : "按当前 API 价格折算")
                     RollingNumber(Fmt.coveredMoney(amount, approximate: true), value: amount.pricedRecords > 0 ? amount.value : nil,
-                                  counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) }).font(.mono(17, weight: .semibold))
-                        .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
+                                  counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) })
+                        .font(.mono(21, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.64)
+                        .frame(height: 41, alignment: .leading)
                 }
                 Spacer(minLength: 0)
             }
-        }.frame(height: 53)
+        }.frame(height: 57)
     }
 }
 
@@ -583,26 +587,15 @@ struct HeroCard: View {
     var body: some View {
         let t = snapshot.totals
         let tone = store.boost.enabled ? BoostStyle.accent : (store.vendorFilter?.color ?? Palette.accent)
-        GlassCard(padding: 14, spacing: 7) {
-            HStack {
-                Label(chartMode == .cumulative ? "累计用量" : "分时用量",
-                      systemImage: chartMode == .cumulative ? "chart.line.uptrend.xyaxis" : "chart.bar")
-                    .font(.mono(12.5, weight: .semibold))
-                Spacer()
-                Text(snapshot.rangeTitle + " · " + (store.scope.label))
-                    .font(.mono(10)).foregroundStyle(.secondary)
+        GlassCard(padding: 16, spacing: 10) {
+            CardHeader(title: chartMode == .cumulative ? "累计用量" : "分时用量",
+                       symbol: chartMode == .cumulative ? "chart.line.uptrend.xyaxis" : "chart.bar.fill") {
+                if let previous = snapshot.previous, previous.total > 0 {
+                    DeltaChip(current: Double(t.total), previous: Double(previous.total))
+                }
+                chartPicker
             }
             HeroNumbers(snapshot: snapshot)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    chartPicker
-                    comparison
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 5) {
-                    chartPicker
-                    comparison
-                }
-            }
             Group {
                 if t.total > 0 {
                     CumulativeChart(series: CumulativeSeries(snapshot.buckets), mode: chartMode,
@@ -611,20 +604,20 @@ struct HeroCard: View {
                     Text("当前筛选暂无 Token 用量").font(.mono(11)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.frame(minHeight: 117, idealHeight: 124, maxHeight: 150)
+            }.frame(minHeight: 122, idealHeight: 140, maxHeight: .infinity)
             if let insight = store.projectInsight, store.range != .all {
                 Divider().opacity(0.5)
                 Button { openChange(insight) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: insight.delta >= 0 ? "arrow.up.right" : "arrow.down.right")
                             .foregroundStyle(tone)
-                        Text("变化最大").foregroundStyle(.secondary)
+                        Text("变化最大").foregroundStyle(.secondary).fixedSize()
                         Text(insight.project.isEmpty ? "未归属项目" : insight.project)
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 2)
                         RollingNumber(insight.comparison, value: Double(insight.delta)).fontWeight(.semibold).monospacedDigit()
                         Image(systemName: "chevron.right").font(.system(size: 8))
-                    }.font(.mono(10.5)).contentShape(Rectangle())
+                    }.font(.system(size: 11, weight: .medium)).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("与上一等长区间比较，查看项目关联记录")
             }
         }
@@ -633,32 +626,27 @@ struct HeroCard: View {
     private var chartPicker: some View {
         let hourly = snapshot.unit == .hour
         let cumulative = chartMode == .cumulative
-        let unit = hourly ? "逐小时" : "逐日"
-        return HStack(spacing: 8) {
-            Text(unit + (cumulative ? "累计" : "新增"))
-                .foregroundStyle(.secondary)
-            Button {
-                chartMode = cumulative ? .interval : .cumulative
-            } label: {
-                Label(cumulative ? "新增" : "累计",
-                      systemImage: cumulative ? "chart.bar.fill" : "chart.line.uptrend.xyaxis")
-                    .padding(.vertical, 3)
-                    .contentShape(Rectangle())
+        let next = cumulative ? (hourly ? "每小时新增" : "每日新增") : "累计走势"
+        // Read the live state even when a second press arrives before layout.
+        return Button {
+            chartMode.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: cumulative ? "chart.bar.fill" : "chart.line.uptrend.xyaxis")
+                    .frame(width: 13)
+                Text(next)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(store.boost.enabled ? BoostStyle.accent : (store.vendorFilter?.color ?? Palette.accent))
-            .accessibilityLabel(cumulative ? "查看分时新增柱图" : "返回累计用量图")
-            .help(cumulative ? "查看各时段用量" : "返回累计走势与新增柱图")
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 9)
+            .frame(height: 23)
+            .background(.primary.opacity(0.065), in: Capsule())
+            .contentShape(Capsule())
         }
-        .font(.mono(10))
+        .buttonStyle(.plain)
+        .accessibilityLabel(cumulative ? "查看分时新增柱图" : "返回累计用量图")
+        .help(cumulative ? "查看各时段用量" : "返回累计走势与新增柱图")
+        .font(.system(size: 11, weight: .medium))
         .fixedSize()
-    }
-
-    @ViewBuilder private var comparison: some View {
-        if let previous = snapshot.previous {
-            DeltaChip(current: Double(snapshot.totals.total), previous: Double(previous.total))
-                .font(.mono(10))
-        }
     }
 }
 
@@ -720,8 +708,8 @@ struct ReadoutCard: View {
 
     var body: some View {
         let t = snapshot.totals
-        GlassCard(padding: 14, spacing: 9) {
-            CardHeader(title: "用量构成", symbol: "chart.bar.xaxis") {
+        GlassCard(padding: 16, spacing: 12) {
+            CardHeader(title: "用量构成", symbol: "chart.pie.fill") {
                 Button {
                     expanded.toggle()
                 } label: {
@@ -730,35 +718,17 @@ struct ReadoutCard: View {
                 }.buttonStyle(.plain).accessibilityLabel(expanded ? "收起统计明细" : "展开统计明细")
                     .help(expanded ? "收起统计明细" : "展开统计明细")
             }
-            GeometryReader { geo in
-                HStack(spacing: 0) {
-                    ForEach(TokenKind.allCases) { k in
-                        Rectangle().fill(k.color).frame(width: geo.size.width * t.share(k))
-                    }
-                }
-            }.frame(height: 7).background(.quaternary).clipShape(Capsule()).accessibilityHidden(true)
-            Grid(horizontalSpacing: 7, verticalSpacing: 6) {
-                ForEach(TokenKind.allCases) { k in
-                    GridRow {
-                        HStack(spacing: 6) {
-                            Swatch(color: k.color, size: 6)
-                            Text(k.label).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        RollingNumber(Fmt.tokens(t.value(k)), value: Double(t.value(k))).fontWeight(.semibold).gridColumnAlignment(.trailing)
-                        RollingNumber(Fmt.percent(t.share(k), digits: t.share(k) > 0 && t.share(k) < 0.001 ? 2 : 1), value: t.share(k))
-                            .foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                    }
-                }
-            }.font(.mono(11)).monospacedDigit()
+            TokenComposition(totals: t)
+                .frame(maxHeight: .infinity)
             Divider().opacity(0.55)
-            HStack(spacing: 12) {
+            HStack(spacing: 20) {
                 metric("请求", Fmt.exact(t.requests), raw: Double(t.requests), hint: Fmt.unitCost(t, per: t.requests, unit: "/次"))
                 metric("缓存命中率", Fmt.percent(t.hitRate), raw: t.hitRate, hint: "缓存读取 ÷ 全部输入")
-            }
-            HStack(spacing: 12) {
+            }.frame(maxHeight: .infinity)
+            HStack(spacing: 20) {
                 metric("缓存节省", Fmt.coveredMoney(t, value: t.saved), raw: t.saved, hint: "按未缓存价对照")
                 metric("平均上下文", Fmt.tokens(t.avgPrompt), raw: Double(t.avgPrompt), hint: "P95 " + Fmt.tokens(snapshot.p95Prompt))
-            }
+            }.frame(maxHeight: .infinity)
             if expanded {
                 Divider().opacity(0.55)
                 ReadoutRow(key: "API 等价", value: Fmt.coveredMoney(t), note: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M"))
@@ -781,8 +751,8 @@ struct ReadoutCard: View {
     }
 
     private func metric(_ title: String, _ amount: String, raw: Double, hint: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.mono(10)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             RollingNumber(amount, value: raw).font(.mono(16, weight: .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.7).allowsTightening(true)
         }.frame(maxWidth: .infinity, alignment: .leading).help(hint)
@@ -794,21 +764,24 @@ struct ReadoutCard: View {
 struct OverviewTrendCard: View {
     let snapshot: Snapshot
     @ViewState private var metric: TrendMetric = .tokens
-    @AppStorage("overview.stack") private var stack: StackMode = .vendor
+    @AppStorage("overview.stack") private var stack: StackMode = .kind
 
     var body: some View {
-        GlassCard {
-            CardHeader(title: "用量趋势", subtitle: snapshot.unit == .hour ? "按小时" : "按天", symbol: "chart.bar.xaxis", tag: "usage") {
+        GlassCard(padding: 16, spacing: 12) {
+            CardHeader(title: (snapshot.unit == .hour ? "每小时" : "每日") + (metric == .cost ? "费用" : "用量"),
+                       symbol: "chart.bar.fill") {
                 HStack(spacing: 8) {
-                    GlassSegments("分组", selection: $stack, values: [.vendor, .kind]) { $0 == .vendor ? "来源" : "类型" }
-                    .fixedSize()
-                    .disabled(metric == .cost)
+                    GlassSegments("分组", selection: metric == .cost ? .constant(.vendor) : $stack,
+                                  values: [.vendor, .kind]) { $0 == .vendor ? "来源" : "类型" }
+                        .fixedSize()
+                        .disabled(metric == .cost)
                     GlassSegments("指标", selection: $metric, values: [.tokens, .cost], label: \.label)
-                    .fixedSize()
+                        .fixedSize()
                 }
             }
             // Cost has no per-kind split, so it always stacks by vendor.
-            StackedTrendChart(snapshot: snapshot, metric: metric, stack: metric == .cost ? .vendor : stack, height: 200)
+            StackedTrendChart(snapshot: snapshot, metric: metric, stack: metric == .cost ? .vendor : stack,
+                              height: 148, fillHeight: true)
         }
     }
 }
@@ -819,10 +792,9 @@ struct ModelMixCard: View {
 
     var body: some View {
         let total = max(1, snapshot.totals.total)
-        GlassCard(spacing: 9) {
+        GlassCard(padding: 16, spacing: 10) {
             CardHeader(title: snapshot.vendors.count > 1 ? "模型与来源" : "主要模型", symbol: "cpu") {
-                Button("全部", action: more).buttonStyle(.plain).font(.mono(10)).foregroundStyle(Palette.accent)
-                    .accessibilityLabel("查看全部模型")
+                OverviewLink(title: "查看全部模型", more: more)
             }
             if snapshot.vendors.count > 1 {
                 GeometryReader { geo in
@@ -848,22 +820,55 @@ struct ModelMixCard: View {
                 EmptyHint()
             } else {
                 ForEach(snapshot.models.prefix(5)) { m in
-                    VStack(alignment: .leading, spacing: 4) {
+                    let share = Double(m.tokens) / Double(total)
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
                             Swatch(color: m.color, size: 7)
-                            FittingModelName(name: m.name).font(.mono(11.5, weight: .semibold))
+                            FittingModelName(name: m.name).font(.system(size: 12, weight: .semibold))
                             if snapshot.vendors.count > 1 { TagLabel(text: m.vendor.label) }
-                            Spacer(minLength: 2)
-                            RollingNumber(Fmt.tokens(m.tokens), value: Double(m.tokens)).font(.mono(11.5, weight: .semibold)).monospacedDigit()
-                            RollingNumber(Fmt.coveredMoney(m.totals), value: m.cost)
-                                .font(.mono(10.5)).foregroundStyle(.secondary)
-                                .frame(minWidth: 43, alignment: .trailing)
+                            Spacer(minLength: 0)
+                            RollingNumber(Fmt.percent(share), value: share)
+                                .font(.mono(11.5, weight: .semibold)).fixedSize()
                         }
-                        MeterBar(fraction: Double(m.tokens) / Double(total), color: m.color, height: 3)
+                        MeterBar(fraction: share, color: m.color, height: 4)
+                        HStack(spacing: 4) {
+                            RollingNumber(Fmt.tokens(m.tokens), value: Double(m.tokens))
+                            Text("Token")
+                            Spacer(minLength: 0)
+                            RollingNumber(Fmt.coveredMoney(m.totals), value: m.cost)
+                        }
+                        .font(.mono(10.5)).foregroundStyle(.secondary)
+                        .monospacedDigit().lineLimit(1)
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+                if let model = snapshot.models.first, snapshot.models.count == 1 {
+                    Divider().opacity(0.5)
+                    ReadoutRow(key: "输出", value: Fmt.tokens(model.output), note: "思考 " + Fmt.tokens(model.thinking))
+                    ReadoutRow(key: "单次均价", value: Fmt.unitCost(model.totals, per: model.requests, unit: ""))
+                    if model.totals.latencyCount > 0 {
+                        ReadoutRow(key: "平均耗时", value: String(format: "%.1f s", model.latency),
+                                   note: "\(Int(model.speed)) tok/s")
                     }
                 }
             }
         }
+    }
+}
+
+private struct OverviewLink: View {
+    let title: String
+    let more: () -> Void
+    var body: some View {
+        Button(action: more) {
+            HStack(spacing: 3) {
+                Text("全部")
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 11, weight: .medium)).frame(height: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(.secondary)
+        .accessibilityLabel(title)
     }
 }
 
@@ -874,10 +879,9 @@ struct RequestTailCard: View {
     let more: () -> Void
 
     var body: some View {
-        GlassCard(spacing: 6) {
-            CardHeader(title: "请求流", symbol: "text.line.last.and.arrowtriangle.forward", tag: "tail -f") {
-                Button("全部", action: more).buttonStyle(.plain).font(.mono(10)).foregroundStyle(Palette.accent)
-                    .accessibilityLabel("查看全部请求")
+        GlassCard(padding: 16, spacing: 9) {
+            CardHeader(title: "最近请求", symbol: "text.line.last.and.arrowtriangle.forward") {
+                OverviewLink(title: "查看全部请求", more: more)
             }
             if feed.isEmpty {
                 EmptyHint()
@@ -885,7 +889,7 @@ struct RequestTailCard: View {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
                     GridRow {
                         ForEach(["时间", "模型", "上下文", "输出", "命中", "费用", "项目"], id: \.self) { h in
-                            Text(h).font(.mono(9.5, weight: .medium)).foregroundStyle(.tertiary)
+                            Text(h).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
                         }
                     }
                     ForEach(feed) { r in
@@ -900,7 +904,8 @@ struct RequestTailCard: View {
                             RollingNumber(Fmt.tokens(r.output), value: Double(r.output)).gridColumnAlignment(.trailing)
                             RollingNumber(Fmt.percent(r.hitRate, digits: 0), value: r.hitRate).gridColumnAlignment(.trailing).foregroundStyle(.secondary)
                             RollingNumber(RequestsPage.money(r.charge), value: r.cost).gridColumnAlignment(.trailing)
-                            Text(r.project).lineLimit(1).foregroundStyle(.secondary)
+                            Text(r.project).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).help(r.project)
                         }
                         .font(.mono(10.5))
                         .monospacedDigit()
@@ -913,50 +918,48 @@ struct RequestTailCard: View {
 
 struct ContextCard: View {
     let snapshot: Snapshot
-    @Environment(UsageStore.self) private var store
-
     var body: some View {
         let t = snapshot.totals
-        GlassCard(spacing: 8) {
-            CardHeader(title: "上下文", symbol: "text.alignleft", tag: "context")
-            HStack(spacing: 0) {
-                stat("AVG", Fmt.tokens(t.avgPrompt))
+        let bins = snapshot.contextBins
+        let count = bins.reduce(0) { $0 + $1.count }
+        GlassCard(padding: 16, spacing: 12) {
+            CardHeader(title: "上下文分布", symbol: "text.alignleft")
+            HStack(spacing: 6) {
+                stat("平均", Fmt.tokens(t.avgPrompt))
                 stat("P50", Fmt.tokens(snapshot.p50Prompt))
                 stat("P95", Fmt.tokens(snapshot.p95Prompt))
-                stat("MAX", Fmt.tokens(t.promptMax))
+                stat("最高", Fmt.tokens(t.promptMax))
             }
-            Entrance(trigger: store.appliedRevision) { elapsed in
-                binsChart(elapsed: elapsed)
-            }
-            .frame(height: 112)
-        }
-    }
-
-    private func binsChart(elapsed: Double) -> some View {
-        let bins = snapshot.contextBins
-        let top = Double(max(bins.map(\.count).max() ?? 0, 1)) * 1.25
-        return Chart(Array(bins.enumerated()), id: \.element.id) { i, b in
-            BarMark(x: .value("区间", b.label),
-                    y: .value("请求", Double(b.count) * Motion.stagger(elapsed, index: i, count: bins.count)),
-                    width: .ratio(0.6))
-                .foregroundStyle(Palette.accent)
-                .cornerRadius(2)
-                .annotation(position: .top, spacing: 2) {
-                    if b.count > 0 { Text("\(b.count)").font(.mono(9)).foregroundStyle(.secondary) }
+            if count > 0 {
+                // Use the same denominator for the bar and label. A vertical
+                // axis couldn't fit six interval names in the narrow sidebar.
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                    ForEach(bins) { bin in
+                        let share = Double(bin.count) / Double(count)
+                        GridRow {
+                            Text(bin.label).foregroundStyle(.secondary).fixedSize()
+                            MeterBar(fraction: share, color: Palette.accent, height: 5)
+                                .accessibilityHidden(true)
+                            RollingNumber(Fmt.exact(bin.count), value: Double(bin.count))
+                                .fontWeight(.medium).gridColumnAlignment(.trailing)
+                            RollingNumber(Fmt.percent(share), value: share)
+                                .foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
+                .font(.mono(10.5)).monospacedDigit()
+                .frame(maxHeight: .infinity)
+            } else {
+                EmptyHint(text: "暂无上下文记录")
+            }
         }
-        .chartYScale(domain: 0...top)
-        .chartYAxis(.hidden)
-        .chartXAxis {
-            AxisMarks { _ in AxisValueLabel().font(.mono(8.5)) }
-        }
-        .transaction { $0.animation = nil }
     }
 
     private func stat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(label).font(.mono(9, weight: .medium)).kerning(1).foregroundStyle(.tertiary)
-            RollingNumber(value).font(.mono(13, weight: .semibold)).monospacedDigit()
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+            RollingNumber(value).font(.mono(13, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -971,14 +974,14 @@ struct CompactionCard: View {
     var body: some View {
         GlassCard(spacing: 7) {
             CardHeader(title: "会话压缩",
-                       symbol: "arrow.down.right.and.arrow.up.left", tag: "compact")
+                       symbol: "arrow.down.right.and.arrow.up.left")
             if rows.isEmpty {
                 EmptyHint(text: "这个时间段没有压缩")
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
                     GridRow {
                         ForEach(["时间", "会话", "方式", "压缩前 → 后", "用量", "费用"], id: \.self) { h in
-                            Text(h).font(.mono(9.5, weight: .medium)).foregroundStyle(.tertiary)
+                            Text(h).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
                         }
                     }
                     ForEach(rows.prefix(6)) { r in
@@ -1008,7 +1011,7 @@ struct ErrorCard: View {
     var body: some View {
         let peak = Double(max(1, snapshot.errorKinds.first?.1 ?? 1))
         GlassCard(spacing: 8) {
-            CardHeader(title: "API 错误", subtitle: "Claude Code 记录的失败与重试", symbol: "exclamationmark.triangle", tag: "errors") {
+            CardHeader(title: "API 错误", subtitle: "Claude Code 记录的失败与重试", symbol: "exclamationmark.triangle") {
                 Text("\(snapshot.errorCount)").font(.mono(14, weight: .semibold)).monospacedDigit()
             }
             if snapshot.errorKinds.isEmpty {

@@ -145,11 +145,13 @@ struct AntigravityAllowance: View {
         let assessment = store.antigravityQuotaError == nil ? store.antigravityPace.assessment(for: snapshot, bucket: item) : nil
         return AntigravityMeter(snapshot: snapshot, item: item, assessment: assessment, now: now,
                                 expanded: expanded, menu: !showsHistory)
-            .id([snapshot.accountKey ?? "", item.id, item.reset.map { String($0.timeIntervalSince1970) } ?? ""])
+            .id([snapshot.accountKey ?? "", snapshot.tier ?? "", item.id, item.window ?? "",
+                 item.reset.map { String($0.timeIntervalSince1970) } ?? ""])
     }
 }
 
 private struct AntigravityMeter: View {
+    @Environment(UsageStore.self) private var store
     let snapshot: AntigravityQuota
     let item: AntigravityQuota.Bucket
     let assessment: AntigravityPace.Assessment?
@@ -158,20 +160,29 @@ private struct AntigravityMeter: View {
     let menu: Bool
 
     var body: some View {
-        let dates = [item.reset, snapshot.observed.addingTimeInterval(3600),
-                     assessment?.lastConsumption.addingTimeInterval(StatusDot.liveWindow)]
-            .compactMap { $0 }.filter { $0 > now }.sorted()
-        TimelineView(.explicit([now] + dates)) { _ in
-            content(at: max(now, Date.now))
+        let mode = store.settings.quotaPaceWindow
+        let horizons = mode == .automatic ? assessment?.horizons : nil
+        let pair = mode == .automatic ? snapshot.pacePair(for: item) : nil
+        let dates: [Date?] = [item.reset, pair?.until, snapshot.observed.addingTimeInterval(3600),
+                              mode != .long ? assessment?.shortComparison?.validUntil : nil,
+                              horizons?.short?.validUntil, horizons?.long?.validUntil,
+                              assessment?.lastConsumption.addingTimeInterval(StatusDot.liveWindow)]
+        let upcoming = Set(dates.compactMap { $0 }).filter { $0 > now }.sorted()
+        TimelineView(.explicit([now] + upcoming)) { context in
+            let date = max(context.date, Date.now)
+            let placement = pair.flatMap { $0.until > date ? $0.placement : nil } ?? .rotating
+            content(at: date, mode: mode, horizons: horizons, placement: placement)
         }
     }
 
-    private func content(at date: Date) -> some View {
+    private func content(at date: Date, mode: QuotaPaceWindow, horizons: QuotaPaceHorizons?,
+                         placement: QuotaPacePlacement) -> some View {
         let expired = item.isExpired(at: date)
         let stale = snapshot.isStale(at: date)
         let available = !item.disabled && !expired
         let fraction = available ? item.fraction : nil
-        let sampling = assessment?.isSampling(at: date) == true
+        let comparison = assessment?.displayedComparison(at: date, mode: mode)
+        let sampling = comparison == nil && assessment?.isSampling(at: date) == true
         let fit = assessment?.fit
         let outcome = fit?.projection(at: date)
         let tint: Color = stale ? .secondary : (fraction ?? 1) <= 0.1 ? Palette.critical :
@@ -191,14 +202,18 @@ private struct AntigravityMeter: View {
                 MeterBar(fraction: fraction, color: tint, height: 3).frame(maxWidth: menu ? 192 : 216)
                     .accessibilityHidden(true)
             }
-            if available && !stale && (sampling || outcome != nil) {
+            if available && !stale && (sampling || comparison != nil || outcome != nil) {
                 ZStack(alignment: .leading) {
                     if sampling {
                         QuotaSamplingHint(kind: .antigravity, compact: menu)
-                    } else if let fit, let outcome {
-                        let rate = fit.pointsPerHour.formatted(.number.precision(.fractionLength(0...2)))
-                        QuotaPaceLine(comparison: fit.comparison, scenario: scenario(outcome), now: date,
-                                      basis: "按近期加权平均，每小时消耗 " + rate + " 个百分点")
+                    } else {
+                        let basis = fit.map {
+                            let rate = $0.pointsPerHour.formatted(.number.precision(.fractionLength(0...2)))
+                            return "按近期加权平均，每小时消耗 " + rate + " 个百分点"
+                        } ?? "竖柱显示当前额度池的实测消耗，时间预测需通过回测。"
+                        QuotaPaceLine(comparison: comparison, scenario: outcome.map(scenario), now: date,
+                                      basis: basis, horizons: horizons, placement: placement)
+                            .id(mode)
                             .transition(.opacity)
                     }
                 }

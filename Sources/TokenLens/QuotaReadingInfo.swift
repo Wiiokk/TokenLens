@@ -114,7 +114,7 @@ struct WeeklyReadingContext<Outlook: View>: View {
             .background(tint.opacity(0.11), in: Capsule())
             ZStack(alignment: .leading) {
                 if summary.sampling {
-                    QuotaSamplingHint(kind: .codex, compact: !inline)
+                    QuotaSamplingHint(kind: .codex, compact: !inline, showsHourglass: !hasOutlook)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         Text(summary.detail).fixedSize()

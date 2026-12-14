@@ -35,6 +35,8 @@ struct CodexQuotaForecast: Equatable, Sendable {
     let pointsPerSecond: Double?
     let trace: [Point]
     var comparison: QuotaPaceComparison?
+    var shortComparison: QuotaPaceComparison?
+    var horizons = QuotaPaceHorizons()
     var estimate: CodexQuotaEstimate?
     var atMeasurement = false
     var waitingReason: CodexQuotaEstimate.WaitingReason?
@@ -57,6 +59,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         // History is chronological. Only visit recent observations, even on years of local history.
         let first = readings.partitioningIndex { $0.date >= start }
         var points: [Point] = []
+        var receiptStart = start
         var lastWasDirect = false
         var ambiguous = false
         let official = report.direct ? snapshot : accountSnapshot
@@ -84,6 +87,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
             }
             guard matchesReset, row.used.isFinite, (0...100).contains(row.used) else {
                 points.removeAll(keepingCapacity: true)
+                receiptStart = row.date
                 ambiguous = false
                 continue
             }
@@ -97,6 +101,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
                 }
             } else if ambiguous {
                 points.removeAll(keepingCapacity: true)
+                receiptStart = row.date
                 ambiguous = false
             }
             points.append(Point(date: row.date, used: row.used, direct: row.direct == true))
@@ -104,6 +109,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         }
         if ambiguous {
             points.removeAll(keepingCapacity: true)
+            receiptStart = snapshot.observedAt
         }
         points.append(Point(date: snapshot.observedAt, used: window.usedPercent, direct: report.direct))
         // Reconcile before training and fitting the pace. At this point the
@@ -139,8 +145,15 @@ struct CodexQuotaForecast: Equatable, Sendable {
             : .unavailable
         let cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
         let index = points.partitioningIndex { $0.date >= cutoff }
-        points = paceObservations(points[index...], weekly: report.id == "codex" && minutes == 10_080)
+        let weekly = report.id == "codex" && minutes == 10_080
+        guard index < points.count else { return .empty }
+        let initial = points[index].date
+        points = paceObservations(points[index...], weekly: weekly)
         guard let firstPoint = points.first else { return .empty }
+        // Never carry the preceding burst through a correction or a refill.
+        // A response may legitimately precede the first quota callback.
+        if firstPoint.date > initial { receiptStart = max(receiptStart, firstPoint.date) }
+        receiptStart = max(receiptStart, activityStart)
         let span = snapshot.observedAt.timeIntervalSince(firstPoint.date)
         let change = window.usedPercent - firstPoint.used
         // Waiting for two percentage points avoids extrapolating a rounded 0→1 step across a week.
@@ -154,10 +167,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         // a measured increase is bounded by the *earlier* of its two observations.
         let activity: Date?
         if report.id == "codex" {
-            activity = work.last {
-                !$0.provisional && $0.tokens > 0 && $0.date >= activityStart && $0.date <= now
-                    && ($0.confirmedAt ?? $0.date) <= now
-            }?.date
+            activity = work.last { $0.isConfirmed(since: receiptStart, at: now) }?.date
         } else {
             activity = points.indices.dropFirst().reversed().first {
                 points[$0].used > points[$0 - 1].used
@@ -165,8 +175,23 @@ struct CodexQuotaForecast: Equatable, Sendable {
         }
         // The compact trace is decimated by observation count. Compare the
         // original measurements by elapsed time before discarding them.
-        let comparison = (rate ?? 0) > 0 ? QuotaPaceComparison.trend(points, weekly: minutes == 10_080 && report.id == "codex") : nil
+        let comparison = (rate ?? 0) > 0 ? QuotaPaceComparison.trend(points, weekly: weekly) : nil
+        // Integer account readings often stay flat for an entire short task.
+        // Keep the local histogram explicitly in tokens, separate from the ETA.
+        let measured = QuotaPaceComparison.shortTrend(points)
+        let short: QuotaPaceComparison?
+        if report.id == "codex", weekly || comparison == nil,
+           measured?.direction == nil || measured?.current(at: now) != true {
+            short = QuotaPaceComparison.localTrend(work, since: receiptStart, now: now) ?? measured
+        } else {
+            short = measured
+        }
+        // Compute both display horizons on the same background pass. Neither
+        // affects the calibrated estimate, the weighted rate or the ETA.
+        let horizons = QuotaPaceHorizons.adaptive(points, work: report.id == "codex" ? work : [],
+                                                   since: receiptStart, now: now)
         return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, comparison: comparison,
+                    shortComparison: short, horizons: horizons,
                     estimate: fit.estimate, atMeasurement: fit == .atMeasurement, waitingReason: fit.waitingReason, lastActivity: activity)
     }
 
@@ -216,12 +241,16 @@ struct CodexQuotaForecast: Equatable, Sendable {
         var budgetUnit: TimeInterval = 3_600
         var outcome: Outcome?
         var comparison: QuotaPaceComparison?
+        var horizons: QuotaPaceHorizons?
         var rate: Double?
         var rateDuration: TimeInterval?
+        var weightedRate = false
+        var hasContent: Bool { outcome != nil || comparison != nil }
         enum Outcome: Equatable { case beforeReset(Date), atReset(Double), steady, exhausted }
     }
 
-    func projection(window: CodexQuota.Window, observed: Date, now: Date, remainingEstimate: Double? = nil) -> Projection {
+    func projection(window: CodexQuota.Window, observed: Date, now: Date, remainingEstimate: Double? = nil,
+                    paceWindow: QuotaPaceWindow = .short) -> Projection {
         var projection = Projection()
         guard let reset = window.resetsAt, now >= observed, reset > now else { return projection }
         let remaining = remainingEstimate ?? window.remainingPercent
@@ -240,16 +269,32 @@ struct CodexQuotaForecast: Equatable, Sendable {
         projection.budgetUnit = untilReset >= 86_400 ? 86_400 : 3_600
         projection.budget = remaining * min(1, projection.budgetUnit / untilReset)
         let maxAge = min(12 * 3_600, max(1_800, Double(window.minutes ?? 0) * 60 / 8))
-        guard now.timeIntervalSince(observed) <= maxAge, var rate = pointsPerSecond else { return projection }
+        guard now.timeIntervalSince(observed) <= maxAge else { return projection }
+        let measured = comparison.flatMap { $0.current(at: now) ? $0 : nil }
+        let short = paceWindow != .long ? shortComparison.flatMap { $0.current(at: now) ? $0 : nil } : nil
+        if paceWindow == .automatic {
+            projection.horizons = horizons
+            projection.comparison = [horizons.short, horizons.long, short, measured]
+                .compactMap { $0 }.first { $0.current(at: now) }
+        } else {
+            projection.comparison = short ?? measured
+        }
+        // Only a resolved short quota series can supply an early ETA. Never
+        // multiply a local token rate by the remaining account percentage.
+        let earlyRate = short.flatMap { value -> Double? in
+            guard value.unit == .quota, value.period >= 30, value.recentRateIsReliable else { return nil }
+            return (value.previous + value.recent) / (2 * value.period)
+        }
+        guard var rate = pointsPerSecond ?? earlyRate else { return projection }
         guard rate > 0 else {
             projection.outcome = .steady
             return projection
         }
-        projection.rateDuration = duration
-        if let comparison, comparison.current(at: now) {
-            projection.comparison = comparison
+        projection.rateDuration = pointsPerSecond != nil ? duration : short.map { 2 * $0.period }
+        if let comparison = measured {
             if let smoothed = comparison.smoothedRate {
                 rate = smoothed
+                projection.weightedRate = true
                 projection.rateDuration = 2 * comparison.period
             } else if comparison.recentRateIsReliable {
                 rate = comparison.recent / comparison.period

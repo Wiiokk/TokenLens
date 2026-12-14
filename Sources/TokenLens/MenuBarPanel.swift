@@ -210,6 +210,7 @@ struct MenuBarPanel: View {
                 Button("设置…") {
                     if let onSettings { onSettings() } else { NSApp.activate(); openSettings() }
                 }.keyboardShortcut(",")
+                Button("检查更新…") { SoftwareUpdatePanel.show() }
                 Divider()
                 Button("退出 Token Lens") { NSApp.terminate(nil) }.keyboardShortcut("q")
             } label: {
@@ -219,7 +220,7 @@ struct MenuBarPanel: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel("菜单栏操作")
-            .help("打开、刷新、设置、退出")
+            .help("打开、刷新、设置、检查更新、退出")
         }
     }
 

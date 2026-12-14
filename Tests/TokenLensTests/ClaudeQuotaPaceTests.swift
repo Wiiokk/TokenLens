@@ -14,6 +14,20 @@ struct ClaudeQuotaPaceTests {
                      reset: reset.map { origin.addingTimeInterval($0) })
     }
 
+    @Test func pairedChartsRespectAccountSourceAndExpiration() throws {
+        let session = reading(60, 12, weekly: false, reset: 80)
+        let week = reading(60, 32)
+        let pace = try #require(ClaudeQuotaPace.fit(current: week, history: [reading(0, 31)]))
+        let paired = pace.paired(in: [session, week])
+        #expect(paired.placement(at: week.date, mode: .automatic) == .longOnly)
+        #expect(paired.placement(at: week.date, mode: .short) == .rotating)
+        #expect(paired.placement(at: week.date.addingTimeInterval(20), mode: .automatic) == .rotating)
+        for other in [reading(60, 12, cli: false, weekly: false), reading(60, 12, account: "b", weekly: false),
+                      reading(60, 100, weekly: false), reading(60, 12, weekly: false, reset: nil)] {
+            #expect(pace.paired(in: [other, week]).companionReset == nil)
+        }
+    }
+
     @Test func needsRecentRiseAndEnoughCoverage() throws {
         let seed = reading(0, 30)
         #expect(ClaudeQuotaPace.fit(current: seed, history: []) == nil)
@@ -37,6 +51,44 @@ struct ClaudeQuotaPaceTests {
         #expect(ClaudeQuotaPace.fit(current: reading(60, 20, reset: nil), history: [reading(0, 19, reset: nil)]) == nil)
     }
 
+    @Test func shortLiveHistoryCanDrawBeforeTheForecastIsReady() throws {
+        let rows = (0...18).map { reading($0 * 5, 40 + Double($0) / 10) }
+        let current = try #require(rows.last)
+        let pace = try #require(ClaudeQuotaPace.fit(current: current, history: Array(rows.dropLast())))
+        let chart = try #require(pace.displayedComparison(at: current.date, mode: .short))
+        #expect(chart.period <= 45 && chart.recent > 0 && chart.previous > 0)
+        #expect(pace.displayedComparison(at: current.date, mode: .long) == nil)
+        #expect(pace.scenario(at: current.date) == nil)
+        #expect(pace.displayedComparison(at: chart.validUntil, mode: .short) == nil)
+        #expect(pace.displayedComparison(at: pace.expires, mode: .short) == nil)
+        #expect(ClaudeQuotaPace.fit(current: reading(95, 42, account: "b"), history: rows) == nil)
+    }
+
+    @Test func chartPreferenceKeepsTheSameMeasuredForecastBasis() throws {
+        let rows = (0...60).map { reading($0 * 10, 40 + Double($0) / 10, weekly: false) }
+        let current = try #require(rows.last)
+        let pace = try #require(ClaudeQuotaPace.fit(current: current, history: Array(rows.dropLast())))
+        let long = try #require(pace.displayedComparison(at: current.date, mode: .long))
+        let short = try #require(pace.displayedComparison(at: current.date, mode: .short))
+        #expect(short.period < long.period)
+        #expect(pace.horizons.short?.unit == .quota && pace.horizons.long?.unit == .quota)
+        #expect(pace.displayedComparison(at: current.date, mode: .automatic) == short)
+        #expect(pace.displayedComparison(at: short.validUntil, mode: .short) == long)
+        #expect(pace.scenario(at: current.date) != nil)
+    }
+
+    @Test func automaticChartBridgesSparseCallbacksWithoutCreatingAnETA() throws {
+        let rows = (0...6).map { reading($0 * 40, 40 + Double($0)) }
+        let current = try #require(rows.last)
+        let pace = try #require(ClaudeQuotaPace.fit(current: current, history: Array(rows.dropLast())))
+        let chart = try #require(pace.displayedComparison(at: current.date, mode: .automatic))
+        #expect(chart == pace.horizons.short)
+        #expect(pace.displayedComparison(at: current.date, mode: .short) == nil)
+        #expect(pace.displayedComparison(at: current.date, mode: .long) == nil)
+        #expect(pace.displayedComparison(at: pace.expires, mode: .automatic) == nil)
+        #expect(pace.scenario(at: current.date) == nil)
+    }
+
     @Test func promptBecomesMeasuredComparisonAndExpiresWithoutMorePolls() throws {
         let rows = (0...20).map { reading($0 * 30, 40 + Double($0), weekly: false) }
         let current = try #require(rows.last)
@@ -54,6 +106,8 @@ struct ClaudeQuotaPaceTests {
         let rows = (0...10).map { reading($0 * 180, 40 + Double($0), cli: false) }
         let current = try #require(rows.last)
         let pace = try #require(ClaudeQuotaPace.fit(current: current, history: Array(rows.dropLast())))
+        #expect(pace.displayedComparison(at: current.date, mode: .short) == pace.comparison)
+        #expect(pace.displayedComparison(at: current.date, mode: .automatic) == pace.comparison)
         #expect(pace.scenario(at: current.date) == .throughReset(40))
         #expect(pace.scenario(at: current.date.addingTimeInterval(241)) == .throughReset(40))
         #expect(pace.scenario(at: current.date.addingTimeInterval(300)) == nil)

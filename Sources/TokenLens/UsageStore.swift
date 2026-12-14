@@ -674,7 +674,9 @@ final class UsageStore {
         startTicker()
         if demo {
             if CommandLine.arguments.contains("--demo-consent") { consent.apply(ConsentLedger.demo()) }
-            let fixture = ExplorationDiagnostics.fixture(now: .now, allProviders: true)
+            let large = CommandLine.arguments.contains("--demo-large")
+            let weeklyOnly = CommandLine.arguments.contains("--demo-weekly")
+            let fixture = ExplorationDiagnostics.fixture(now: .now, count: large ? 100_000 : 960, allProviders: true)
             events = CommandLine.arguments.contains("--demo-empty") ? [] : fixture.events
             sources = Client.allCases.map { client in
                 let rows = events.filter { $0.client == client }
@@ -696,7 +698,7 @@ final class UsageStore {
             compactions = fixture.compactions
             detectedPlan = .pro
             quotaLog = CodexQuotaLog(root: quotaRoot)
-            let end = Date.now.addingTimeInterval(-90)
+            let end = Date.now.addingTimeInterval(large ? -10 : -90)
             // Earlier cycles give the history chart honest gaps and resets; the last readings are shared with the dashboard.
             for hours in stride(from: 72, through: 4, by: -1) {
                 let observed = end.addingTimeInterval(Double(-hours * 3600))
@@ -704,21 +706,31 @@ final class UsageStore {
                 quotaLog.add(CodexQuota(observedAt: observed, planType: "pro", windows: [
                     .init(id: "primary", usedPercent: Double(6 + 14 * (4 - (hours + 1) % 5)), minutes: 300, resetsAt: shortEnd),
                     .init(id: "secondary", usedPercent: Double(7 + (72 - hours) * 2 / 3), minutes: 10080, resetsAt: end.addingTimeInterval(260000))
-                ], accountKey: "demo"))
+                ].filter { !weeklyOnly || $0.minutes == 10080 }, accountKey: "demo"))
             }
             for i in 0...8 {
                 let observed = end.addingTimeInterval(Double(i - 8) * 600)
                 quotaLog.add(CodexQuota(observedAt: observed, planType: "pro", windows: [
                     .init(id: "primary", usedPercent: Double(12 + i * 3), minutes: 300, resetsAt: end.addingTimeInterval(7200)),
                     .init(id: "secondary", usedPercent: Double(54 + i / 2), minutes: 10080, resetsAt: end.addingTimeInterval(260000))
-                ], accountKey: "demo"))
+                ].filter { !weeklyOnly || $0.minutes == 10080 }, accountKey: "demo"))
             }
             for i in 1...24 {
                 let date = end.addingTimeInterval(Double(i - 24) * 200)
                 let work = CodexQuotaWork(id: "demo-q-\(i)", date: date, tokens: 100_000, model: "gpt-demo")
                 quotaLog.work.add(CodexWorkReceipt(account: "demo", work: work, status: .confirmed, observed: date))
             }
-            let last = end.addingTimeInterval(45)
+            // The large synthetic dashboard has a recent plateau after a ramp.
+            // This also lets QA observe both phases without touching a live account.
+            if large {
+                for i in 0...100 {
+                    let date = end.addingTimeInterval(Double(i - 100) * 10)
+                    let tokens = (i < 56 ? 40_000 : 120_000) + i % 5 * 10_000
+                    let work = CodexQuotaWork(id: "demo-pace-\(i)", date: date, tokens: tokens, model: "gpt-demo")
+                    quotaLog.work.add(CodexWorkReceipt(account: "demo", work: work, status: .confirmed, observed: date))
+                }
+            }
+            let last = end.addingTimeInterval(large ? 5 : 45)
             quotaLog.work.add(CodexWorkReceipt(account: "demo",
                 work: .init(id: "demo-q-latest", date: last, tokens: 120_000, model: "gpt-demo"),
                 status: .confirmed, observed: last))

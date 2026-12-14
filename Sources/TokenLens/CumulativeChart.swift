@@ -3,6 +3,10 @@ import Charts
 
 enum UsageChartMode {
     case cumulative, interval
+
+    mutating func toggle() {
+        self = self == .cumulative ? .interval : .cumulative
+    }
 }
 
 struct CumulativeSeries {
@@ -19,7 +23,6 @@ struct CumulativeSeries {
         var id: Date { date }
         var barStart: Double { x - barHalfWidth }
         var barEnd: Double { x + barHalfWidth }
-        var baseline: Int { 0 }
 
         func tokens(for mode: UsageChartMode) -> Int {
             mode == .cumulative ? total : added
@@ -63,7 +66,7 @@ struct CumulativeSeries {
         let step = max(1, Int(ceil(Double(points.count) / 4)))
         var ticks = stride(from: 0, to: points.count, by: step).map { Double($0) + 0.5 }
         if let previous = ticks.last, previous != last.x {
-            // The end label extends left into the plot. Give it room on a partial month.
+            // A partial month can put the final bucket too close to the previous tick.
             if ticks.count > 1, last.x - previous < Double(step) * 0.75 { ticks.removeLast() }
             ticks.append(last.x)
         }
@@ -77,9 +80,49 @@ struct CumulativeChart: View {
     let hourly: Bool
     let tone: Color
     var scope: UsageScope? = nil
+    @Environment(\.motionDisabled) private var disabled
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        UsagePlot(series: series, hourly: hourly, tone: tone, scope: scope,
+                  progress: mode == .interval ? 1 : 0)
+            .animation(disabled || reduced ? nil : .smooth(duration: 0.26), value: mode)
+    }
+}
+
+/// One histogram grows from the foot of the curve into the interval view.
+/// Hide the old scale before revealing its replacement. Dates stay in place.
+struct UsageChartPhase {
+    let progress: CGFloat
+    init(_ progress: CGFloat) { self.progress = min(1, max(0, progress)) }
+
+    var mode: UsageChartMode { progress < 0.5 ? .cumulative : .interval }
+    var settled: Bool { progress == 0 || progress == 1 }
+    var axisOpacity: Double { Double(max(0, (abs(progress - 0.5) - 0.12) / 0.38)) }
+    var expansion: CGFloat { min(1, max(0, (progress - 0.18) / 0.82)) }
+
+    func maximumHeight(_ height: CGFloat) -> CGFloat {
+        let compact = max(0, height * 0.29 / 1.36 - 4)
+        return compact + (height / 1.07 - compact) * expansion
+    }
+}
+
+private struct UsagePlot: View, Animatable {
+    let series: CumulativeSeries
+    let hourly: Bool
+    let tone: Color
+    let scope: UsageScope?
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     var body: some View {
         let data = series.points
+        let phase = UsageChartPhase(progress)
+        let mode = phase.mode
         let upper = max(1, Double(series.maximum(for: mode)))
         let targetStep = upper / 2.5
         let magnitude = pow(10, floor(log10(targetStep)))
@@ -90,62 +133,68 @@ struct CumulativeChart: View {
             if mode == .cumulative {
                 AreaPlot(data, x: .value("时段", \.x), y: .value("累计 Token", \.total))
                     .interpolationMethod(.monotone)
-                    .foregroundStyle(LinearGradient(colors: [tone.opacity(0.30), tone.opacity(0.02)],
+                    .foregroundStyle(LinearGradient(colors: [tone.opacity(0.30 * phase.axisOpacity), tone.opacity(0.02 * phase.axisOpacity)],
                                                     startPoint: .top, endPoint: .bottom))
                 LinePlot(data, x: .value("时段", \.x), y: .value("累计 Token", \.total))
                     .interpolationMethod(.monotone)
-                    .foregroundStyle(tone).lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(tone.opacity(phase.axisOpacity)).lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 if let last = data.last {
                     PointMark(x: .value("末次", last.x), y: .value("累计 Token", last.total))
-                        .foregroundStyle(tone).symbolSize(22)
+                        .foregroundStyle(tone.opacity(phase.axisOpacity)).symbolSize(22)
                 }
             } else {
-                // Numeric X values have no categorical unit for a relative bar width.
-                // Explicit bucket edges keep the bars visible on continuous scales.
-                RectanglePlot(data, xStart: .value("时段", \.barStart), xEnd: .value("时段", \.barEnd),
-                              yStart: .value("时段 Token", \.baseline), yEnd: .value("时段 Token", \.added))
-                    .foregroundStyle(tone).cornerRadius(2)
+                // The overlay draws the same bars at both ends of the animation.
+                RuleMark(y: .value("基线", 0)).foregroundStyle(.clear)
             }
         }
         .chartXScale(domain: 0...Double(max(1, data.count)), range: .plotDimension(padding: 0))
         .chartYScale(domain: (mode == .cumulative ? -upper * 0.29 : 0)...(upper * 1.07), range: .plotDimension(padding: 0))
         .chartYAxis {
             AxisMarks(position: .leading, values: Array(stride(from: 0.0, through: upper * 1.07, by: tickStep))) { v in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(.primary.opacity(0.18))
-                AxisValueLabel { if let y = v.as(Double.self) { Text(Fmt.compact(y)).font(.mono(9)) } }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: axis) { value in
-                if let x = value.as(Double.self), data.indices.contains(Int(x)) {
-                    let anchor: UnitPoint = x == axis.first ? .topLeading : x == axis.last ? .topTrailing : .top
-                    AxisValueLabel(centered: false, anchor: anchor) {
-                        Text(data[Int(x)].date, format: hourly ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
-                            .font(.mono(9)).fixedSize()
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(.primary.opacity(0.18 * phase.axisOpacity))
+                AxisValueLabel {
+                    if let y = v.as(Double.self) {
+                        // Keep bucket centers fixed when the peak and total have different digit counts.
+                        Text(Fmt.compact(y)).font(.mono(9)).lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(width: 38, alignment: .trailing).opacity(phase.axisOpacity)
                     }
                 }
             }
         }
+        .chartXAxis(.hidden)
         .chartOverlay { proxy in
             GeometryReader { geo in
                 if let anchor = proxy.plotFrame {
                     let plot = geo[anchor]
-                    CumulativeCursor(series: series, mode: mode, hourly: hourly, tone: tone, scope: scope,
+                    // Use the same bucket centers as the bars. Charts can shift
+                    // edge labels by half a bucket or suppress the last one.
+                    let step = plot.width / CGFloat(max(1, data.count))
+                    ForEach(axis, id: \.self) { x in
+                        Text(data[Int(x)].date, format: hourly ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
+                            .font(.mono(9)).foregroundStyle(.secondary).fixedSize()
+                            .position(x: min(geo.size.width - 15, plot.minX + x * step), y: plot.maxY + 9)
+                            .allowsHitTesting(false)
+                    }
+                    CumulativeCursor(series: series, phase: phase, hourly: hourly, tone: tone, scope: scope,
                                      yPosition: { proxy.position(forY: Double($0)) })
+                        .id(phase.settled ? phase.mode : nil) // A pin belongs to one scale only.
+                        .allowsHitTesting(phase.settled)
                         .frame(width: plot.width, height: plot.height)
                         .position(x: plot.midX, y: plot.midY)
                 }
             }
         }
+        .padding(.bottom, 17)
+        .transaction { $0.animation = nil }
         .accessibilityLabel(mode == .cumulative ? "累计 Token 走势与分时新增柱图" : (hourly ? "每小时 Token 用量" : "每日 Token 用量"))
-        .interactionMotion(value: mode)
     }
 }
 
 /// Keep pointer state inside the overlay so moving the mouse never rebuilds the chart or its parent cards.
 private struct CumulativeCursor: View {
     let series: CumulativeSeries
-    let mode: UsageChartMode
+    let phase: UsageChartPhase
+    private var mode: UsageChartMode { phase.mode }
     let hourly: Bool
     let tone: Color
     let scope: UsageScope?
@@ -161,20 +210,20 @@ private struct CumulativeCursor: View {
             let width = geo.size.width
             let step = width / CGFloat(max(1, data.count))
             let current = (locked ?? hover).flatMap { data.indices.contains($0) ? $0 : nil }
-            let baseline = yPosition(0)
             let selectedY = current.flatMap { yPosition(data[$0].tokens(for: mode)) }
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
-                    // The small histogram below zero has its own scale. A shared x-axis
-                    // keeps the selected hour or day aligned with the cumulative curve.
-                    if mode == .cumulative, let baseline, series.peak > 0 {
-                        let room = max(0, size.height - baseline - 4)
-                        let barWidth = min(14, max(pixel, step * 0.62))
+                    if series.peak > 0 {
+                        let room = phase.maximumHeight(size.height)
+                        let compact = min(14, step * 0.62)
+                        let full = step * (data.first?.barHalfWidth ?? 0) * 2
+                        let width = max(pixel, compact + (full - compact) * phase.expansion)
                         for (index, point) in data.enumerated() where point.added > 0 {
                             let h = max(pixel, room * CGFloat(point.added) / CGFloat(series.peak))
-                            let rect = CGRect(x: step * point.x - barWidth / 2, y: size.height - h - 1,
-                                              width: barWidth, height: h)
-                            let opacity = current == index ? 1.0 : (point.added == series.peak ? 0.85 : 0.48)
+                            let rect = CGRect(x: step * point.x - width / 2, y: size.height - h - (1 - phase.expansion),
+                                              width: width, height: h)
+                            let base = current == index ? 1.0 : (point.added == series.peak ? 0.85 : 0.48)
+                            let opacity = base + (1 - base) * Double(phase.expansion)
                             context.fill(Path(roundedRect: rect, cornerRadius: min(2, h / 2)),
                                          with: .color(tone.opacity(opacity)))
                         }

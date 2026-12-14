@@ -73,6 +73,7 @@ struct CodexQuotaOutlook: View {
             if !visible.window.expired(at: clock), let reset = visible.window.resetsAt {
                 let reading = preparation.readout(for: visible, at: clock, fallback: boosted ? slot[false] : nil)
                 let forecast = reading.forecast
+                let paceWindow = store.settings.quotaPaceWindow
                 let estimate = reading.estimate
                 let syncing = preparation.syncing(reading: visible, revision: key.history)
                 let computing = reading.computing
@@ -97,33 +98,36 @@ struct CodexQuotaOutlook: View {
                     observed: visible.observed, reset: visible.window.resetsAt)
                 let summary = visible.isAccountWeekly && !expanded
                 let inline = summary && !menu && report.snapshot.windows.count == 1 && columns?.inlineContext == true
+                let scope = ReadoutScope(root: visible.root, account: visible.account, pool: visible.pool,
+                                         window: visible.window.id, minutes: visible.window.minutes, resetAnchor: next.resetAnchor)
                 QuotaWindowLayout(inline: inline, compact: compact) {
                     CodexQuotaGauge(window: visible.window, now: clock, measuredAt: visible.observed, estimate: estimate,
                                     showsCalibration: report.id == "codex" && visible.window.minutes == 10_080,
                                     boostEnabled: store.boost.enabled, showsHundredths: highPrecision,
                                     calibrationLabel: label,
                                     compact: compact, showDetails: expanded)
-                        .id(ReadoutScope(root: visible.root, account: visible.account, pool: visible.pool,
-                                         window: visible.window.id, minutes: visible.window.minutes, resetAnchor: next.resetAnchor))
+                        .id(scope)
                 } context: {
                     // Reuse the LIVE expiry boundary so an open, idle panel loses its
                     // scenario on time without polling the account or the ledger.
-                    TimelineView(.explicit(StatusDot.refreshDates(last: forecast.lastActivity, presentedAt: clock))) { _ in
+                    TimelineView(.explicit(forecast.refreshDates(at: clock, paceWindow: paceWindow))) { _ in
                         let clock = max(asOf, Date.now)
-                        let projection = reading.projection(for: visible, at: clock)
+                        let projection = reading.projection(for: visible, at: clock, paceWindow: paceWindow)
                         if summary {
                             let evidence = WeeklyReadingSummary(window: visible.window, now: clock,
                                                                 estimate: estimate, calibration: label)
                             WeeklyReadingContext(summary: evidence, reset: reset, inline: inline, boosted: boosted,
-                                hasOutlook: projection.outcome != nil && (projection.outcome != .exhausted || !inline)) {
+                                hasOutlook: projection.hasContent && (projection.outcome != .exhausted || !inline)) {
                                 content(projection, at: clock)
                             }
-                        } else if projection.outcome != nil {
+                        } else if projection.hasContent {
                             content(projection, at: clock)
                         } else if !expanded && report.snapshot.windows.count > 1 {
                             QuotaResetCaption(reset: reset)
                         }
                     }
+                    .id(scope)
+                    .id(paceWindow)
                     if expanded {
                         if let pending = next.pending {
                             Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
@@ -208,21 +212,22 @@ struct CodexQuotaOutlook: View {
 
     @ViewBuilder
     private func content(_ projection: CodexQuotaForecast.Projection, at now: Date) -> some View {
-        switch projection.outcome {
-        case .beforeReset(let end):
-            pace(.until(end), projection, at: now)
-        case .atReset(let remaining):
-            pace(.throughReset(remaining), projection, at: now)
-        case .steady:
-            Label("近期额度持平", systemImage: "equal").font(.mono(10))
-        case .exhausted:
+        // Preserve the histogram and its refresh deadline while the ETA changes.
+        let scenario: QuotaPaceLine.Scenario? = switch projection.outcome {
+        case .beforeReset(let end): .until(end)
+        case .atReset(let remaining): .throughReset(remaining)
+        default: nil
+        }
+        if projection.outcome == .exhausted {
             Label("本窗口已用尽", systemImage: "hourglass.bottomhalf.filled").font(.mono(10))
-        case nil:
-            EmptyView()
+        } else if projection.comparison != nil || scenario != nil {
+            pace(scenario, projection, at: now)
+        } else if projection.outcome == .steady {
+            Label("近期额度持平", systemImage: "equal").font(.mono(10))
         }
     }
 
-    private func pace(_ scenario: QuotaPaceLine.Scenario, _ projection: CodexQuotaForecast.Projection,
+    private func pace(_ scenario: QuotaPaceLine.Scenario?, _ projection: CodexQuotaForecast.Projection,
                       at now: Date) -> some View {
         let allowance = projection.budget.map {
             let unit = (window.resetsAt?.timeIntervalSince(now) ?? 0) < 3_600 ? "到重置可用 "
@@ -232,13 +237,15 @@ struct CodexQuotaOutlook: View {
         let basis: String
         if let rate = projection.rate, let duration = projection.rateDuration {
             let speed = (rate * 3600).formatted(.number.precision(.fractionLength(0...2)))
-            let method = projection.comparison?.smoothedRate == nil ? "平均" : "加权平均"
+            let method = projection.weightedRate ? "加权平均" : "平均"
             basis = "按近 " + Fmt.duration(duration) + method + "，每小时消耗 " + speed + " 个百分点"
         } else {
-            basis = "按当前估余推算"
+            basis = scenario == nil ? "还没有足够的额度变化来推算用尽时间。" : "按当前估余推算"
         }
         return VStack(alignment: .leading, spacing: 3) {
-            QuotaPaceLine(comparison: projection.comparison, scenario: scenario, now: now, basis: basis)
+            QuotaPaceLine(comparison: projection.comparison, scenario: scenario, now: now, basis: basis,
+                          horizons: projection.horizons,
+                          placement: .codex(window, among: report.snapshot.windows, at: now))
             if expanded && explainsForecast {
                 Text(basis + (allowance.map { " · " + $0 } ?? ""))
                     .font(.mono(10.5)).foregroundStyle(.secondary)
@@ -349,9 +356,9 @@ struct CodexOutlookPreparation {
         let bridged: Bool
         let bridgeDeadline: Date?
 
-        func projection(for reading: CodexQuotaDisplay.Reading, at now: Date) -> CodexQuotaForecast.Projection {
+        func projection(for reading: CodexQuotaDisplay.Reading, at now: Date, paceWindow: QuotaPaceWindow = .short) -> CodexQuotaForecast.Projection {
             forecast.projection(window: reading.window, observed: reading.observed, now: now,
-                                remainingEstimate: estimate?.remaining)
+                                remainingEstimate: estimate?.remaining, paceWindow: paceWindow)
         }
     }
 
@@ -435,6 +442,14 @@ struct CodexOutlookPreparation {
 }
 
 extension CodexQuotaForecast {
+    func refreshDates(at now: Date, paceWindow: QuotaPaceWindow) -> [Date] {
+        let dates = StatusDot.refreshDates(last: lastActivity, presentedAt: now)
+        guard paceWindow != .long, let expiry = dates.last else { return dates }
+        let samples = paceWindow == .automatic ? [shortComparison, horizons.short, horizons.long] : [shortComparison]
+        let changes = samples.compactMap { $0?.validUntil }.filter { $0 > now && $0 < expiry }
+        return changes.isEmpty ? dates : Set(dates + changes).sorted()
+    }
+
     /// A fitted estimate can be withheld by validation. Show that decision separately
     /// from a genuinely missing calibration or an in-flight first load.
     func calibrationLabel(at date: Date, computing: Bool, syncing: Bool = false) -> String {

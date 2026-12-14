@@ -67,6 +67,7 @@ final class AppSettings {
     var autoUpdateRate: Bool { didSet { save("autoUpdateRate", autoUpdateRate) } }
     var rateUpdatedAt: Date? { didSet { save("rateUpdatedAt", rateUpdatedAt) } }
     var units: UnitStyle { didSet { save("units", units.rawValue) } }
+    var quotaPaceWindow: QuotaPaceWindow { didSet { defaults.set(quotaPaceWindow.rawValue, forKey: "quotaPaceWindow") } }
     var refreshSeconds: Int { didSet { save("refreshSeconds", refreshSeconds) } }
 
     var claudeEnabled: Bool { didSet { save("claudeEnabled", claudeEnabled) } }
@@ -167,6 +168,7 @@ final class AppSettings {
         autoUpdateRate = d.object(forKey: "autoUpdateRate") as? Bool ?? true
         rateUpdatedAt = d.object(forKey: "rateUpdatedAt") as? Date
         units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? .chinese
+        quotaPaceWindow = QuotaPaceWindow(rawValue: d.string(forKey: "quotaPaceWindow") ?? "") ?? .automatic
         refreshSeconds = d.object(forKey: "refreshSeconds") as? Int ?? 300
         claudeEnabled = d.object(forKey: "claudeEnabled") as? Bool ?? true
         claudeExtraPaths = d.stringArray(forKey: "claudeExtraPaths") ?? []

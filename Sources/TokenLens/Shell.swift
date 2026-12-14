@@ -768,6 +768,7 @@ struct StackedTrendChart: View {
     let metric: TrendMetric
     let stack: StackMode
     var height: CGFloat = 260
+    var fillHeight = false
     var showLegend = true
     var sharedCursor: TrendCursor? = nil
     @ViewState private var localCursor = TrendCursor()
@@ -864,7 +865,7 @@ struct StackedTrendChart: View {
             }
             chart(points: points, keys: keys, data: data, top: highest * 1.06, ticks: ticks, topModels: topModels)
                 .drawOn(trigger: "\(store.appliedRevision)-\(metric.rawValue)-\(stack.rawValue)")
-                .frame(height: height)
+                .frame(minHeight: height, idealHeight: height, maxHeight: fillHeight ? .infinity : height)
                 .onChange(of: snapshot.interval) { localCursor.reset() }
                 .onChange(of: snapshot.vendor) { localCursor.reset() }
                 .onChange(of: snapshot.client) { localCursor.reset() }

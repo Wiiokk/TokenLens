@@ -18,6 +18,7 @@ struct QuotaSamplingHint: View {
     static let interval: Duration = .seconds(12)
     let kind: Kind
     let compact: Bool
+    var showsHourglass = true
     @ViewState private var index = 0
     @Environment(\.motionDisabled) private var disabled
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -29,15 +30,7 @@ struct QuotaSamplingHint: View {
         // The view task follows the lifetime of this hint instead.
         let paused = disabled || voiceOver
         HStack(spacing: compact ? 4 : 6) {
-            HStack(spacing: 2) {
-                ForEach(messages.indices, id: \.self) { position in
-                    Capsule()
-                        .fill(position == index ? Color.accentColor : Color.secondary.opacity(0.35))
-                        .frame(width: position == index ? 6 : 3, height: 3)
-                }
-            }
-            .fixedSize()
-            .accessibilityHidden(true)
+            if showsHourglass { QuotaPaceHourglass() }
             ZStack(alignment: .leading) {
                 Text(messages[index])
                     .font(.system(size: compact ? 10 : 10.5, weight: .medium))

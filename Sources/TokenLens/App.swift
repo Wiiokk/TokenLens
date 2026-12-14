@@ -234,6 +234,9 @@ struct TokenLensApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             PageCommands(navigation: navigation)
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { SoftwareUpdatePanel.show() }
+            }
             CommandGroup(after: .windowArrangement) {
                 Button("显示菜单栏用量") { menuBar.toggle() }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -266,6 +269,14 @@ struct TokenLensApp: App {
                 .preferredColorScheme(settings.theme.scheme)
         }
 
+    }
+}
+
+extension AppDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard CommandLine.arguments.contains("--check-for-updates") else { return }
+        // Let the dashboard finish opening before the update panel takes focus.
+        DispatchQueue.main.async { SoftwareUpdatePanel.show() }
     }
 }
 

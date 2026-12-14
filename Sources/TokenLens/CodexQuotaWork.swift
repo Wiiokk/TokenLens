@@ -11,6 +11,10 @@ struct CodexQuotaWork: Codable, Hashable, Sendable {
     var output: Int? = nil
     // Set while rebuilding the in-memory history from existing dated receipts.
     var confirmedAt: Date? = nil
+
+    func isConfirmed(since: Date, at now: Date) -> Bool {
+        !provisional && tokens > 0 && date >= since && date <= now && (confirmedAt ?? date) <= now
+    }
 }
 
 /// A receipt can arrive just after its usage record. A later, explicitly different

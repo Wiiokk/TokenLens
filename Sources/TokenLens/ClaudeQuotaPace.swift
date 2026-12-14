@@ -8,6 +8,26 @@ struct ClaudeQuotaPace: Equatable, Sendable {
     let reading: QuotaReading
     let expires: Date
     let comparison: QuotaPaceComparison?
+    let shortComparison: QuotaPaceComparison?
+    let horizons: QuotaPaceHorizons
+    var companionReset: Date?
+
+    /// Only the two account meters are peers. Model-specific weeks stay independent.
+    func paired(in snapshot: [QuotaReading]) -> Self {
+        var result = self
+        result.companionReset = snapshot.first { row in
+            row.scope == reading.scope && row.poolID == reading.poolID &&
+            ((reading.window == "five_hour" && row.window == "seven_day" && row.minutes == 10_080) ||
+             (reading.window == "seven_day" && row.window == "five_hour" && row.minutes == 300)) &&
+            (0..<100).contains(row.used) && row.date >= reading.date && (row.reset ?? row.date) > row.date
+        }?.reset
+        return result
+    }
+
+    func placement(at now: Date, mode: QuotaPaceWindow) -> QuotaPacePlacement {
+        guard mode == .automatic, let companionReset, companionReset > now else { return .rotating }
+        return reading.window == "five_hour" ? .shortOnly : .longOnly
+    }
 
     static func fit(current: QuotaReading, history: [QuotaReading]) -> Self? {
         let web = current.source == "claude.ai"
@@ -59,7 +79,19 @@ struct ClaudeQuotaPace: Equatable, Sendable {
         guard expires > current.date else { return nil }
         let comparison = QuotaPaceComparison.compare(points)
         return Self(reading: current, expires: expires,
-                    comparison: comparison?.recentRateIsReliable == true ? comparison : nil)
+                    comparison: comparison?.recentRateIsReliable == true ? comparison : nil,
+                    shortComparison: QuotaPaceComparison.shortTrend(points),
+                    horizons: .adaptive(points, now: current.date))
+    }
+
+    /// A short burst can be drawn before it supports an exhaustion forecast.
+    /// Sparse web polling still uses the longer measured comparison.
+    func displayedComparison(at now: Date, mode: QuotaPaceWindow) -> QuotaPaceComparison? {
+        guard now >= reading.date, now < expires else { return nil }
+        if mode != .long, let shortComparison, shortComparison.current(at: now) { return shortComparison }
+        if let comparison, comparison.current(at: now) { return comparison }
+        guard mode == .automatic else { return nil }
+        return [horizons.short, horizons.long].compactMap { $0 }.first { $0.current(at: now) }
     }
 
     func scenario(at now: Date) -> QuotaPaceLine.Scenario? {
@@ -137,7 +169,7 @@ struct ClaudePaceGroup<Content: View>: View {
             guard let pace = values[key], let row = snapshot.first(where: { $0.window == key }),
                   row.scope == pace.reading.scope, row.reset == pace.reading.reset,
                   row.date >= pace.reading.date, row.used >= pace.reading.used, row.used < 100 else { return nil }
-            return pace
+            return pace.paired(in: snapshot)
         }
         return content(matched(modelWindows ? "seven_day_opus" : "five_hour"),
                        matched(modelWindows ? "seven_day_sonnet" : "seven_day"))
@@ -150,20 +182,39 @@ struct ClaudePaceGroup<Content: View>: View {
 }
 
 struct ClaudePaceReadout: View {
+    private struct PaceScope: Hashable {
+        let account: String
+        let window: String
+        let reset: Date?
+        let mode: QuotaPaceWindow
+    }
+
+    @Environment(UsageStore.self) private var store
     let pace: ClaudeQuotaPace?
     let compact: Bool
 
     var body: some View {
         let now = Date.now
         if let pace, now < pace.expires {
-            TimelineView(.explicit([now, pace.expires])) { context in
+            let mode = store.settings.quotaPaceWindow
+            let horizons = mode == .automatic ? pace.horizons : nil
+            let expiry = mode != .long ? pace.shortComparison?.validUntil : nil
+            let dates = [expiry, horizons?.short?.validUntil, horizons?.long?.validUntil, pace.expires,
+                         mode == .automatic ? pace.companionReset : nil]
+            let upcoming = Set(dates.compactMap { $0 }).filter { $0 > now && $0 <= pace.expires }.sorted()
+            TimelineView(.explicit([now] + upcoming)) { context in
                 let now = max(.now, context.date)
-                let scenario = pace.scenario(at: now)
-                let sampling = scenario == nil && now >= pace.reading.date && now < pace.expires
+                let comparison = pace.displayedComparison(at: now, mode: mode)
+                let sampling = comparison == nil && now >= pace.reading.date && now < pace.expires
                 ZStack(alignment: .leading) {
-                    if let scenario, let comparison = pace.comparison {
-                        QuotaPaceLine(comparison: comparison, scenario: scenario, now: now,
-                                      basis: "按 Claude 账户近 " + Fmt.duration(comparison.period) + " 的额度消耗推算。")
+                    if let comparison {
+                        let basis = pace.comparison.map {
+                            "按 Claude 账户近 " + Fmt.duration($0.period) + " 的额度消耗推算。"
+                        } ?? "竖柱显示 Claude 账户的实测消耗，时间预测还需要更多连续读数。"
+                        QuotaPaceLine(comparison: comparison, scenario: pace.scenario(at: now), now: now,
+                                      basis: basis, horizons: horizons, placement: pace.placement(at: now, mode: mode))
+                            .id(PaceScope(account: pace.reading.scope, window: pace.reading.windowKey,
+                                          reset: pace.reading.reset, mode: mode))
                             .transition(.opacity)
                     } else if sampling {
                         QuotaSamplingHint(kind: .claude, compact: compact)

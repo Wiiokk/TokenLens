@@ -51,6 +51,11 @@ struct GeneralSettings: View {
                 Picker("主要显示", selection: $settings.homeProvider) {
                     ForEach(HomeProvider.allCases) { Text($0.label).tag($0) }
                 }
+                Picker("额度趋势", selection: $settings.quotaPaceWindow) {
+                    Text("自动 · 短期与长期每分钟切换").tag(QuotaPaceWindow.automatic)
+                    Text("短时 · 近 2 分钟").tag(QuotaPaceWindow.short)
+                    Text("长时 · Codex 每周近 30 分钟").tag(QuotaPaceWindow.long)
+                }
             }
             Section("Claude 套餐") {
                 Picker("套餐", selection: $settings.planOverride) {
@@ -135,9 +140,12 @@ struct GeneralSettings: View {
                     }
                     if let logError { Text(logError).font(.caption).foregroundStyle(.secondary) }
                 }
-                LabeledContent("版本", value: Self.version)
+                LabeledContent("版本") {
+                    Text(Self.version).monospacedDigit().foregroundStyle(.secondary)
+                    Button("检查更新…") { SoftwareUpdatePanel.show() }
+                }
                 LabeledContent("数据") {
-                    Text("只读取本机记录，不上传任何内容").foregroundStyle(.secondary)
+                    Text("用量记录保存在本机，检查更新不会上传账本。").foregroundStyle(.secondary)
                 }
             }
         }
