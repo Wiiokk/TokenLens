@@ -87,7 +87,7 @@ struct CodexQuotaGauge: View {
             }
             if separateEstimate && !expired && window.remainingPercent > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("估余").foregroundStyle(boostEnabled && estimate != nil ? BoostStyle.quotaYellow : Color.secondary)
+                    Text("估余").foregroundStyle(boostEnabled && estimate != nil ? BoostStyle.tint : Color.secondary)
                     if let estimate {
                         readout(estimate: estimate).foregroundStyle(estimateColor)
                         if retainedEstimate {
@@ -132,7 +132,7 @@ struct CodexQuotaGauge: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var estimateColor: Color { boostEnabled ? BoostStyle.quotaYellow : color }
+    private var estimateColor: Color { boostEnabled ? BoostStyle.tint : color }
 
     @ViewBuilder private func readout(estimate: CodexQuotaEstimate?) -> some View {
         let places = QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate,
@@ -147,7 +147,7 @@ struct CodexQuotaGauge: View {
                         Text(verbatim: "≈" + shown.formatted(format) + "%").contentTransition(.identity)
                     }
                 }
-                .fixedSize().monospacedDigit().foregroundStyle(BoostStyle.quotaYellow)
+                .fixedSize().monospacedDigit().foregroundStyle(BoostStyle.tint)
                 .transaction { $0.animation = nil }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: places.label))
