@@ -199,6 +199,7 @@ struct TokenLensApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ViewState private var settings: AppSettings
     @ViewState private var store: UsageStore
+    @ViewState private var navigation: PageNavigation
     @ViewState private var menuBar: MenuBarController
 
     init() {
@@ -210,6 +211,7 @@ struct TokenLensApp: App {
             if CommandLine.arguments.contains("--demo-light") { settings.theme = .light }
         }
         let store = UsageStore(settings: settings, demo: demo)
+        _navigation = ViewState(initialValue: PageNavigation(defaults: defaults))
         _settings = ViewState(initialValue: settings)
         _store = ViewState(initialValue: store)
         _menuBar = ViewState(initialValue: MenuBarController(store: store, settings: settings))
@@ -217,7 +219,7 @@ struct TokenLensApp: App {
 
     var body: some Scene {
         Window("Token Lens", id: "dashboard") {
-            RootView()
+            RootView(navigation: navigation)
                 .environment(store)
                 .environment(settings)
                 .background(MenuBarInstaller(controller: menuBar))
@@ -228,7 +230,7 @@ struct TokenLensApp: App {
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
-            PageCommands()
+            PageCommands(navigation: navigation)
             CommandGroup(after: .windowArrangement) {
                 Button("显示菜单栏用量") { menuBar.toggle() }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -266,15 +268,15 @@ struct TokenLensApp: App {
 
 /// Existing ⌘1…⌘9 shortcuts are preserved; ⌘0 opens the flow explorer.
 struct PageCommands: Commands {
-    @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
+    let navigation: PageNavigation
 
     var body: some Commands {
         CommandMenu("页面") {
             ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
                 if p == .execution {
-                    Button(p.title) { page = p }.keyboardShortcut("e", modifiers: [.command, .shift])
+                    Button(p.title) { navigation.select(p) }.keyboardShortcut("e", modifiers: [.command, .shift])
                 } else {
-                    Button(p.title) { page = p }
+                    Button(p.title) { navigation.select(p) }
                         .keyboardShortcut(KeyEquivalent(Character("\((i + 1) % 10)")), modifiers: .command)
                 }
             }

@@ -10,8 +10,7 @@ claude.png       package/icons/claude-color.svg
 antigravity.png  package/icons/antigravity-color.svg
 deepseek.png     package/icons/deepseek-color.svg
 
-Each original mark is uniformly scaled on a transparent 144 x 144 canvas
-and displayed in an 18 pt slot. The visible heights are approximately
-13, 13, 13.5 and 12.5 pt, respectively. Vertical padding aligns each mark
-with its English label while retaining the shapes and multicolor gradients.
-The OpenAI mark uses the system foreground color.
+Each original keeps its aspect ratio. The transparent 160 x 160 artwork
+centers the visible mark with room for a shared 19 pt circular outline.
+AppKit draws the outline at the current display scale and appearance. The
+OpenAI badge is a template; the other marks retain their original colors.

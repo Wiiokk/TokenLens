@@ -3,19 +3,26 @@ import AppKit
 @MainActor
 enum ProviderMarks {
     private static let images: [HomeProvider: NSImage] = {
-        // A distributed app is self-contained. SwiftPM uses its resource bundle
-        // when the executable or the tests are run directly.
+        // The installed app is self-contained. Direct SwiftPM builds use their resource bundle.
         let bundle = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main : Bundle.module
         var images: [HomeProvider: NSImage] = [:]
         for provider in HomeProvider.allCases {
             guard let url = bundle.url(forResource: provider.rawValue, withExtension: "png",
                                        subdirectory: "ProviderMarks"),
-                  let image = NSImage(contentsOf: url) else { continue }
-            // The transparent padding in each mark aligns its visible shape
-            // with its adjacent native segment label.
-            image.size = NSSize(width: 18, height: 18)
-            image.isTemplate = provider == .chatgpt
-            images[provider] = image
+                  let artwork = NSImage(contentsOf: url) else { continue }
+            let template = provider == .chatgpt
+            let badge = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { bounds in
+                // Resolve the neutral ring in the drawing appearance. AppKit caches
+                // the representation for this scale and appearance.
+                let ring = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.875, dy: 0.875))
+                ring.lineWidth = 0.75
+                (template ? NSColor.black : .labelColor).withAlphaComponent(0.52).setStroke()
+                ring.stroke()
+                artwork.draw(in: bounds)
+                return true
+            }
+            badge.isTemplate = template
+            images[provider] = badge
         }
         return images
     }()

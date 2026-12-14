@@ -38,6 +38,28 @@ struct RequestNavigationTests {
         #expect(UsageStore.requestCSV(rows: result.rows, currency: .cny) == UsageStore.requestCSV(rows: searched.rows, currency: .cny))
     }
 
+    @Test func returningSelectionRespectsPageBoundariesAfterSortingOrRefresh() throws {
+        let events = ledger()
+        let records = events.enumerated().map {
+            ExplorationSnapshot.record($0.element, index: $0.offset, cost: .unknown, metas: [:], book: book)
+        }
+        let chronological = RequestLogResult.newestFirst(records: records, tokens: 0, amount: .init(), book: book,
+                                                         scope: .init(interval: .init(start: events[0].date, end: now), vendor: nil))
+        let filtered = RequestLogResult.build(records: records, book: book,
+                                              query: .init(client: events[0].client), generation: 1)
+        for result in [chronological, filtered] {
+            for page in [0, 1, result.pageCount - 1] {
+                let rows = result.page(page)
+                for id in [try #require(rows.first?.id), try #require(rows.last?.id)] {
+                    #expect(result.page(containing: id, preferring: page) == page)
+                    #expect(result.page(containing: id, preferring: page + 1) == page)
+                }
+            }
+            #expect(result.page(containing: "removed", preferring: 1) == nil)
+            #expect(result.page(containing: "removed", preferring: Int.max) == nil)
+        }
+    }
+
     @Test func cancelledInspectorSkipsReadingThePreviousFile() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try Data("fixture\n".utf8).write(to: url)

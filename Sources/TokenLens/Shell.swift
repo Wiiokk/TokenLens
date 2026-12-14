@@ -55,6 +55,8 @@ struct RangePicker: View {
             if range == .custom { editing = true }
             else { store.select(range) }
         }
+        // Apply the size to SwiftUI as well so the toolbar never supplies extraLarge on first attachment.
+        .controlSize(compact ? .regular : .large)
         .fixedSize()
         // AppKit supplies the tab's optical inset. The glass follows its fitting
         // rect so the leading and trailing caps have the same clearance as the top.
@@ -71,7 +73,9 @@ private struct RangeSegments: NSViewRepresentable {
     let activate: (TimeRange) -> Void
 
     func makeNSView(context: Context) -> NativeRangeSegments {
-        NativeRangeSegments.make()
+        let control = NativeRangeSegments.make()
+        control.apply(range, compact: compact, activate: activate)
+        return control
     }
 
     func updateNSView(_ control: NativeRangeSegments, context: Context) {
@@ -86,6 +90,7 @@ private struct RangeSegments: NSViewRepresentable {
 final class NativeRangeSegments: NSSegmentedControl {
     private var applied: TimeRange = .month
     private var keyboardRange: TimeRange?
+    private var measuredSize: NSControl.ControlSize?
     private let motion = SelectionMotion()
     private var activate: ((TimeRange) -> Void)?
 
@@ -112,6 +117,17 @@ final class NativeRangeSegments: NSSegmentedControl {
         applied = range
         let size: NSControl.ControlSize = compact ? .regular : .large
         if controlSize != size { controlSize = size }
+        if measuredSize != size {
+            // Automatic tab widths change when AppKit resolves the toolbar style
+            // after attachment. Measure once per layout size, before its first frame.
+            let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: size))
+            let padding: CGFloat = compact ? 10 : 14
+            for (index, option) in TimeRange.allCases.enumerated() {
+                let width = (option.label as NSString).size(withAttributes: [.font: font]).width
+                setWidth(ceil(width) + padding, forSegment: index)
+            }
+            measuredSize = size
+        }
         if let index = TimeRange.allCases.firstIndex(of: range), selectedSegment != index { selectedSegment = index }
     }
 
@@ -189,9 +205,12 @@ struct RootView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionDisabled) private var motionDisabled
-    @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
+    let navigation: PageNavigation
+    private var page: Page { navigation.displayed }
+    private var pageBinding: Binding<Page> {
+        Binding(get: { navigation.selected }, set: { navigation.select($0) })
+    }
     @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-    @ViewState private var pageCadence = MotionCadence<Page>()
     @ViewState private var refreshPulse = 0
     @ViewState private var showWeeklyReport = false
     @ViewState private var compactToolbar = true
@@ -207,18 +226,19 @@ struct RootView: View {
     private var suppressMotion: Bool { motionDisabled || reduceMotion || lowPower }
 
     var body: some View {
-        let visit = pageCadence.observe(page, at: CACurrentMediaTime(), distinctRoutes: true)
+        let visit = navigation.visit
         let load = NavigationAnalysisLoad(page: page, generation: store.analysisGeneration,
                                           recordsGeneration: page == .flow ? store.recordsGeneration : -1)
         NavigationSplitView {
-            Sidebar(page: $page)
+            Sidebar(page: pageBinding)
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
         } detail: {
             // The split view owns the viewport; a wide table or segmented picker must not resize the window.
             GeometryReader { bounds in
-                NavigationSurface(selection: page, visit: visit, ready: destinationReady) {
-                    detail
-                }
+                NavigationInputGate(navigation: navigation, content:
+                    NavigationSurface(selection: page, visit: visit, ready: destinationReady) {
+                        detail
+                    })
                     .frame(width: bounds.size.width, height: bounds.size.height, alignment: .topLeading)
             }
             // Never sample an incoming table or chart through the title bar.
@@ -336,7 +356,7 @@ struct RootView: View {
                 ProgressView().controlSize(.small)
                 Text("正在读取本机用量").font(.headline)
                 Text("首次读取压缩会话可能需要一些时间。").font(.caption).foregroundStyle(.secondary)
-                Button("查看数据源") { page = .sources }.controlSize(.small)
+                Button("查看数据源") { navigation.select(.sources) }.controlSize(.small)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             pageContent
@@ -345,18 +365,15 @@ struct RootView: View {
 
     @ViewBuilder private var pageContent: some View {
         switch page {
-        case .overview:
-            OverviewPage(page: $page, showWeeklyReport: $showWeeklyReport) { row in
-                let range = store.snapshot.interval
-                if row.date < range.start || row.date >= range.end { store.select(.all) }
-                requestQuery = RequestLogQuery()
-                recentRequestID = row.id
-                page = .requests
+        case .overview, .requests, .trends:
+            if page == .requests && requestBrowser.showInspector {
+                // The native table and its inspector participate in a single
+                // accessibility/focus tree as AppKit resizes both split panes.
+                // RequestTable's window cache keeps the table and its scroll position.
+                frequentPage
+            } else {
+                FrequentPageHost(page: page) { frequentPage }
             }
-        case .requests:
-            if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
-            else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser, tableCache: requestTable) }
-        case .trends: TrendsPage()
         case .flow:
             if store.flowsGeneration < 0 { ProgressView("正在整理用量流向…") }
             else { FlowPage() }
@@ -369,6 +386,24 @@ struct RootView: View {
         case .activity: ActivityPage()
         case .budget: BudgetPage()
         case .sources: SourcesPage()
+        }
+    }
+
+    @ViewBuilder private var frequentPage: some View {
+        switch page {
+        case .overview:
+            OverviewPage(page: pageBinding, showWeeklyReport: $showWeeklyReport) { row in
+                let range = store.snapshot.interval
+                if row.date < range.start || row.date >= range.end { store.select(.all) }
+                requestQuery = RequestLogQuery()
+                recentRequestID = row.id
+                navigation.select(.requests)
+            }
+        case .requests:
+            if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
+            else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser, tableCache: requestTable) }
+        case .trends: TrendsPage()
+        default: EmptyView()
         }
     }
 

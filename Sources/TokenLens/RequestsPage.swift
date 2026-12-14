@@ -72,11 +72,24 @@ struct RequestLogResult {
         self.generation == generation && self.query == query
     }
 
-    func page(containing id: String) -> Int? {
-        if let chronological, let index = chronological.lastIndex(where: { $0.id == id }) {
-            return (chronological.count - 1 - index) / Self.pageSize
+    func page(containing id: String, preferring previousPage: Int? = nil) -> Int? {
+        // A returning selection usually stays on the same page. Check its IDs
+        // directly so reopening the inspector neither prices rows nor walks the ledger.
+        if let previousPage, previousPage >= 0, previousPage < pageCount {
+            let start = previousPage * Self.pageSize
+            let end = min(count, start + Self.pageSize)
+            if let chronological {
+                if chronological[(count - end)..<(count - start)].contains(where: { $0.id == id }) {
+                    return previousPage
+                }
+            } else if prepared[start..<end].contains(where: { $0.id == id }) {
+                return previousPage
+            }
         }
-        return prepared.firstIndex { $0.id == id }.map { $0 / Self.pageSize }
+        if let chronological {
+            return chronological.lastIndex(where: { $0.id == id }).map { (count - 1 - $0) / Self.pageSize }
+        }
+        return prepared.firstIndex(where: { $0.id == id }).map { $0 / Self.pageSize }
     }
 
     var pageCount: Int { max(1, (count + Self.pageSize - 1) / Self.pageSize) }
@@ -101,7 +114,7 @@ struct RequestBrowserState {
             showInspector = true
             return true
         }
-        if let selection, let found = result.page(containing: selection) {
+        if let selection, let found = result.page(containing: selection, preferring: page) {
             page = found
         } else {
             selection = nil

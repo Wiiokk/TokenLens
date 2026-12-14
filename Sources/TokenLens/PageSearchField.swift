@@ -33,7 +33,7 @@ struct PageSearchField: NSViewRepresentable {
         }
     }
 
-    final class Field: NSSearchField {
+    final class Field: NSSearchField, PageFocusBoundary {
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                event.charactersIgnoringModifiers?.lowercased() == "f", !isHiddenOrHasHiddenAncestor, let window {
