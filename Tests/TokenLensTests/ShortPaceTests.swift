@@ -197,72 +197,112 @@ struct ShortPaceTests {
         #expect(cadence.displayed == nil && cadence.deadline == nil)
     }
 
-    @MainActor @Test func onlyOneChangedColumnTravelsAtATimeInLeftToRightOrder() {
-        func cue(_ bars: [Double], unit: QuotaPaceComparison.Unit = .tokens) -> QuotaPaceBars.Cue {
-            .init(.init(observed: end, period: 60, bars: bars, direction: .faster,
-                        recentRateIsReliable: false, unit: unit), scale: 2)
+    @MainActor private func cue(_ bars: [Double], scale: CGFloat = 2,
+                                unit: QuotaPaceComparison.Unit = .tokens) -> QuotaPaceBars.Cue {
+        .init(.init(observed: end, period: 60, bars: bars, direction: .steady,
+                    recentRateIsReliable: false, unit: unit), scale: scale)
+    }
+
+    @MainActor @Test func sweepHasOneTravellingCrestAndOverlappingTails() {
+        let frame = cue(Array(repeating: 40, count: 12))
+        let pass = QuotaPaceBars.Sweep(from: frame, to: frame)
+        #expect((1.25...1.32).contains(pass.duration))
+        func extensionAt(_ i: Int, _ seconds: Double) -> CGFloat {
+            pass.column(at: i, progress: seconds / pass.duration).height - frame.heights[i]
         }
-        let a = cue([30, 0, 3, 18, 30, 6, 40, 20, 5, 0, 3, 100])
-        let b = cue([31, 9, 3, 0, 60, 6, 40, 20, 5, 0, 33, 100])
-        let sequence = QuotaPaceBars.Sweep(from: a, to: b)
-        let moving = a.heights.indices.filter { a.heights[$0] != b.heights[$0] }
-        #expect(moving.count >= 4)
-        for index in moving {
-            let t = (CGFloat(index) + 0.5) / CGFloat(a.heights.count)
-            for i in a.heights.indices {
-                let phase = sequence.phase(at: i, progress: t)
-                let expected: CGFloat = i == index ? 0.5 : i < index || !moving.contains(i) ? 1 : 0
-                #expect(abs(phase - expected) < 1e-7)
-                if i != index {
-                    #expect(sequence.bounce(8, at: i, progress: t, baseline: 14) == .init(height: 8))
+        for i in frame.heights.indices {
+            let peak = Double(i) * QuotaPaceBars.Sweep.stride + QuotaPaceBars.Sweep.crest
+            #expect(extensionAt(i, 0) == 0 && extensionAt(i, pass.duration) == 0)
+            #expect((1.5...1.9).contains(extensionAt(i, peak)))
+            #expect(extensionAt(i, peak + 0.105) < 0)
+            #expect(pass.column(at: i, progress: peak / pass.duration).scan > 0.99)
+            if i < 11 {
+                let handoff = peak + QuotaPaceBars.Sweep.stride / 2
+                #expect(extensionAt(i, handoff) > 0.65 && extensionAt(i + 1, handoff) > 0.65)
+                #expect(pass.column(at: i, progress: handoff / pass.duration).scan > 0)
+                #expect(pass.column(at: i + 1, progress: handoff / pass.duration).scan > 0)
+                // The next bar has started by the crest, but remains low.
+                let next = extensionAt(i + 1, peak)
+                #expect(next > 0 && next < 0.15)
+                #expect(pass.column(at: i + 1, progress: peak / pass.duration).scan > 0)
+            }
+        }
+        // Check the whole interval, including between keyframes. A dead frame
+        // here is the visible pause between consecutive columns.
+        let firstPeak = QuotaPaceBars.Sweep.crest
+        let lastPeak = firstPeak + Double(frame.heights.count - 1) * QuotaPaceBars.Sweep.stride
+        for hz in [60, 120] {
+            for tick in 0...Int(pass.duration * Double(hz)) {
+                let time = Double(tick) / Double(hz)
+                let offsets = frame.heights.indices.map { extensionAt($0, time) }
+                #expect(offsets.filter { $0 > 0 }.count <= 2)
+                if (firstPeak...lastPeak).contains(time) {
+                    #expect((offsets.max() ?? 0) > 0.8)
+                    let glow = frame.heights.indices.map { pass.column(at: $0, progress: time / pass.duration).scan }
+                    #expect((glow.max() ?? 0) > 0.65)
                 }
             }
         }
-        #expect(QuotaPaceBars.Sweep(from: a, to: a).phase(at: 0, progress: 0.1) == 1)
-        #expect(!QuotaPaceBars.Sweep(from: a, to: cue([1, 3], unit: .quota)).compatible)
     }
 
-    @MainActor @Test func scanMovesStationaryColumnsWithoutReplayingOldValues() {
-        func cue(_ bars: [Double]) -> QuotaPaceBars.Cue {
-            .init(.init(observed: end, period: 60, bars: bars, direction: .steady,
-                        recentRateIsReliable: false), scale: 2)
-        }
-        let a = cue(Array(repeating: 40, count: 12))
-        let b = cue([10] + Array(repeating: 40, count: 11))
-        let sweep = QuotaPaceBars.Sweep(from: a, to: b)
-        #expect(sweep.duration > 1.8)
-        for i in 1..<12 {
-            let t = (CGFloat(i) + 0.58) / 12
-            #expect(sweep.phase(at: i, progress: t) == 1)
-            #expect(sweep.bounce(8, at: i, progress: t, baseline: 14).lift > 2)
-            let unchanged = QuotaPaceBars.Sweep(from: b, to: b)
-            #expect(unchanged.bounce(8, at: i, progress: t, baseline: 14).lift > 2)
-        }
-    }
-
-    @MainActor @Test func twelveBarSweepMovesOnlyOneBarAtOnce() {
-        func cue(_ bars: [Double]) -> QuotaPaceBars.Cue {
-            .init(.init(observed: end, period: 60, bars: bars, direction: .steady,
-                        recentRateIsReliable: false), scale: 2)
-        }
-        let bars: [Double] = (0..<12).map { $0.isMultiple(of: 2) ? 10 : 40 }
-        let sweep = QuotaPaceBars.Sweep(from: cue(bars), to: cue(Array(bars.reversed())))
-        #expect(abs(sweep.duration - 1.92) < 0.001)
-        func lift(_ i: Int, _ t: CGFloat) -> CGFloat {
-            sweep.bounce(8, at: i, progress: t, baseline: 14).lift
-        }
-        for index in bars.indices {
-            #expect(lift(index, 0) == 0 && lift(index, 1) == 0)
-            let progress = (CGFloat(index) + 0.51) / CGFloat(bars.count)
-            #expect(lift(index, progress) > 0)
-            for other in bars.indices where other != index {
-                #expect(lift(other, progress) == 0)
+    @MainActor @Test func scanStaysOnTheBarAndNeverFlashesAtTheEnds() {
+        let frame = cue([1, 4, 9, 16, 25, 36, 49, 64, 72, 81, 90, 100])
+        let pass = QuotaPaceBars.Sweep(from: frame, to: frame)
+        for i in frame.heights.indices {
+            var last: CGFloat = 0
+            for step in 0...240 {
+                let column = pass.column(at: i, progress: Double(step) / 240)
+                #expect(column.height - frame.heights[i] <= 3.07)
+                #expect(column.opacity == 1 && (0...1).contains(column.scan))
+                #expect(abs(column.scan - last) < 0.2)
+                if step == 0 || step == 240 { #expect(column.scan == 0) }
+                last = column.scan
             }
         }
-        #expect(lift(1, 1.51 / 12) < lift(0, 0.51 / 12))
-        let handoff: CGFloat = 1 / 12
-        #expect(lift(0, handoff) == 0)
-        #expect(sweep.phase(at: 0, progress: handoff) == 1 && sweep.phase(at: 1, progress: handoff) == 0)
+    }
+
+    @MainActor @Test func sweepSkipsUnobservedAndZeroBinsWithoutPausing() {
+        var sample = QuotaPaceComparison(observed: end, period: 60,
+            bars: [0, 25, 0, 25, 0, 0, 0, 0, 25, 0, 0, 0], direction: .steady, recentRateIsReliable: false)
+        sample.unobservedBins = 1
+        let frame = QuotaPaceBars.Cue(sample, scale: 2)
+        let pass = QuotaPaceBars.Sweep(from: frame, to: frame)
+        #expect(abs(pass.duration - (2 * QuotaPaceBars.Sweep.stride + QuotaPaceBars.Sweep.settle)) < 1e-6)
+        for (rank, i) in [1, 3, 8].enumerated() {
+            let t = (Double(rank) * QuotaPaceBars.Sweep.stride + QuotaPaceBars.Sweep.crest) / pass.duration
+            #expect(pass.column(at: i, progress: t).height > frame.heights[i])
+        }
+        for step in 0...80 {
+            for i in [0, 2, 4, 5, 6, 7, 9, 10, 11] {
+                let column = pass.column(at: i, progress: Double(step) / 80)
+                #expect(column.height == frame.heights[i] && column.opacity == frame.opacity(at: i))
+                #expect(column.scan == 0)
+            }
+        }
+    }
+
+    @MainActor @Test func readingChangesSettleInOrderAndStayWithinTheChart() {
+        let old = cue([30, 0, 3, 18, 30, 6, 40, 20, 5, 0, 3, 100])
+        let new = cue([31, 9, 3, 0, 60, 6, 40, 20, 5, 0, 33, 100])
+        let pass = QuotaPaceBars.Sweep(from: old, to: new)
+        #expect(pass.compatible)
+        for i in new.heights.indices {
+            #expect(pass.column(at: i, progress: 0) == .init(height: old.heights[i], opacity: old.opacity(at: i)))
+            #expect(pass.column(at: i, progress: 1) == .init(height: new.heights[i], opacity: new.opacity(at: i)))
+            for step in 1..<100 {
+                let column = pass.column(at: i, progress: Double(step) / 100)
+                #expect((0...new.baseline).contains(column.height) && (0...1).contains(column.opacity))
+            }
+        }
+        let other = cue([3, 8], unit: .quota)
+        let different = QuotaPaceBars.Sweep(from: old, to: other)
+        #expect(!different.compatible)
+        #expect(different.column(at: 0, progress: 0).height == other.heights[0])
+        let smaller = cue([36, 100])
+        let shrinking = QuotaPaceBars.Sweep(from: cue([49, 100]), to: smaller)
+        let steady = QuotaPaceBars.Sweep(from: smaller, to: smaller)
+        let peak = QuotaPaceBars.Sweep.crest / shrinking.duration
+        #expect(shrinking.column(at: 0, progress: peak).height < steady.column(at: 0, progress: peak).height)
     }
 
     @MainActor @Test func onlyAnObservedIsolatedZeroGetsAFaintBridge() {
@@ -273,68 +313,62 @@ struct ShortPaceTests {
         let cue = QuotaPaceBars.Cue(sample, scale: 2)
         #expect(cue.heights[0] == 0 && cue.opacity(at: 0) == 0)
         #expect(cue.heights[2] == 2.5 && cue.opacity(at: 2) == 0.38)
-        #expect(cue.heights[8] == 3.5 && cue.opacity(at: 8) < cue.opacity(at: 7))
+        #expect(cue.heights[8] == 3 && cue.opacity(at: 8) < cue.opacity(at: 7))
         #expect(cue.heights[4] == 1 && cue.heights[5] == 1 && cue.heights[11] == 1)
         #expect(sample.plotBars == readings && sample.previous == 41 && sample.recent == 175)
         sample.unobservedBins = 2
         #expect(QuotaPaceBars.Cue(sample, scale: 2).heights[2] == 1)
     }
 
-    @MainActor @Test func chartInkSharesTheLabelCenterEvenWithOneTallSpike() {
-        let examples: [[Double]] = [
-            [22, 19, 20, 21, 21, 22, 19, 20, 21, 21, 22, 32],
-            [18, 18, 18, 30, 28, 28, 28, 30, 28, 28, 28, 32],
-            Array(repeating: 24, count: 12),
-            Array(repeating: 0, count: 12)
-        ]
+    @MainActor @Test func sweepTintsTheFillWithoutAWhiteEdgeOrSpill() throws {
+        let frame = cue(Array(repeating: 25, count: 12))
+        let pass = QuotaPaceBars.Sweep(from: frame, to: frame)
+        let peak = (7 * QuotaPaceBars.Sweep.stride + QuotaPaceBars.Sweep.crest) / pass.duration
+        for scheme in [ColorScheme.light, .dark] {
+            func bitmap(_ progress: CGFloat) throws -> NSBitmapImageRep {
+                let plot = QuotaPaceBars.plot(pass, progress: progress, scale: 2)
+                    .frame(width: 47, height: 18).environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: plot)
+                renderer.scale = 2
+                return NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            }
+            let rest = try bitmap(0)
+            let lit = try bitmap(peak)
+            // At 2x the eighth column occupies x=56…61, followed by a 2 px gap.
+            let base = try #require(rest.colorAt(x: 59, y: 16)?.usingColorSpace(.sRGB))
+            let fill = try #require(lit.colorAt(x: 59, y: 16)?.usingColorSpace(.sRGB))
+            #expect(fill != base && fill.alphaComponent == base.alphaComponent)
+            for x in 56...61 {
+                let pixel = try #require(lit.colorAt(x: x, y: 16)?.usingColorSpace(.sRGB))
+                #expect(pixel.blueComponent > pixel.redComponent)
+            }
+            #expect(lit.colorAt(x: 62, y: 16)?.alphaComponent == 0)
+        }
+    }
+
+    @MainActor @Test func barFeetStayOnOnePixelRowEvenWhenReadingsChange() throws {
         for scale: CGFloat in [1, 2] {
-            for example in examples {
-                let sample = QuotaPaceComparison(observed: end, period: 60,
-                    bars: example.map { $0 * $0 }, direction: .steady, recentRateIsReliable: false)
-                let cue = QuotaPaceBars.Cue(sample, scale: scale)
-                let area = cue.heights.reduce(0, +)
-                let center = cue.baseline - cue.heights.reduce(0) { $0 + $1 * $1 } / (2 * area)
-                #expect(abs(center - 9) <= 0.5 / scale)
-                #expect(cue.baseline * scale == (cue.baseline * scale).rounded())
-                #expect(cue.heights.allSatisfy { $0 <= cue.baseline && cue.baseline <= 18 })
+            let old = cue(Array(repeating: 25, count: 12), scale: scale)
+            let new = cue([25, 100, 25, 16, 25, 16, 25, 16, 25, 25, 25, 25], scale: scale)
+            let pass = QuotaPaceBars.Sweep(from: old, to: new)
+            #expect(old.baseline == new.baseline && new.baseline * scale == (new.baseline * scale).rounded())
+            #expect(new.baseline >= (new.heights.max() ?? 0) + 2)
+            #expect(abs(new.baseline - 11 / 2.0 - 9) <= 0.5 / scale)
+            for step in 0...40 {
+                let plot = QuotaPaceBars.plot(pass, progress: CGFloat(step) / 40, scale: scale)
+                    .frame(width: 47, height: 18)
+                let renderer = ImageRenderer(content: plot)
+                renderer.scale = scale
+                let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                for i in new.heights.indices {
+                    let x = Int((CGFloat(i) * 4 + 1.5) * scale)
+                    let foot = (0..<bitmap.pixelsHigh).last { y in
+                        (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.25
+                    }
+                    #expect(foot == Int(new.baseline * scale) - 1)
+                }
             }
         }
-    }
-
-    @MainActor @Test func scanCompressesSpringsAndSettlesOneRealBarAtATime() {
-        let sample = QuotaPaceComparison(observed: end, period: 60,
-            bars: [25, 25, 0, 25, 100, 25, 25, 25, 25, 25, 25, 25],
-            direction: .steady, recentRateIsReliable: false)
-        let cue = QuotaPaceBars.Cue(sample, scale: 2)
-        let pass = QuotaPaceBars.Sweep(from: cue, to: cue)
-        func pose(_ i: Int, _ t: CGFloat) -> QuotaPaceBars.Sweep.Pose {
-            pass.bounce(cue.heights[i], at: i, progress: t, baseline: cue.baseline)
-        }
-        #expect(pose(0, 0.2 / 12).height < cue.heights[0])
-        let peak = pose(0, 0.51 / 12)
-        #expect(peak.lift > 2 && peak.height > cue.heights[0])
-        #expect(pose(0, 1.0 / 12) == .init(height: cue.heights[0]))
-        for step in 0...240 {
-            let t = CGFloat(step) / 240
-            let offsets = cue.heights.indices.map { pose($0, t) }
-            #expect(offsets[2] == .init(height: cue.heights[2]))
-            #expect(offsets.allSatisfy { $0.lift >= 0 && $0.height + $0.lift <= cue.baseline + 1e-6 })
-            #expect(offsets.indices.filter { offsets[$0] != .init(height: cue.heights[$0]) }.count <= 1)
-        }
-    }
-
-    @MainActor @Test func barsTravelFromTheirOwnHeightAndBounceOnlyOnGrowth() {
-        func heights(_ start: CGFloat, _ end: CGFloat, grew: Bool) -> [CGFloat] {
-            (0...100).map { QuotaPaceBars.height(from: start, to: end, grew: grew, progress: CGFloat($0) / 100, limit: 16) }
-        }
-        let rise = heights(3, 12, grew: true)
-        #expect(rise.first == 3 && rise.last == 12 && rise[64] > 12)
-        #expect(rise[64] - 12 > heights(11, 12, grew: true)[64] - 12)
-        #expect(heights(4, 16, grew: true).allSatisfy { (4...16).contains($0) })
-        let fall = heights(14, 4, grew: false)
-        #expect(fall.first == 14 && fall.last == 4 && fall == fall.sorted(by: >))
-        #expect(heights(8, 8, grew: false).allSatisfy { $0 == 8 })
-        #expect(heights(3, 10, grew: false).allSatisfy { (3...10).contains($0) })
     }
 
     @MainActor @Test func trendBadgeShowsTheSameStateForLocalAndMeasuredSamples() throws {

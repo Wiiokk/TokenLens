@@ -5,7 +5,7 @@ import Observation
 final class AppUpdater {
     enum Phase {
         case idle, checking, current, available(UpdateRelease)
-        case downloading(UpdateRelease), installing, failed(String)
+        case transferring(UpdateRelease, UpdateClient.Transfer), installing, failed(String)
     }
 
     static let shared = AppUpdater()
@@ -17,7 +17,7 @@ final class AppUpdater {
 
     func check() {
         switch phase {
-        case .checking, .downloading, .installing: return
+        case .checking, .transferring, .installing: return
         default: break
         }
         phase = .checking
@@ -38,11 +38,16 @@ final class AppUpdater {
             phase = .failed(UpdateIssue.location.message)
             return
         }
-        phase = .downloading(release)
+        let initial = UpdateProgress(received: 0, total: release.size, bytesPerSecond: nil)
+        phase = .transferring(release, .downloading(initial))
         download = Task {
             do {
                 let stage = try await UpdateClient.prepare(release, installed: Bundle.main.bundleURL,
-                                                           version: currentVersion, build: currentBuild)
+                                                           version: currentVersion, build: currentBuild) { state in
+                    // This callback runs in the download task, even after an actor hop.
+                    guard !Task.isCancelled else { return }
+                    self.phase = .transferring(release, state)
+                }
                 // Closing the panel during the last verification must still
                 // cancel the operation, including when a retry is in flight.
                 guard !Task.isCancelled else { stage.discard(); return }
@@ -59,7 +64,7 @@ final class AppUpdater {
     }
 
     func cancelDownload() {
-        guard case .downloading(let release) = phase else { return }
+        guard case .transferring(let release, _) = phase else { return }
         download?.cancel()
         download = nil
         phase = .available(release)

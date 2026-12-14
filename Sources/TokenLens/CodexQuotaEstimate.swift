@@ -20,6 +20,8 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     var recentWeight = 0.0
     var workWeight = 1.0
     var weeklyCalibrationPoints = 0.0
+    var learningChecks = 0
+    var learningWeight = 0.0
 
     var showsFractionalRemaining: Bool {
         beatsBaseline && Self.supportsFractions(weeklyPoints: weeklyCalibrationPoints, validationIntervals: validationIntervals, workWeight: workWeight)
@@ -38,6 +40,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         var unknown = false
         var cached = 0.0, cacheCoverage = 0.0
         var output = 0.0, outputCoverage = 0.0
+        var inconsistentBreakdown = false
         var provisionalUntil: Date?
         var latestConfirmation: Date?
         var firstRequest: Date?, lastRequest: Date?
@@ -63,9 +66,18 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                 output += Double(n)
                 outputCoverage += amount
             }
+            if let cached = item.cachedInput, let output = item.output,
+               Double(cached) + Double(output) > amount { inconsistentBreakdown = true }
             byModel[item.model, default: 0] += amount
             total += amount
             requests += 1
+        }
+
+        var learningWork: WeeklyUsageLearner.Work? {
+            guard !unknown, !inconsistentBreakdown, provisionalUntil == nil, total > 0,
+                  cacheCoverage == total, outputCoverage == total, cached + output <= total else { return nil }
+            return .init(tokens: total, fresh: total - cached - output, cached: cached,
+                         output: output, requests: Double(requests))
         }
 
         // A calibration dominated by a different model should not price a new workload.
@@ -151,6 +163,30 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                 weeklyGain = weeklyPoints > 0 ? weeklyPoints / (weeklyPoints + 1) : 1
             }
         }
+    }
+
+    /// Only learn from well-covered, single-point steps in the current regime.
+    /// The reference for each step is fitted to its prefix, never to the full batch.
+    private static func weeklyModel(_ history: [Calibration], pending: Volume, since correction: Date?,
+                                    mature: Bool) -> WeeklyUsageLearner {
+        var learner = WeeklyUsageLearner()
+        var prior = [Calibration]()
+        let samples = history.reversed().lazy.filter {
+            $0.points == 1 && $0.supportsWeeklyStart(at: pending.firstRequest, since: correction)
+                && pending.matches($0.volume) && $0.volume.learningWork != nil
+        }.prefix(12)
+        for step in samples.reversed() {
+            guard let work = step.volume.learningWork else { continue }
+            let rates = Rates(history: prior, matching: step.volume, weekly: true, since: correction)
+            let reference = rates.flatMap { rates -> Double? in
+                guard rates.intervals >= 2 else { return nil }
+                let rate = mature ? rates.long : rates.conservative * rates.weeklyGain
+                return work.tokens * rate
+            }
+            learner.observe(work, baseline: reference)
+            prior.append(step)
+        }
+        return learner
     }
 
     private struct Check {
@@ -375,6 +411,20 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             guard let baseline = start else { continue }
             let change = point.used - baseline.used
             guard change >= 1 else { continue }
+            // Concurrent streams can acknowledge a boundary request a moment after
+            // the integer changes. Rebuild the exact prefix visible at that instant.
+            // Never train on late receipts or drop the whole step for one small tail.
+            if weekly, change == 1, !volume.unknown, volume.provisionalUntil == nil,
+               let last = volume.latestConfirmation, last > point.date,
+               last.timeIntervalSince(point.date) <= 5 {
+                var timely = Volume()
+                let from = work.partitioningIndex { $0.date > baseline.date }
+                for row in work[from..<cursor] where (row.confirmedAt ?? row.date) <= point.date {
+                    timely.add(row)
+                }
+                if timely.requests >= 3, timely.requests + 1 == volume.requests,
+                   timely.total >= 0.97 * volume.total { volume = timely }
+            }
             if !volume.unknown, volume.provisionalUntil == nil, volume.requests >= 2, change <= 10,
                volume.latestConfirmation.map({ $0 <= point.date }) ?? true {
                 if hist.count == 64 { hist.removeFirst() }
@@ -428,18 +478,33 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                                                                  workWeight: weights.work)
         let increment = hundredths ? 0.01 : 0.1
         let spent: Double
+        var learner = WeeklyUsageLearner()
         if weekly {
             // An unchanged integer is consistent with progress toward the next observed
             // step. Interpolate in work units; keep the confirmed part inside that step.
             // Only work after the observation can carry the estimate past the next integer.
             if weights.count < 3 && modelled > 2 { return .waiting(.unreliableValidation) }
             let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
+            var confirmedCost = modelled * gain
+            var newCost = after * gain
+            if weeklyPoints >= 4, weights.work == 1, let inputs = pending.learningWork {
+                learner = weeklyModel(hist, pending: pending, since: lastCorrection, mature: weights.count >= 3)
+                if learner.weight > 0 {
+                    // Use one bounded linear fit for both sides of the latest observation.
+                    // Refreshing the same integer must not reprice already counted work.
+                    let prediction = learner.predict(inputs)
+                    let through = beforeLatest.learningWork.map(learner.predict) ?? 0
+                    let scale = min(1, 1.8 * rates.long * pending.total / max(prediction, 1e-12))
+                    confirmedCost += learner.weight * (scale * through - confirmedCost)
+                    newCost += learner.weight * (scale * max(0, prediction - through) - newCost)
+                }
+            }
             if weeklyPoints > 0 && weights.count < 3 {
                 // Do not cross an unobserved boundary on early evidence. An identical read
                 // must not make the estimate rebound when it confirms the same batch of work.
-                spent = min(1 - increment, (modelled + after) * gain)
+                spent = min(1 - increment, confirmedCost + newCost)
             } else {
-                spent = min((1 - increment) * weights.work, modelled * gain) + after * gain
+                spent = min((1 - increment) * weights.work, confirmedCost) + newCost
             }
         } else {
             let confirmed = min(0.49, modelled)
@@ -453,6 +518,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                     intervals: rates.intervals, requests: pending.requests, validUntil: validUntil,
                     validationIntervals: weights.count, validationError: weights.error, baselineError: weights.baseline,
                     recentWeight: weights.recent, workWeight: weights.work,
-                    weeklyCalibrationPoints: weeklyPoints))
+                    weeklyCalibrationPoints: weeklyPoints,
+                    learningChecks: learner.checks, learningWeight: learner.weight))
     }
 }

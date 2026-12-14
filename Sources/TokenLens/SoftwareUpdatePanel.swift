@@ -24,7 +24,7 @@ final class SoftwareUpdatePanel: NSObject, NSWindowDelegate {
         let window = shared.window
         if !window.isVisible {
             switch AppUpdater.shared.phase {
-            case .checking, .downloading, .installing: break
+            case .checking, .transferring, .installing: break
             default: AppUpdater.shared.check()
             }
         }
@@ -38,7 +38,7 @@ final class SoftwareUpdatePanel: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        if case .downloading = AppUpdater.shared.phase { AppUpdater.shared.cancelDownload() }
+        if case .transferring = AppUpdater.shared.phase { AppUpdater.shared.cancelDownload() }
     }
 }
 
@@ -52,7 +52,7 @@ private struct SoftwareUpdateView: View {
 
     private var release: UpdateRelease? {
         switch updater.phase {
-        case .available(let release), .downloading(let release): release
+        case .available(let release), .transferring(let release, _): release
         default: nil
         }
     }
@@ -62,7 +62,8 @@ private struct SoftwareUpdateView: View {
         case .idle, .checking: "正在检查更新…"
         case .current: "Token Lens 已是最新版本"
         case .available(let release): "发现新版本 \(release.version)"
-        case .downloading(let release): "正在下载并验证 \(release.version)…"
+        case .transferring(let release, .downloading): "正在下载 \(release.version)"
+        case .transferring(let release, .verifying): "正在验证 \(release.version)"
         case .installing: "正在安装更新…"
         case .failed: "未能完成更新"
         }
@@ -81,7 +82,7 @@ private struct SoftwareUpdateView: View {
                 }
                 Spacer(minLength: 0)
                 switch updater.phase {
-                case .checking, .downloading, .installing:
+                case .checking, .transferring(_, .verifying), .installing:
                     ProgressView().controlSize(.small).accessibilityLabel(title)
                 case .current:
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title2)
@@ -117,14 +118,16 @@ private struct SoftwareUpdateView: View {
             Text("正在从 GitHub 获取正式版本信息。").foregroundStyle(.secondary)
         case .current:
             Text("暂时没有可用的更新。").foregroundStyle(.secondary)
-        case .available(let release), .downloading(let release):
+        case .available(let release):
             let notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
             VStack(alignment: .leading, spacing: 6) {
-                Text("本次更新 · " + ByteCountFormatter.string(fromByteCount: release.size, countStyle: .file))
+                Text("本次更新 · " + UpdateTransferView.bytes(Double(release.size)))
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Text(verbatim: notes.isEmpty ? "详细改动请查看发行说明。" : notes)
                     .lineLimit(3)
             }
+        case .transferring(let release, let transfer):
+            UpdateTransferView(transfer: transfer, total: release.size)
         case .installing:
             Text("更新完成后，Token Lens 会自动重新打开。").foregroundStyle(.secondary)
         case .failed(let reason):
@@ -148,8 +151,10 @@ private struct SoftwareUpdateView: View {
             } else {
                 Button("更新并重新启动", action: updater.install).buttonStyle(.borderedProminent)
             }
-        case .downloading:
+        case .transferring(_, .downloading):
             Button("取消下载", action: updater.cancelDownload).keyboardShortcut(.cancelAction)
+        case .transferring(_, .verifying):
+            Button("取消更新", action: updater.cancelDownload).keyboardShortcut(.cancelAction)
         case .installing:
             EmptyView()
         case .failed:

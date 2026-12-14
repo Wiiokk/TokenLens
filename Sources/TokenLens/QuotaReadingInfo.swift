@@ -215,6 +215,11 @@ struct QuotaReadingInfo: View {
                 Divider()
                 metric("已计入请求", "\(estimate.requests) 次")
                 metric("校准区间", "\(estimate.intervals) 段")
+                if estimate.learningChecks >= 2 {
+                    let weight = estimate.learningWeight
+                    let result = weight >= 0.005 ? "权重 " + Fmt.percent(weight, digits: 0) : "沿用基准"
+                    metric("个性化学习 · \(estimate.learningChecks) 段对照", result)
+                }
                 if estimate.validationIntervals > 0, let error = estimate.validationError {
                     let formatted = error.formatted(.number.precision(.fractionLength(2)))
                     metric("回测偏差 · \(estimate.validationIntervals) 段", "\(formatted) 个百分点")

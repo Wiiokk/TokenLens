@@ -393,14 +393,13 @@ struct QuotaPaceLine: View {
     }
 }
 
-/// A pass visits every column in order. The bounce is visual only and
-/// returns to the measured height before the next column moves.
+/// Each bar stretches from a shared foot. The next bar starts rising as the
+/// previous one comes down, without changing the measured values or the layout.
 struct QuotaPaceBars: View {
     nonisolated static let colorDuration = 0.24
     nonisolated static let fadeDuration = 0.80
     nonisolated private static let canvasHeight: CGFloat = 18
-    nonisolated private static let chartHeight: CGFloat = 13
-    nonisolated private static let crest: CGFloat = 0.58
+    nonisolated private static let chartHeight: CGFloat = 12
 
     struct Cue: Equatable {
         let heights: [CGFloat]
@@ -431,18 +430,9 @@ struct QuotaPaceBars: View {
             }
             heights = plot
             self.quiet = quiet
-            // Center the ink, not the tallest column. Keep one pixel-aligned
-            // baseline through the whole pass, independent of the bounce.
-            var area: CGFloat = 0
-            var moment: CGFloat = 0
-            for (i, h) in plot.enumerated() {
-                let weight = h * (quiet.contains(i) ? 0.38 : 1)
-                area += weight
-                moment += weight * h / 2
-            }
-            let center = QuotaPaceBars.canvasHeight / 2
-            let y = center + (area > 0 ? moment / area : 0)
-            baseline = max(plot.max() ?? 0, (y * scale).rounded() / scale)
+            // Center a typical 11 pt column on the label. Reserve room above
+            // even the tallest bar and keep the same pixel row across readings.
+            baseline = ((QuotaPaceBars.canvasHeight + 11) / 2 * scale).rounded() / scale
         }
 
         func opacity(at index: Int) -> CGFloat {
@@ -456,46 +446,74 @@ struct QuotaPaceBars: View {
         let new: Cue
         let compatible: Bool
         let duration: TimeInterval
+        private let starts: [TimeInterval]
+
+        // Start the next rise just before the current crest. Its coloured
+        // tail can overlap without making two adjacent peaks compete.
+        static let stride: TimeInterval = 0.090
+        static let crest: TimeInterval = 0.100
+        private static let recoil: TimeInterval = 0.205
+        static let settle: TimeInterval = 0.290
 
         init(from old: Cue, to new: Cue) {
             self.old = old
             self.new = new
             compatible = old.unit == new.unit && old.period == new.period && old.heights.count == new.heights.count
-            duration = max(QuotaPaceBars.colorDuration, Double(new.heights.count) * 0.16)
-        }
 
-        func phase(at index: Int, progress: CGFloat) -> CGFloat {
-            guard compatible, old.heights[index] != new.heights[index] ||
-                  old.quiet.contains(index) != new.quiet.contains(index) else { return 1 }
-            return min(1, max(0, progress * CGFloat(new.heights.count) - CGFloat(index)))
-        }
-
-        // One column at a time: store energy at the foot, spring upward,
-        // compress on landing, then settle. Never animate brightness or opacity.
-        struct Pose: Equatable {
-            var height: CGFloat
-            var lift: CGFloat = 0
-        }
-
-        func bounce(_ height: CGFloat, at index: Int, progress: CGFloat, baseline: CGFloat) -> Pose {
-            let t = progress * CGFloat(new.heights.count) - CGFloat(index)
-            guard t > 0, t < 1, height > 1, !new.quiet.contains(index) else {
-                return Pose(height: height)
+            // Missing bins and faint zero marks carry no energy or delay.
+            // They can still fade to their new measured state with a neighbour.
+            var active = 0
+            var offsets: [TimeInterval] = []
+            for i in new.heights.indices {
+                offsets.append(Double(active) * Self.stride)
+                if new.heights[i] > 0 && !new.quiet.contains(i) { active += 1 }
             }
-            let softer = compatible && old.heights[index] > new.heights[index]
-            let amount: CGFloat = softer ? 0.45 : 1
-            let squeeze = min(2.8, height * 0.23) * amount
-            let travel = min(max(0, baseline - height), min(4.2, height * 0.50)) * amount
-            func ease(_ x: CGFloat) -> CGFloat { x * x * (3 - 2 * x) }
-            if t < 0.2 { return Pose(height: height - squeeze * ease(t / 0.2)) }
-            if t < 0.82 {
-                let flight = (t - 0.2) / 0.62
-                let arc = 4 * flight * (1 - flight)
-                let release = squeeze * (1 - ease(min(1, flight * 3)))
-                return Pose(height: height - release + travel * arc * 0.36, lift: travel * arc * 0.64)
+            let last = Double(max(0, active - 1)) * Self.stride
+            starts = offsets.map { min($0, last) }
+            duration = last + Self.settle
+        }
+
+        struct Column: Equatable {
+            let height: CGFloat
+            let opacity: CGFloat
+            var scan: CGFloat = 0
+        }
+
+        func column(at i: Int, progress: CGFloat) -> Column {
+            let from = compatible ? old : new
+            let start = from.heights[i], end = new.heights[i]
+            let t = progress * duration - starts[i]
+            if t <= 0 { return Column(height: start, opacity: from.opacity(at: i)) }
+            if t >= Self.settle || progress >= 1 { return Column(height: end, opacity: new.opacity(at: i)) }
+
+            func smooth(_ x: CGFloat) -> CGFloat {
+                let u = min(1, max(0, x))
+                return u * u * (3 - 2 * u)
             }
-            let landing = (t - 0.82) / 0.18
-            return Pose(height: height - squeeze * 0.38 * 4 * landing * (1 - landing))
+
+            // One clock for the reading, crest and colour. The trailing tint
+            // overlaps the next rise without lighting up a bar in advance.
+            let shrinking = start > end
+            let rise = smooth(t / Self.crest)
+            let phase = shrinking ? smooth(t / Self.recoil) : rise
+            let height = start + (end - start) * phase
+            let opacity = from.opacity(at: i) + (new.opacity(at: i) - from.opacity(at: i)) * phase
+            guard end > 0, !new.quiet.contains(i) else { return Column(height: height, opacity: opacity) }
+
+            let scan = rise * (1 - smooth((t - Self.crest) / (Self.settle - Self.crest)))
+            let strength: CGFloat = shrinking ? 0.45 : 1
+            let headroom = new.baseline - max(start, end)
+            let peak = min(4.5, 1.5 + end * 0.34, headroom) * 0.68 * strength
+            let dip = min(end * 0.14, peak * 0.22)
+            let stretch: CGFloat
+            if t < Self.crest {
+                stretch = peak * rise
+            } else if t < Self.recoil {
+                stretch = peak - (peak + dip) * smooth((t - Self.crest) / (Self.recoil - Self.crest))
+            } else {
+                stretch = -dip * (1 - smooth((t - Self.recoil) / (Self.settle - Self.recoil)))
+            }
+            return Column(height: height + stretch, opacity: opacity, scan: scan)
         }
     }
 
@@ -507,20 +525,6 @@ struct QuotaPaceBars: View {
     let delayScan: Bool
     @Environment(\.displayScale) private var displayScale
 
-    static func height(from start: CGFloat, to end: CGFloat, grew: Bool,
-                       progress: CGFloat, limit: CGFloat) -> CGFloat {
-        let t = min(1, max(0, progress))
-        let smooth = t * t * (3 - 2 * t)
-        guard grew, end > start else { return start + (end - start) * smooth }
-        let lift = min(1, (end - start) * 0.12, max(0, limit - end))
-        if t < crest {
-            let u = t / crest
-            return start + (end + lift - start) * u * u * (3 - 2 * u)
-        }
-        let u = (t - crest) / (1 - crest)
-        return end + lift * (1 - u * u * (3 - 2 * u))
-    }
-
     var body: some View {
         let target = Cue(current, scale: displayScale)
         let origin = previous.map { Cue($0, scale: displayScale) } ?? target
@@ -528,7 +532,7 @@ struct QuotaPaceBars: View {
         return Group {
             if animated {
                 KeyframeAnimator(initialValue: CGFloat(1), trigger: scanNumber) { progress in
-                    plot(sweep, progress: visible ? progress : 1)
+                    Self.plot(sweep, progress: visible ? progress : 1, scale: displayScale)
                 } keyframes: { _ in
                     KeyframeTrack(\CGFloat.self) {
                         if visible {
@@ -545,7 +549,7 @@ struct QuotaPaceBars: View {
                     }
                 }
             } else {
-                plot(sweep, progress: 1)
+                Self.plot(sweep, progress: 1, scale: displayScale)
             }
         }
         .frame(width: 47, height: Self.canvasHeight)
@@ -553,8 +557,19 @@ struct QuotaPaceBars: View {
         .accessibilityHidden(true)
     }
 
-    private func plot(_ sweep: Sweep, progress timeline: CGFloat) -> some View {
-        let scale = displayScale
+    private static let historyTint = Color(light: 0x77818B, dark: 0xB3BDC7)
+    private static let historyScan = Color(light: 0x94B9D6, dark: 0x76BCE8)
+
+    private static func scanTint(for direction: QuotaPaceComparison.Direction?) -> Color {
+        switch direction {
+        case .faster: Color(light: 0xFF7151, dark: 0xFF573D)
+        case .slower: Color(light: 0x17C787, dark: 0x13F2B0)
+        case .steady: Color(light: 0x399EFC, dark: 0x429DFF)
+        case nil: historyScan
+        }
+    }
+
+    static func plot(_ sweep: Sweep, progress timeline: CGFloat, scale: CGFloat) -> some View {
         // A new scale fades in first so its leading bars get a full scan too.
         let delay = sweep.compatible ? 0 : Self.fadeDuration
         let elapsed = timeline * (sweep.duration + delay)
@@ -566,35 +581,34 @@ struct QuotaPaceBars: View {
                 guard count > 0, opacity > 0 else { return }
                 let pitch = (size.width + 1) / CGFloat(count)
                 let width = min(5, ((pitch - 1) * scale).rounded(.down) / scale)
-                let baseline = sweep.compatible
-                    ? sweep.old.baseline + (cue.baseline - sweep.old.baseline) * progress
-                    : cue.baseline
                 var recentTint = QuotaPaceLine.tint(for: cue.direction)
                 if sweep.compatible && sweep.old.direction != cue.direction {
                     let t = min(1, progress * sweep.duration / Self.colorDuration)
                     recentTint = QuotaPaceLine.tint(for: sweep.old.direction).mix(with: recentTint, by: t * t * (3 - 2 * t))
                 }
-                for (i, end) in cue.heights.enumerated() {
-                    let phase = sweep.phase(at: i, progress: progress)
-                    var h = end
-                    var strength = cue.opacity(at: i)
-                    if phase < 1 {
-                        let start = sweep.old.heights[i]
-                        let oldOpacity = sweep.old.opacity(at: i)
-                        strength = oldOpacity + (strength - oldOpacity) * phase
-                        let grew = (previous?.plotBars[i] ?? 0) < current.plotBars[i]
-                        h = Self.height(from: start, to: end, grew: grew, progress: phase, limit: size.height)
-                    }
-                    guard h > 0, strength > 0 else { continue }
-                    h = min(h, baseline)
-                    let pose = blend == 1
-                        ? sweep.bounce(h, at: i, progress: progress, baseline: baseline)
-                        : Sweep.Pose(height: h)
-                    let tint = i < count / 2 ? Color(light: 0x77818B, dark: 0xB3BDC7) : recentTint
+                for i in cue.heights.indices {
+                    let column = blend == 1
+                        ? sweep.column(at: i, progress: progress)
+                        : Sweep.Column(height: cue.heights[i], opacity: cue.opacity(at: i))
+                    guard column.height > 0, column.opacity > 0 else { continue }
+                    let history = i < count / 2
+                    let tint = history ? historyTint : recentTint
                     let x = ((CGFloat(i) * pitch + (pitch - 1 - width) / 2) * scale).rounded() / scale
-                    let rect = CGRect(x: x, y: baseline - pose.lift - pose.height, width: width, height: pose.height)
-                    let path = Path(roundedRect: rect, cornerRadius: min(pose.height, width) / 2)
-                    context.fill(path, with: .color(tint.opacity(strength * opacity)))
+                    let rect = CGRect(x: x, y: cue.baseline - column.height, width: width, height: column.height)
+                    let path = Path(roundedRect: rect, cornerRadius: min(column.height, width) / 2)
+                    let alpha = column.opacity * opacity
+                    guard column.scan > 0 else {
+                        context.fill(path, with: .color(tint.opacity(alpha)))
+                        continue
+                    }
+                    // Shade the existing shape once. A second fill would make
+                    // the antialiased edges brighter as the scan passes.
+                    let accent = history ? historyScan : scanTint(for: cue.direction)
+                    let focus = tint.mix(with: accent, by: column.scan)
+                    let gradient = Gradient(colors: [focus.opacity(alpha), tint.opacity(alpha)])
+                    context.fill(path, with: .linearGradient(gradient,
+                        startPoint: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.3),
+                        endPoint: CGPoint(x: rect.midX, y: rect.maxY)))
                 }
             }
             // A different unit or interval has no meaningful per-column delta.
