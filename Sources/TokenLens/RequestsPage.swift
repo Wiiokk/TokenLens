@@ -148,6 +148,10 @@ struct RequestTable: View {
         } rows: {
             ForEach(rows) { TableRow($0) }
         }
+        .font(.mono(11))
+        .monospacedDigit()
+        .scrollContentBackground(.hidden)
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
         .onChange(of: columns) { _, c in ColumnStore<FeedItem>(key: "requests.v2").save(c) }
     }
 }

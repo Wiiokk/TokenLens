@@ -113,7 +113,7 @@ struct LiveStrip: View {
                 segmentDivider
                 segment("速率（15 分钟均值）", Fmt.tokens(p.ratePerMinute) + "/min") {
                     if sparkline {
-                        Sparkline(values: p.perMinute).frame(width: 72, height: 22).help("近 60 分钟每分钟 Token")
+                        Sparkline(values: p.perMinute).frame(width: 72, height: 22).drawOn(trigger: 0).help("近 60 分钟每分钟 Token")
                     }
                 }
                 segmentDivider
@@ -172,6 +172,7 @@ struct LiveStrip: View {
 
 struct HeroCard: View {
     let snapshot: Snapshot
+    @Environment(UsageStore.self) private var store
 
     var body: some View {
         let t = snapshot.totals
@@ -222,29 +223,41 @@ struct HeroCard: View {
                 }
             }
             // One stacked bar per bucket, split by vendor so Claude and DeepSeek read apart at a glance.
-            Chart(snapshot.buckets) { b in
-                ForEach(vendors) { v in
-                    if let tokens = b.tokensByVendor[v], tokens > 0 {
-                        BarMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", tokens), width: .ratio(0.6))
-                            .foregroundStyle(by: .value("来源", v.label))
-                            .opacity(peak == nil || b.id == peak?.id ? 1 : 0.55)
-                    }
-                }
-            }
-            .chartForegroundStyleScale(domain: vendors.map(\.label), range: vendors.map(\.color))
-            .chartLegend(.hidden)
-            .chartYAxis(.hidden)
-            .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 6)) { _ in
-                    AxisValueLabel(format: snapshot.unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
-                        .font(.mono(9))
-                }
+            Entrance(trigger: store.appliedRevision) { elapsed in
+                heroChart(elapsed: elapsed, peak: peak)
             }
             .frame(minHeight: 90, maxHeight: .infinity)
         }
     }
 
     private var vendors: [Vendor] { snapshot.vendors.map(\.vendor) }
+
+    private func heroChart(elapsed: Double, peak: Bucket?) -> some View {
+        let count = snapshot.buckets.count
+        let top = max(Double(peak?.tokens ?? 0), 1) * 1.06
+        return Chart(Array(snapshot.buckets.enumerated()), id: \.element.id) { i, b in
+            ForEach(vendors) { v in
+                if let tokens = b.tokensByVendor[v], tokens > 0 {
+                    BarMark(x: .value("时间", b.date, unit: snapshot.unit),
+                            y: .value("Token", Double(tokens) * Motion.stagger(elapsed, index: i, count: count)),
+                            width: .ratio(0.6))
+                        .foregroundStyle(by: .value("来源", v.label))
+                        .opacity(peak == nil || b.id == peak?.id ? 1 : 0.55)
+                }
+            }
+        }
+        .chartForegroundStyleScale(domain: vendors.map(\.label), range: vendors.map(\.color))
+        .chartLegend(.hidden)
+        .chartYScale(domain: 0...top)
+        .chartYAxis(.hidden)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 6)) { _ in
+                AxisValueLabel(format: snapshot.unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
+                    .font(.mono(9))
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
 
     private var exact: some View {
         Text(Fmt.exact(snapshot.totals.total) + " tok").font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
@@ -270,6 +283,8 @@ struct HeroCard: View {
 struct PlanCard: View {
     let status: PlanStatus
     var compact = false
+    @Environment(UsageStore.self) private var store
+    @ViewState private var connecting = false
     @Environment(\.openSettings) private var openSettings
     @ViewState private var calibrating = false
 
@@ -277,8 +292,19 @@ struct PlanCard: View {
         GlassCard(padding: 14, spacing: 10) {
             CardHeader(title: "Claude 套餐", subtitle: subtitle, symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
                 HStack(spacing: 6) {
-                    Button("校准…") { calibrating = true }
-                        .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: status) }
+                    if let at = status.officialAt {
+                        Text("官方 · " + LiveStrip.ago(Date().timeIntervalSince(at)))
+                            .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
+                        Button { Task { await store.account.refresh(manual: true) } } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .help("从 claude.ai 刷新")
+                    } else {
+                        Button("连接 claude.ai…") { connecting = true }
+                            .help("显示官方百分比，包括网页端和 App 里的对话")
+                        Button("校准…") { calibrating = true }
+                            .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: status) }
+                    }
                     Button("设置…") {
                         UserDefaults.standard.set(SettingsTab.general.rawValue, forKey: "settingsTab")
                         openSettings()
@@ -297,9 +323,32 @@ struct PlanCard: View {
                 valueColumn
             }
             .fixedSize(horizontal: false, vertical: true)
-            Text("Anthropic 不公布限额的 token 数，占比按 API 等价用量推算。点「校准」填入 Claude 自己显示的百分比最准（Claude Code 里输入 /usage，或 claude.ai › 设置 › 用量）。网页端与 App 的对话也计入限额，这里看不到。")
-                .font(.mono(10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            Text(footnote).font(.mono(10)).foregroundStyle(accountProblem ? AnyShapeStyle(Palette.warning) : AnyShapeStyle(.tertiary))
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .sheet(isPresented: $connecting) { ConnectClaudeSheet() }
+    }
+
+    private var accountProblem: Bool {
+        switch store.account.status {
+        case .needsLogin, .failed: true
+        default: false
+        }
+    }
+
+    private var footnote: String {
+        switch store.account.status {
+        case .needsLogin: return "claude.ai 登录已过期，现在显示的是本机估算，不含网页端与 App 的对话。点「连接 claude.ai」重新登录。"
+        case .failed(let why): return "\(why)，现在显示的是本机估算，不含网页端与 App 的对话。"
+        default: break
+        }
+        if status.officialAt != nil {
+            var parts = ["百分比和重置时间来自 claude.ai，已包含网页端、App 和 Claude Code。费用与 token 只统计本机的 Claude Code。"]
+            if let o = status.opusWeek { parts.append("Opus 周限额 " + Fmt.percent(o, digits: 0) + "。") }
+            if let s = status.sonnetWeek { parts.append("Sonnet 周限额 " + Fmt.percent(s, digits: 0) + "。") }
+            return parts.joined()
+        }
+        return "现在是本机估算：网页端和 App 里的对话也占限额，但只存在 Anthropic 的服务器上。点「连接 claude.ai」显示官方数字，或点「校准」手动填入 /usage 显示的百分比。"
     }
 
     private var subtitle: String {
@@ -319,6 +368,7 @@ struct PlanCard: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(big).font(.mono(26, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    .contentTransition(.numericText())
                 Text(basis).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             meter().frame(height: 6)
@@ -335,7 +385,15 @@ struct PlanCard: View {
     private func window(title: String, w: PlanWindow?, resetKnown: Bool, idle: String) -> some View {
         let share = w?.share
         let reset: String? = if let end = w?.end, resetKnown { "重置 " + Self.resetText(end) } else if w != nil { "近 7 天" } else { nil }
-        let basis = w == nil ? "未开始" : (share == nil ? "未校准 · 点「校准」" : w!.source.label)
+        let basis: String = if let w {
+            if w.source == .official {
+                (w.otherShare ?? 0) >= 0.01 ? "官方 · 网页/App 约 " + Fmt.percent(w.otherShare!, digits: 0) : "官方 · 含网页/App"
+            } else {
+                share == nil ? "未校准" : w.source.label
+            }
+        } else {
+            "未开始"
+        }
         let detail = w.map { Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" } ?? idle
         let remaining = w?.end.map { "剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) }
         return column(title: title, trailing: reset, big: share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? "—%",
@@ -578,6 +636,7 @@ struct RequestTailCard: View {
 
 struct ContextCard: View {
     let snapshot: Snapshot
+    @Environment(UsageStore.self) private var store
 
     var body: some View {
         let t = snapshot.totals
@@ -589,20 +648,32 @@ struct ContextCard: View {
                 stat("P95", Fmt.tokens(snapshot.p95Prompt))
                 stat("MAX", Fmt.tokens(t.promptMax))
             }
-            Chart(snapshot.contextBins) { b in
-                BarMark(x: .value("区间", b.label), y: .value("请求", b.count), width: .ratio(0.6))
-                    .foregroundStyle(Palette.accent)
-                    .cornerRadius(2)
-                    .annotation(position: .top, spacing: 2) {
-                        if b.count > 0 { Text("\(b.count)").font(.mono(9)).foregroundStyle(.secondary) }
-                    }
-            }
-            .chartYAxis(.hidden)
-            .chartXAxis {
-                AxisMarks { _ in AxisValueLabel().font(.mono(8.5)) }
+            Entrance(trigger: store.appliedRevision) { elapsed in
+                binsChart(elapsed: elapsed)
             }
             .frame(height: 112)
         }
+    }
+
+    private func binsChart(elapsed: Double) -> some View {
+        let bins = snapshot.contextBins
+        let top = Double(max(bins.map(\.count).max() ?? 0, 1)) * 1.25
+        return Chart(Array(bins.enumerated()), id: \.element.id) { i, b in
+            BarMark(x: .value("区间", b.label),
+                    y: .value("请求", Double(b.count) * Motion.stagger(elapsed, index: i, count: bins.count)),
+                    width: .ratio(0.6))
+                .foregroundStyle(Palette.accent)
+                .cornerRadius(2)
+                .annotation(position: .top, spacing: 2) {
+                    if b.count > 0 { Text("\(b.count)").font(.mono(9)).foregroundStyle(.secondary) }
+                }
+        }
+        .chartYScale(domain: 0...top)
+        .chartYAxis(.hidden)
+        .chartXAxis {
+            AxisMarks { _ in AxisValueLabel().font(.mono(8.5)) }
+        }
+        .transaction { $0.animation = nil }
     }
 
     private func stat(_ label: String, _ value: String) -> some View {

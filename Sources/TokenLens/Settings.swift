@@ -221,7 +221,8 @@ final class AppSettings {
 
     func refreshDeepSeekBalance() async {
         guard hasDeepSeekKey else { return }
-        if cachedKey == nil { cachedKey = Keychain.read("deepseek-api-key") }
+        // Off the main thread: macOS may ask for the keychain password, and that must not freeze the window.
+        if cachedKey == nil { cachedKey = await Task.detached { Keychain.read("deepseek-api-key") }.value }
         guard let key = cachedKey else { return }
         var request = URLRequest(url: URL(string: "https://api.deepseek.com/user/balance")!)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")

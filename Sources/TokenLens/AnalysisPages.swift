@@ -78,6 +78,7 @@ struct TrendsPage: View {
 }
 
 struct CumulativeCard: View {
+    @Environment(UsageStore.self) private var store
     let title: String
     let tag: String
     let snapshot: Snapshot
@@ -113,6 +114,7 @@ struct CumulativeCard: View {
                         .foregroundStyle(Palette.accent).symbolSize(50)
                 }
             }
+            .drawOn(trigger: store.appliedRevision)
             .chartXSelection(value: $selection)
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { v in

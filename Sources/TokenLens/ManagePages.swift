@@ -64,7 +64,7 @@ struct BudgetPage: View {
                 GlassCard {
                     CardHeader(title: "累计花费", subtitle: budget > 0 ? "蓝线为实际累计，灰线为预算均匀消耗节奏" : "设置预算后显示预算节奏线",
                                symbol: "chart.line.uptrend.xyaxis")
-                    BudgetChart(month: m, budget: budget)
+                    BudgetChart(month: m, budget: budget).drawOn(trigger: m.monthKey)
                         .frame(height: 230)
                 }
                 .reveal(1)

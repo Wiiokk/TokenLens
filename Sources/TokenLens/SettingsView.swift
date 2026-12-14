@@ -32,6 +32,7 @@ struct GeneralSettings: View {
                     TextField("按官方价", value: $settings.planPriceUSD, format: .number.precision(.fractionLength(0...2)))
                         .frame(width: 90).multilineTextAlignment(.trailing)
                 }
+                ClaudeConnectionRow()
                 Picker("账单日", selection: $settings.planBillingDay) {
                     Text(autoBillingLabel).tag(0)
                     ForEach(1...31, id: \.self) { Text("每月 \($0) 日").tag($0) }
@@ -105,6 +106,36 @@ struct GeneralSettings: View {
         let source = "汇率来自 open.er-api.com（ExchangeRate-API）"
         guard let t = settings.rateUpdatedAt else { return source + "；当前为内置默认值。" }
         return source + "；上次更新 " + t.formatted(date: .abbreviated, time: .shortened) + "。"
+    }
+}
+
+/// Status of the claude.ai connection, with connect and disconnect.
+struct ClaudeConnectionRow: View {
+    @Environment(UsageStore.self) private var store
+    @ViewState private var connecting = false
+
+    var body: some View {
+        LabeledContent("claude.ai 官方用量") {
+            HStack(spacing: 8) {
+                Text(statusText).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if store.account.isConnected {
+                    Button("断开") { Task { await store.account.disconnect() } }
+                } else {
+                    Button("连接…") { connecting = true }
+                }
+            }
+        }
+        .sheet(isPresented: $connecting) { ConnectClaudeSheet().environment(store) }
+    }
+
+    private var statusText: String {
+        switch store.account.status {
+        case .disconnected: "未连接"
+        case .checking: "正在读取…"
+        case .connected: "已连接"
+        case .needsLogin: "登录已过期"
+        case .failed(let why): why
+        }
     }
 }
 

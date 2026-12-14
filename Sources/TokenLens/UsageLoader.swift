@@ -193,6 +193,10 @@ enum UsageLoader {
             }
         }
         for (sid, title) in codexTitles { metas[sid, default: SessionMeta()].title = title }
+        // The desktop app's session list has the title you see there, including later renames.
+        if config.claudeEnabled {
+            for (sid, title) in DesktopTitles.load() where metas[sid] != nil { metas[sid]?.title = title }
+        }
         let claudeFiles = cache.filter { owner[$0.key] == .claudeCode }
         let (hidden, reconciliation) = HiddenUsage.reconstruct(files: claudeFiles)
         for (key, e) in hidden where seen.insert(key).inserted { events.append(e) }
@@ -800,6 +804,34 @@ enum HarnessParser {
                 continue
             }
         }
+    }
+}
+
+/// Session titles from the Claude desktop app (claude-code-sessions/**/local_*.json), re-read only when a file changes.
+enum DesktopTitles {
+    private nonisolated(unsafe) static var seen: [String: (modified: Date, id: String?, title: String?)] = [:]
+    private static let lock = NSLock()
+
+    static func load() -> [String: String] {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/Claude/claude-code-sessions", directoryHint: .isDirectory)
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [:] }
+        lock.lock()
+        defer { lock.unlock() }
+        var out: [String: String] = [:]
+        for case let url as URL in walker where url.lastPathComponent.hasPrefix("local_") && url.pathExtension == "json" {
+            let modified = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate ?? .distantPast
+            if seen[url.path]?.modified != modified {
+                let obj = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+                seen[url.path] = (modified, obj?["cliSessionId"] as? String, obj?["title"] as? String)
+            }
+            if let entry = seen[url.path], let id = entry.id, let title = entry.title,
+               !title.isEmpty, title != "New session" {
+                out[id] = title
+            }
+        }
+        return out
     }
 }
 

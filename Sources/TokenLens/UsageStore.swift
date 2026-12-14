@@ -95,7 +95,11 @@ struct SessionRow: Identifiable, Sendable {
     var tokens: Int { totals.total }
     var cost: Double { totals.cost }
     var requests: Int { totals.requests }
-    var duration: Double { end.timeIntervalSince(start) }
+    /// Time actually worked: gaps over 30 minutes between responses don't count.
+    var active: Double = 0
+    var duration: Double { active }
+    /// First to last response, including days the session sat idle.
+    var span: Double { end.timeIntervalSince(start) }
     var clientName: String { client.rawValue }
     var avgPrompt: Int { totals.avgPrompt }
     var branchName: String { branch ?? "" }
@@ -228,16 +232,19 @@ struct PlanWindow: Sendable {
     /// Share of the limit; nil until a limit hit or a manual calibration gives the limit's size.
     var share: Double?
     var source: CapSource = .none
+    /// With official numbers: the part local Claude Code usage can't explain (claude.ai chat, the apps).
+    var otherShare: Double?
 }
 
 /// Where a window's limit size comes from.
 enum CapSource: Sendable {
-    case none, hit, manual
+    case none, hit, manual, official
     var label: String {
         switch self {
         case .none: "未校准"
         case .hit: "按上次触顶估算"
         case .manual: "按手动校准估算"
+        case .official: "官方"
         }
     }
 }
@@ -258,6 +265,9 @@ struct PlanStatus: Sendable {
     var session: PlanWindow?
     var week: PlanWindow?
     var weekResetKnown = false
+    var officialAt: Date?
+    var opusWeek: Double?
+    var sonnetWeek: Double?
     /// API-equivalent value of the usage in the current billing period.
     var periodValue = 0.0
     var period = DateInterval()
@@ -288,6 +298,9 @@ final class UsageStore {
     private(set) var eventCount = 0
     private(set) var reconciliation = Reconciliation()
     private(set) var plan = PlanStatus()
+    let account = ClaudeAccount()
+    /// `revision` once the snapshot it asked for is on screen; charts replay their entrance on this.
+    private(set) var appliedRevision = 0
     /// Claude Code's reported tokens priced with our price table, in the display currency.
     private(set) var repricedCost = 0.0
     /// Bumps when the visible data set changes shape (range or filter switch, first load) to replay chart growth.
@@ -334,9 +347,14 @@ final class UsageStore {
         scheduleTimer()
         startWatching()
         startTicker()
+        account.onChange = { [weak self] in self?.rebuild(animated: false) }
+        Task { await account.refresh() }
         // Background reloads are throttled; catch up the moment the window comes forward.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.requestReload() }
+            Task { @MainActor in
+                self?.requestReload()
+                await self?.account.refresh()
+            }
         }
     }
 
@@ -345,6 +363,7 @@ final class UsageStore {
         ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.hasLoaded, !self.isLoading else { return }
+                await self.account.refresh()
                 let cal = Calendar.current
                 let hourChanged = !cal.isDate(self.lastBuild, equalTo: .now, toGranularity: .hour)
                 if hourChanged || self.pulse.requestsLastHour > 0 { self.rebuild(animated: false) }
@@ -366,6 +385,14 @@ final class UsageStore {
     func select(_ range: TimeRange) {
         guard range != self.range else { return }
         self.range = range
+        revision += 1
+        rebuild(animated: true)
+    }
+
+    func setCustomDays(_ days: Int) {
+        TimeRange.customDays = max(1, min(days, 3650))
+        UserDefaults.standard.set(TimeRange.customDays, forKey: "customDays")
+        range = .custom
         revision += 1
         rebuild(animated: true)
     }
@@ -541,12 +568,13 @@ final class UsageStore {
     private func rebuildNow(animated: Bool) async {
         buildGeneration += 1
         let generation = buildGeneration
+        let wanted = revision
         let input = (events, costs, savings, metas, range, vendorFilter, modelOrder, modelRank, settings.priceBook)
         let extras = (compactions, errors)
         let planInput = (limitHits, settings.planOverride == .auto ? detectedPlan : settings.planOverride,
                          settings.planOverride == .auto, settings.planPriceUSD,
                          PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
-                                  at: settings.planCalibratedAt), billingDay)
+                                  at: settings.planCalibratedAt), billingDay, account.usage)
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             let now = Date()
@@ -565,7 +593,8 @@ final class UsageStore {
                                plan: UsageStore.planStatus(events: events, costs: costs, hits: planInput.0,
                                                            plan: planInput.1, detected: planInput.2,
                                                            priceUSD: planInput.3, caps: planInput.4,
-                                                           billingDay: planInput.5, book: book, now: now))
+                                                           billingDay: planInput.5, official: planInput.6,
+                                                           book: book, now: now))
         }.value
         guard generation == buildGeneration else { return }
         let apply = {
@@ -576,8 +605,9 @@ final class UsageStore {
             self.pulse = output.pulse
             self.plan = output.plan
             self.lastBuild = .now
+            self.appliedRevision = wanted
         }
-        if animated { withAnimation(.smooth(duration: 0.45), apply) } else { apply() }
+        if animated { withAnimation(.spring(response: 0.5, dampingFraction: 0.86), apply) } else { apply() }
     }
 
     /// Every request of one session, oldest first, with its cost.
@@ -675,7 +705,8 @@ final class UsageStore {
     /// Five-hour session and weekly windows for Claude Code traffic on the subscription.
     nonisolated static func planStatus(events: [UsageEvent], costs: [Double?], hits: [LimitHit], plan: ClaudePlan,
                                        detected: Bool, priceUSD: Double, caps: PlanCaps = PlanCaps(),
-                                       billingDay: Int = 1, book: PriceBook, now: Date) -> PlanStatus {
+                                       billingDay: Int = 1, official: OfficialUsage? = nil,
+                                       book: PriceBook, now: Date) -> PlanStatus {
         var status = PlanStatus(plan: plan, detected: detected)
         guard plan != .api, plan != .auto else { return status }
         status.monthlyPrice = book.convert(priceUSD > 0 ? priceUSD : plan.monthlyUSD, from: .usd)
@@ -700,7 +731,8 @@ final class UsageStore {
         var start: Date?
         for i in onPlan where !events[i].kind.isHidden {
             if let s = start, events[i].date < s.addingTimeInterval(5 * hour) { continue }
-            start = Date(timeIntervalSince1970: (events[i].date.timeIntervalSince1970 / hour).rounded(.down) * hour)
+            // A window opened by a message at 10:32 reset at 15:30, so it starts at the half hour below the message.
+            start = Date(timeIntervalSince1970: (events[i].date.timeIntervalSince1970 / 1800).rounded(.down) * 1800)
         }
         if let hit = hits.last(where: { $0.type == "five_hour" }), hit.resetsAt > now {
             start = hit.resetsAt.addingTimeInterval(-5 * hour)
@@ -751,6 +783,31 @@ final class UsageStore {
                 w.source = .manual
             }
             status.week = w
+        }
+
+        // Official numbers, when connected, replace the estimates: they also cover claude.ai chat and the apps.
+        if let o = official, now.timeIntervalSince(o.fetchedAt) < 3600 {
+            func apply(_ window: OfficialUsage.Window, length: TimeInterval, estimate: PlanWindow?) -> PlanWindow? {
+                guard let end = window.resetsAt, end > now else { return nil }
+                let s = end.addingTimeInterval(-length)
+                let u = usage(from: s, to: now)
+                var w = PlanWindow(start: s, end: end, cost: u.0, tokens: u.1, requests: u.2)
+                w.share = window.percent / 100
+                w.source = .official
+                if let local = estimate?.share, estimate?.source != CapSource.none {
+                    let scale = estimate!.cost > 0 ? u.0 / estimate!.cost : 1
+                    w.otherShare = max(0, window.percent / 100 - local * scale)
+                }
+                return w
+            }
+            status.officialAt = o.fetchedAt
+            if let f = o.fiveHour { status.session = apply(f, length: 5 * hour, estimate: status.session) }
+            if let d = o.sevenDay {
+                status.week = apply(d, length: week, estimate: status.week)
+                status.weekResetKnown = status.week != nil
+            }
+            status.opusWeek = o.sevenDayOpus.map { $0.percent / 100 }
+            status.sonnetWeek = o.sevenDaySonnet.map { $0.percent / 100 }
         }
         return status
     }
@@ -875,6 +932,8 @@ final class UsageStore {
         var bySession: [String: (Totals, Date, Date, String, Set<String>, Client, Vendor, String?)] = [:]
         var days = Set<Date>()
         var feed: [FeedItem] = []
+        var activeTime: [String: Double] = [:]
+        var lastSeen: [String: Date] = [:]
 
         for i in lo..<hi {
             let e = events[i]
@@ -916,7 +975,16 @@ final class UsageStore {
             var ss = bySession[e.sessionId] ?? (Totals(), e.date, e.date, e.project, [], e.client, e.vendor, e.branch)
             ss.0.add(e, cost: c, saved: sv); ss.1 = min(ss.1, e.date); ss.2 = max(ss.2, e.date); ss.4.insert(e.model)
             if let br = e.branch { ss.7 = br }
+            // Sessions move between folders; show where the latest work happened.
+            if e.kind == .request { ss.3 = e.project }
             bySession[e.sessionId] = ss
+            let burst = Double(e.latencyMs ?? 0) / 1000
+            if let previous = lastSeen[e.sessionId], e.date.timeIntervalSince(previous) < 1800 {
+                activeTime[e.sessionId, default: 0] += e.date.timeIntervalSince(previous)
+            } else {
+                activeTime[e.sessionId, default: 0] += burst
+            }
+            lastSeen[e.sessionId] = e.date
 
             feed.append(feedItem(e, index: i, cost: c, saved: sv))
         }
@@ -952,10 +1020,12 @@ final class UsageStore {
 
         s.sessions = bySession.map { sid, v in
             let meta = metas[sid]
-            let title = meta?.title ?? meta?.firstPrompt ?? (v.5 == .claudeCode ? "未命名会话" : v.5.rawValue + " 会话")
+            let named = meta?.title.flatMap { $0 == "New session" ? nil : $0 }
+            let title = named ?? meta?.firstPrompt ?? (v.5 == .claudeCode ? "未命名会话" : v.5.rawValue + " 会话")
             let models = v.4.sorted { (modelRank[$0] ?? 99) < (modelRank[$1] ?? 99) }.map(Pricing.displayName)
             return SessionRow(id: sid, title: title, project: v.3, branch: v.7, client: v.5, vendor: v.6,
-                              start: v.1, end: v.2, totals: v.0, models: models, file: meta?.file)
+                              start: v.1, end: v.2, totals: v.0, models: models, file: meta?.file,
+                              active: activeTime[sid] ?? 0)
         }
         .sorted { $0.end > $1.end }
 

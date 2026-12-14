@@ -107,8 +107,9 @@ struct SessionTable: View {
                     .width(min: 76, ideal: 92).customizationID("end")
             }
             Group {
-                TableColumn("时长", value: \SessionRow.duration) { (s: SessionRow) in
+                TableColumn("活跃", value: \SessionRow.duration) { (s: SessionRow) in
                     Text(Fmt.shortDuration(s.duration)).foregroundStyle(.secondary)
+                        .help("实际工作时间（超过 30 分钟的间隔不计）；从首次到最后一次响应共 " + Fmt.shortDuration(s.span))
                 }
                 .width(min: 40, ideal: 54).customizationID("duration")
                 TableColumn("请求", value: \SessionRow.requests) { (s: SessionRow) in Text("\(s.requests)") }
@@ -162,7 +163,8 @@ struct SessionInspector: View {
                     Label(row.vendor.label + " · " + row.client.rawValue, systemImage: row.vendor.symbol)
                         .font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
                     Text(row.title).font(.mono(15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-                    Text("\(row.project) · \(row.start.formatted(.dateTime.month().day().hour().minute())) 起 · \(Fmt.duration(row.duration))")
+                    Text("\(row.project) · \(row.start.formatted(.dateTime.month().day().hour().minute())) 起 · 活跃 \(Fmt.shortDuration(row.duration))"
+                         + (row.span > row.duration * 1.5 && row.span > 3600 ? "（跨 \(Fmt.shortDuration(row.span))）" : ""))
                         .font(.mono(11)).foregroundStyle(.secondary)
                 }
 

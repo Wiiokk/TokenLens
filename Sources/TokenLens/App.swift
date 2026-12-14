@@ -28,7 +28,7 @@ struct Entry {
         while !store.hasLoaded && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         for scheme in [ColorScheme.dark, .light] {
-            let view = MenuBarPanel().environment(store).environment(settings)
+            let view = MenuBarPanel().environment(store).environment(settings).environment(\.motionDisabled, true)
                 .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
@@ -96,11 +96,17 @@ struct Entry {
         for m in snap.models {
             print("  \(m.vendor.label)\t\(m.model)\t\(m.name)\ttokens=\(m.tokens)\tin=\(m.totals.input) read=\(m.totals.cacheRead) write=\(m.totals.cacheWrite) out=\(m.output)\treq=\(m.requests)\tcost=\(Fmt.money(m.cost))")
         }
-        for s in snap.sessions.prefix(6) { print("  session: \(s.client.rawValue) | \(s.title) | \(s.project) | \(Fmt.tokens(s.tokens))") }
+        let every = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
+                                     savings: result.events.map { book.savings($0) }, metas: result.metas,
+                                     range: .all, vendor: nil, now: .now, modelOrder: [:], book: book)
+        for s in every.sessions {
+            print("  session: \(s.id.prefix(8)) \(s.client.short) | \(s.title) | \(s.project) | \(s.branch ?? "-") | \(Fmt.stamp(s.start))–\(Fmt.stamp(s.end)) | \(Fmt.shortDuration(s.duration)) | \(s.requests)req | \(Fmt.tokens(s.tokens)) | \(s.models.joined(separator: ","))")
+        }
     }
 }
 
 struct TokenLensApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ViewState private var settings: AppSettings
     @ViewState private var store: UsageStore
 
@@ -386,6 +392,6 @@ struct MenuBarPanel: View {
 
     private func open() {
         openWindow(id: "dashboard")
-        NSApp.activate()
+        WindowKeeper.shared.bringForward()
     }
 }

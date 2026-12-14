@@ -55,7 +55,9 @@ struct ActivityPage: View {
                         }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 180)
                     }
-                    HeatmapCanvas(cells: cells, metric: metric, peak: peak, hovered: $hovered)
+                    Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)") { elapsed in
+                        HeatmapCanvas(cells: cells, metric: metric, peak: peak, hovered: $hovered, elapsed: elapsed)
+                    }
                         .frame(height: 7 * HeatmapCanvas.cellH + 16)
                     HStack {
                         if let h = hovered {
@@ -79,7 +81,9 @@ struct ActivityPage: View {
                         let active = days.filter { $0.requests > 0 }.count
                         Text("活跃 \(active) 天").font(.mono(11)).foregroundStyle(.secondary)
                     }
-                    CalendarCanvas(days: days, metric: metric, peak: dayPeak, hovered: $hoveredDay)
+                    Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)") { elapsed in
+                        CalendarCanvas(days: days, metric: metric, peak: dayPeak, hovered: $hoveredDay, elapsed: elapsed)
+                    }
                         .frame(height: 14 + 7 * CalendarCanvas.cell)
                     HStack {
                         if let d = hoveredDay {
@@ -134,6 +138,7 @@ struct HeatmapCanvas: View {
     let metric: HeatMetric
     let peak: Double
     @Binding var hovered: HeatCell?
+    var elapsed = Double.infinity
     static let cellH: CGFloat = 15
     private let labelWidth: CGFloat = 22
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
@@ -150,7 +155,10 @@ struct HeatmapCanvas: View {
                     let cell = cells.count == 7 * 48 ? cells[d * 48 + slot] : HeatCell(weekday: d, slot: slot)
                     let rect = CGRect(x: labelWidth + CGFloat(slot) * cellW, y: CGFloat(d) * cellH,
                                       width: cellW - gap, height: cellH - gap)
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(heatColor(metric.value(cell), peak: peak)))
+                    // Cells bloom in a diagonal wave from the top left.
+                    let grow = Motion.spring(elapsed - 0.5 * (Double(slot) / 48 + Double(d) / 7) / 2)
+                    let shown = rect.insetBy(dx: rect.width / 2 * (1 - grow), dy: rect.height / 2 * (1 - grow))
+                    ctx.fill(Path(roundedRect: shown, cornerRadius: 2), with: .color(heatColor(metric.value(cell), peak: peak)))
                     if hovered?.id == cell.id {
                         ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 3),
                                    with: .color(.primary.opacity(0.7)), lineWidth: 1.2)
@@ -189,6 +197,7 @@ struct CalendarCanvas: View {
     let metric: HeatMetric
     let peak: Double
     @Binding var hovered: DayCell?
+    var elapsed = Double.infinity
     static let cell: CGFloat = 13
     private let labelWidth: CGFloat = 22
     private let top: CGFloat = 14
@@ -205,7 +214,9 @@ struct CalendarCanvas: View {
             for (i, day) in days.enumerated() {
                 let col = i / 7, row = i % 7
                 let rect = CGRect(x: labelWidth + CGFloat(col) * c, y: top + CGFloat(row) * c, width: c - 2.5, height: c - 2.5)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(heatColor(metric.value(day), peak: peak)))
+                let grow = Motion.spring(elapsed - 0.55 * Double(i) / Double(max(1, days.count - 1)))
+                let shown = rect.insetBy(dx: rect.width / 2 * (1 - grow), dy: rect.height / 2 * (1 - grow))
+                ctx.fill(Path(roundedRect: shown, cornerRadius: 2), with: .color(heatColor(metric.value(day), peak: peak)))
                 if hovered?.id == day.id {
                     ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 3),
                                with: .color(.primary.opacity(0.7)), lineWidth: 1.2)
@@ -238,6 +249,7 @@ struct DistributionCard: View {
     let values: [Double]
     let format: (Double) -> String
     @ViewState private var selection: String?
+    @Environment(UsageStore.self) private var store
 
     var body: some View {
         let peakIndex = values.indices.max { values[$0] < values[$1] }
@@ -249,11 +261,23 @@ struct DistributionCard: View {
                     Text("高峰 \(labels[p])").font(.mono(11)).foregroundStyle(.secondary)
                 }
             }
+            Entrance(trigger: store.appliedRevision) { elapsed in
+                chart(elapsed: elapsed)
+            }
+            .frame(height: 170)
+        }
+    }
+
+    private func chart(elapsed: Double) -> some View {
             Chart(labels.indices, id: \.self) { i in
-                BarMark(x: .value("时段", labels[i]), y: .value("值", values[i]), width: .ratio(0.6))
+                BarMark(x: .value("时段", labels[i]),
+                        y: .value("值", values[i] * Motion.stagger(elapsed, index: i, count: labels.count)),
+                        width: .ratio(0.6))
                     .foregroundStyle(Palette.accent.opacity(selection == nil || selection == labels[i] ? 1 : 0.4))
                     .cornerRadius(2.5)
             }
+            .chartYScale(domain: 0...(max(values.max() ?? 0, 0.0001) * 1.06))
+            .transaction { $0.animation = nil }
             .chartXSelection(value: $selection)
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { v in
@@ -266,7 +290,5 @@ struct DistributionCard: View {
                     if let s = v.as(String.self), labels.count <= 7 || (Int(s) ?? 1) % 3 == 0 { AxisValueLabel() }
                 }
             }
-            .frame(height: 170)
-        }
     }
 }

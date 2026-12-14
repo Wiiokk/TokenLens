@@ -150,6 +150,14 @@ enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
         return DateInterval(start: start, end: anchor(monthOffset: offset + 1))
     }
 
+    /// The organization Claude Code is signed in to (~/.claude.json), to pick the same one on claude.ai.
+    static func organizationId(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let account = obj["oauthAccount"] as? [String: Any] else { return nil }
+        return account["organizationUuid"] as? String
+    }
+
     /// Reads the plan type Claude Code caches in ~/.claude.json (no credentials involved).
     static func detect(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> ClaudePlan {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
@@ -432,9 +440,15 @@ enum TokenKind: Int, CaseIterable, Identifiable, Sendable {
 }
 
 enum TimeRange: String, CaseIterable, Identifiable, Sendable {
-    case today, week, month, days30, all
+    case today, week, month, days30, all, custom
 
     var id: String { rawValue }
+
+    /// Length of the custom range. Written on the main actor before a rebuild reads it.
+    nonisolated(unsafe) static var customDays: Int = {
+        let saved = UserDefaults.standard.integer(forKey: "customDays")
+        return saved > 0 ? saved : 14
+    }()
 
     var label: String {
         switch self {
@@ -443,6 +457,7 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
         case .month: "本月"
         case .days30: "30 天"
         case .all: "全部"
+        case .custom: "自定义"
         }
     }
 
@@ -453,6 +468,7 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
         case .month: "本月"
         case .days30: "近 30 天"
         case .all: "累计"
+        case .custom: "近 \(Self.customDays) 天"
         }
     }
 
@@ -467,6 +483,7 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
         case .month: start = cal.dateInterval(of: .month, for: now)!.start
         case .days30: start = cal.date(byAdding: .day, value: -29, to: todayStart)!
         case .all: start = cal.startOfDay(for: min(earliest ?? todayStart, todayStart))
+        case .custom: start = cal.date(byAdding: .day, value: 1 - Self.customDays, to: todayStart)!
         }
         return DateInterval(start: start, end: tomorrow)
     }

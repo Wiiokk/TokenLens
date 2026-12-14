@@ -40,6 +40,71 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     static let manage: [Page] = [.budget, .sources]
 }
 
+/// The toolbar's range control; the last segment opens a days editor.
+struct RangePicker: View {
+    @Environment(UsageStore.self) private var store
+    @ViewState private var editing = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Picker("时间范围", selection: Binding(
+                get: { store.range },
+                set: { r in
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.select(r) }
+                    if r == .custom { editing = true }
+                }
+            )) {
+                ForEach(TimeRange.allCases) { r in
+                    Text(r == .custom && store.range == .custom ? "\(TimeRange.customDays) 天" : r.label).tag(r)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .help("时间范围")
+            if store.range == .custom {
+                Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
+                    .help("修改天数")
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .popover(isPresented: $editing, arrowEdge: .bottom) { CustomDaysEditor() }
+    }
+}
+
+struct CustomDaysEditor: View {
+    @Environment(UsageStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var days = TimeRange.customDays
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("自定义天数").font(.mono(12.5, weight: .semibold))
+            HStack(spacing: 6) {
+                ForEach([3, 14, 60, 90, 180, 365], id: \.self) { n in
+                    Button("\(n)") { days = n; apply() }.controlSize(.small)
+                }
+            }
+            HStack(spacing: 8) {
+                Text("最近").font(.mono(11)).foregroundStyle(.secondary)
+                TextField("天数", value: $days, format: .number)
+                    .frame(width: 64).multilineTextAlignment(.trailing)
+                    .onSubmit { apply() }
+                Stepper("", value: $days, in: 1...3650).labelsHidden()
+                Text("天（含今天）").font(.mono(11)).foregroundStyle(.secondary)
+                Spacer()
+                Button("应用") { apply() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+    }
+
+    private func apply() {
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.setCustomDays(days) }
+        dismiss()
+    }
+}
+
 struct RootView: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -51,6 +116,9 @@ struct RootView: View {
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
         } detail: {
             detail
+                .id(page)
+                .transition(.opacity)
+                .animation(.smooth(duration: 0.22), value: page)
                 .navigationTitle(page.title)
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
@@ -85,15 +153,7 @@ struct RootView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            Picker("时间范围", selection: Binding(
-                get: { store.range },
-                set: { r in withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.select(r) } }
-            )) {
-                ForEach(TimeRange.allCases) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .help("时间范围")
+            RangePicker()
         }
 
         ToolbarItem(placement: .primaryAction) {
@@ -270,7 +330,6 @@ struct StackedTrendChart: View {
     var height: CGFloat = 260
     var showLegend = true
     @ViewState private var rawSelection: Date?
-    @ViewState private var grow: Double = 0
     @Environment(UsageStore.self) private var store
 
     private var unit: Calendar.Component { snapshot.unit }
@@ -354,50 +413,66 @@ struct StackedTrendChart: View {
         let selected = selectedBucket
         let count = max(1, snapshot.buckets.count)
         let stride = unit == .hour ? max(1, count / 8) : max(1, Int((Double(count) / 8).rounded(.up)))
+        let points = self.points
+        let order = Dictionary(uniqueKeysWithValues: snapshot.buckets.enumerated().map { ($1.date, $0) })
+        // A fixed scale, so the axis stays still while the bars rise.
+        let stacks = Dictionary(grouping: points, by: \.date).values.map { $0.reduce(0) { $0 + $1.value } }
+        let top = max(stacks.max() ?? 0, 0.0001) * 1.06
         VStack(alignment: .leading, spacing: 8) {
             if showLegend && keys.count > 1 {
                 LegendRow(items: keys.map { ($0.name, $0.color) })
             }
-            Chart {
-                ForEach(points) { p in
-                    BarMark(x: .value("时间", p.date, unit: unit), y: .value("值", p.value * grow), width: .ratio(0.62))
-                        .foregroundStyle(by: .value("系列", p.series))
-                        .cornerRadius(2.5)
-                        .opacity(selected == nil || selected?.date == p.date ? 1 : 0.4)
-                }
-                if let selected {
-                    RuleMark(x: .value("时间", selected.date, unit: unit))
-                        .foregroundStyle(Color.primary.opacity(0.10))
-                        .annotation(position: .top, spacing: 4,
-                                    overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                            tooltip(selected, keys: keys)
-                        }
-                }
-            }
-            .chartForegroundStyleScale(domain: keys.map(\.name), range: keys.map(\.color))
-            .chartLegend(.hidden)
-            .chartXSelection(value: $rawSelection)
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.primary.opacity(0.07))
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(metric.axis(d)).font(.mono(9.5)).monospacedDigit() }
-                    }
-                }
-            }
-            .chartXAxis {
-                AxisMarks(values: .stride(by: unit, count: stride)) { _ in
-                    AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day(),
-                                   centered: true)
-                        .font(.mono(9.5))
-                }
+            Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)-\(stack.rawValue)") { elapsed in
+                chart(elapsed: elapsed, points: points, keys: keys, selected: selected, order: order, top: top, stride: stride)
             }
             .frame(height: height)
         }
-        .task(id: "\(store.revision)-\(metric.rawValue)-\(stack.rawValue)") {
-            grow = 0
-            withAnimation(.spring(response: 0.85, dampingFraction: 0.84).delay(0.05)) { grow = 1 }
+    }
+
+    private func chart(elapsed: Double, points: [TrendPoint], keys: [SeriesKey], selected: Bucket?,
+                       order: [Date: Int], top: Double, stride: Int) -> some View {
+        let count = max(1, snapshot.buckets.count)
+        return
+        Chart {
+            ForEach(points) { p in
+                BarMark(x: .value("时间", p.date, unit: unit),
+                        y: .value("值", p.value * Motion.stagger(elapsed, index: order[p.date] ?? 0, count: count)),
+                        width: .ratio(0.62))
+                    .foregroundStyle(by: .value("系列", p.series))
+                    .cornerRadius(2.5)
+                    .opacity(selected == nil || selected?.date == p.date ? 1 : 0.4)
+            }
+            if let selected {
+                RuleMark(x: .value("时间", selected.date, unit: unit))
+                    .foregroundStyle(Color.primary.opacity(0.10))
+                    .annotation(position: .top, spacing: 4,
+                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                        tooltip(selected, keys: keys)
+                    }
+            }
         }
+        .chartForegroundStyleScale(domain: keys.map(\.name), range: keys.map(\.color))
+        .chartLegend(.hidden)
+        .chartXSelection(value: $rawSelection)
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.primary.opacity(0.07))
+                AxisValueLabel {
+                    if let d = v.as(Double.self) { Text(metric.axis(d)).font(.mono(9.5)).monospacedDigit() }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .stride(by: unit, count: stride)) { _ in
+                AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day(),
+                               centered: true)
+                    .font(.mono(9.5))
+            }
+        }
+        .chartYScale(domain: 0...top)
+        // Bars move only with the entrance clock; hover dims and the tooltip use their own short spring.
+        .transaction(value: store.appliedRevision) { $0.animation = nil }
+        .animation(Motion.hover, value: selected?.date)
     }
 
     private func tooltip(_ b: Bucket, keys: [SeriesKey]) -> some View {

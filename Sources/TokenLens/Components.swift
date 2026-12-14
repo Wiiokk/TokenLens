@@ -20,6 +20,43 @@ struct VisualEffectBackground: NSViewRepresentable {
     }
 }
 
+/// Brings the dashboard back properly: restored from the Dock or the menu bar it must become key,
+/// otherwise its controls stay gray and the first click only activates the window.
+@MainActor
+final class WindowKeeper {
+    static let shared = WindowKeeper()
+    private weak var window: NSWindow?
+    private var observer: NSObjectProtocol?
+
+    func attach(_ window: NSWindow) {
+        guard self.window !== window else { return }
+        self.window = window
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = NotificationCenter.default.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window,
+                                                          queue: .main) { [weak window] _ in
+            MainActor.assumeIsolated {
+                NSApp.activate()
+                window?.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    func bringForward() {
+        guard let window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Clicking the Dock icon restores a minimized window even if something else has focus.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        MainActor.assumeIsolated { WindowKeeper.shared.bringForward() }
+        return true
+    }
+}
+
 /// Makes the hosting NSWindow transparent so the vibrancy layer shows the desktop.
 struct WindowAccessor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
@@ -28,6 +65,7 @@ struct WindowAccessor: NSViewRepresentable {
             guard let window = view.window else { return }
             window.isOpaque = false
             window.backgroundColor = .clear
+            WindowKeeper.shared.attach(window)
         }
         return view
     }
@@ -265,13 +303,8 @@ struct MeterBar: View {
     var height: CGFloat = 4
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(color.opacity(0.15))
-                Capsule().fill(color).frame(width: max(height, geo.size.width * min(1, max(0, fraction))))
-            }
-        }
-        .frame(height: height)
+        GrowBar(fraction: fraction, color: color, cornerRadius: height / 2, minimum: height)
+            .frame(height: height)
     }
 }
 
@@ -455,13 +488,7 @@ struct RankedBarList: View {
                     }
                     .frame(width: nameWidth, alignment: .leading)
                     .help(r.name)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 2).fill(Color.primary.opacity(0.05))
-                            RoundedRectangle(cornerRadius: 2).fill(r.color)
-                                .frame(width: max(2, geo.size.width * min(1, max(0, r.fraction))))
-                        }
-                    }
+                    GrowBar(fraction: r.fraction, color: r.color, track: Color.primary.opacity(0.05))
                     .frame(height: 8)
                     Text(r.value).font(.mono(11.5, weight: .semibold)).monospacedDigit()
                         .frame(width: 72, alignment: .trailing)
@@ -508,9 +535,10 @@ struct Reveal: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 10)
+            .offset(y: shown ? 0 : 12)
+            .scaleEffect(shown ? 1 : 0.985, anchor: .top)
             .onAppear {
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.86).delay(Double(index) * 0.04)) { shown = true }
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.84).delay(Double(index) * 0.05)) { shown = true }
             }
     }
 }
