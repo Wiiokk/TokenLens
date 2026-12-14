@@ -64,6 +64,9 @@ final class AppSettings {
     var theme: ThemeMode { didSet { save("theme", theme.rawValue) } }
     var tint: Double { didSet { save("tint", tint) } }
     var aurora: Bool { didSet { save("aurora", aurora) } }
+    var codeFont: Bool { didSet { save("codeFont", codeFont) } }
+    var glassPanels: Bool { didSet { save("glassPanels", glassPanels) } }
+    var gridBackdrop: Bool { didSet { save("gridBackdrop", gridBackdrop) } }
     var menuBarMode: MenuBarMode { didSet { save("menuBarMode", menuBarMode.rawValue) } }
 
     var deepSeekBalance: DeepSeekBalance?
@@ -81,7 +84,7 @@ final class AppSettings {
         autoUpdateRate = d.object(forKey: "autoUpdateRate") as? Bool ?? true
         rateUpdatedAt = d.object(forKey: "rateUpdatedAt") as? Date
         units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? .chinese
-        refreshSeconds = d.object(forKey: "refreshSeconds") as? Int ?? 60
+        refreshSeconds = d.object(forKey: "refreshSeconds") as? Int ?? 300
         claudeEnabled = d.object(forKey: "claudeEnabled") as? Bool ?? true
         claudePath = d.string(forKey: "claudePath") ?? Self.home + "/.claude/projects"
         codexEnabled = d.object(forKey: "codexEnabled") as? Bool ?? true
@@ -99,6 +102,9 @@ final class AppSettings {
         theme = ThemeMode(rawValue: d.string(forKey: "theme") ?? "") ?? .system
         tint = d.object(forKey: "tint") as? Double ?? 0.12
         aurora = d.object(forKey: "aurora") as? Bool ?? true
+        codeFont = d.object(forKey: "codeFont") as? Bool ?? true
+        glassPanels = d.object(forKey: "glassPanels") as? Bool ?? false
+        gridBackdrop = d.object(forKey: "gridBackdrop") as? Bool ?? true
         menuBarMode = MenuBarMode(rawValue: d.string(forKey: "menuBarMode") ?? "") ?? .tokens
         syncFormatting()
     }
@@ -123,6 +129,7 @@ final class AppSettings {
     private func syncFormatting() {
         Fmt.currency = currency
         Fmt.units = units
+        Typography.mono = codeFont
     }
 
     // MARK: Exchange rate

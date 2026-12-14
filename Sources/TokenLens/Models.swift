@@ -86,6 +86,7 @@ struct UsageEvent: Sendable {
     let write1h: Int
     let cacheRead: Int
     let fast: Bool
+    var branch: String? = nil
 
     var cacheWrite: Int { write5m + write1h }
     var total: Int { input + output + cacheWrite + cacheRead }
@@ -109,8 +110,15 @@ struct Totals: Sendable, Equatable {
     var requests = 0
     var cost = 0.0
     var unpriced = 0
+    /// What the cache reads would have cost at the uncached input price, minus what they did cost.
+    var saved = 0.0
+    var promptSum = 0
+    var promptMax = 0
 
     var total: Int { input + output + cacheWrite + cacheRead }
+    var avgPrompt: Int { requests > 0 ? promptSum / requests : 0 }
+    /// Blended price per million tokens.
+    var blendedRate: Double { total > 0 ? cost / Double(total) * 1_000_000 : 0 }
 
     /// Share of all prompt-side tokens that were served from cache.
     var hitRate: Double {
@@ -118,13 +126,16 @@ struct Totals: Sendable, Equatable {
         return denom > 0 ? Double(cacheRead) / denom : 0
     }
 
-    mutating func add(_ e: UsageEvent, cost c: Double?) {
+    mutating func add(_ e: UsageEvent, cost c: Double?, saved s: Double = 0) {
         input += e.input
         output += e.output
         cacheWrite += e.cacheWrite
         cacheRead += e.cacheRead
         requests += 1
         if let c { cost += c } else { unpriced += 1 }
+        saved += s
+        promptSum += e.promptSize
+        promptMax = max(promptMax, e.promptSize)
     }
 
     func value(_ kind: TokenKind) -> Int {
@@ -265,6 +276,18 @@ enum UnitStyle: String, CaseIterable, Identifiable, Sendable {
     case chinese, western
     var id: String { rawValue }
     var label: String { self == .chinese ? "万 / 亿" : "K / M / B" }
+}
+
+/// Code-font switch; `AppSettings` keeps it in sync and the root view re-renders on change.
+enum Typography {
+    nonisolated(unsafe) static var mono = true
+}
+
+extension Font {
+    /// The app's type ramp: SF Mono by default, the system sans when the user turns the code font off.
+    static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: Typography.mono ? .monospaced : .default)
+    }
 }
 
 /// Formatting follows the user's settings; `AppSettings` keeps these in sync.

@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Bucket: Identifiable {
+struct Bucket: Identifiable, Sendable {
     let date: Date
     var totals = Totals()
     var costByVendor: [Vendor: Double] = [:]
@@ -14,7 +14,7 @@ struct Bucket: Identifiable {
     var output: Int { totals.output }
 }
 
-struct HeatCell: Identifiable {
+struct HeatCell: Identifiable, Sendable {
     let weekday: Int // 0 = Monday
     let hour: Int
     var tokens = 0
@@ -23,7 +23,7 @@ struct HeatCell: Identifiable {
     var id: Int { weekday * 24 + hour }
 }
 
-struct ModelRow: Identifiable {
+struct ModelRow: Identifiable, Sendable {
     let model: String
     let name: String
     let vendor: Vendor
@@ -38,30 +38,33 @@ struct ModelRow: Identifiable {
     var requests: Int { totals.requests }
     var output: Int { totals.output }
     var hitRate: Double { totals.hitRate }
+    var avgPrompt: Int { totals.avgPrompt }
 }
 
-struct VendorRow: Identifiable {
+struct VendorRow: Identifiable, Sendable {
     let vendor: Vendor
     let totals: Totals
     var id: Vendor { vendor }
 }
 
-struct ProjectRow: Identifiable {
+struct ProjectRow: Identifiable, Sendable {
     let name: String
     let totals: Totals
     let sessions: Int
     let lastActive: Date
     let vendors: [Vendor]
+    let branches: [String]
     var id: String { name }
     var tokens: Int { totals.total }
     var cost: Double { totals.cost }
     var requests: Int { totals.requests }
 }
 
-struct SessionRow: Identifiable {
+struct SessionRow: Identifiable, Sendable {
     let id: String
     let title: String
     let project: String
+    let branch: String?
     let client: Client
     let vendor: Vendor
     let start: Date
@@ -74,15 +77,46 @@ struct SessionRow: Identifiable {
     var requests: Int { totals.requests }
     var duration: Double { end.timeIntervalSince(start) }
     var clientName: String { client.rawValue }
+    var avgPrompt: Int { totals.avgPrompt }
 }
 
-struct BudgetPoint: Identifiable {
+/// One API response, as shown in the request log.
+struct FeedItem: Identifiable, Sendable {
+    let id: Int
+    let date: Date
+    let client: Client
+    let vendor: Vendor
+    let model: String
+    let project: String
+    let branch: String?
+    let sessionId: String
+    let prompt: Int
+    let input: Int
+    let cacheRead: Int
+    let cacheWrite: Int
+    let output: Int
+    let cost: Double?
+    let saved: Double
+    var total: Int { input + cacheRead + cacheWrite + output }
+    var costValue: Double { cost ?? 0 }
+    var clientName: String { client.rawValue }
+    var hitRate: Double { prompt > 0 ? Double(cacheRead) / Double(prompt) : 0 }
+}
+
+struct ContextBin: Identifiable, Sendable {
+    let label: String
+    let upper: Int
+    var count = 0
+    var id: String { label }
+}
+
+struct BudgetPoint: Identifiable, Sendable {
     let date: Date
     let spent: Double
     var id: Date { date }
 }
 
-struct Snapshot {
+struct Snapshot: Sendable {
     var range: TimeRange = .month
     var interval = DateInterval()
     var unit: Calendar.Component = .day
@@ -94,19 +128,41 @@ struct Snapshot {
     var vendors: [VendorRow] = []
     var projects: [ProjectRow] = []
     var sessions: [SessionRow] = []
+    var feed: [FeedItem] = []
+    var contextBins: [ContextBin] = []
+    var p50Prompt = 0
+    var p95Prompt = 0
     var activeDays = 0
 
     var sessionCount: Int { sessions.count }
     var peakBucket: Bucket? { buckets.max { $0.tokens < $1.tokens } }
 }
 
-struct MonthBudget {
+struct MonthBudget: Sendable {
     var spent = 0.0
     var forecast = 0.0
     var daysElapsed = 1
     var daysInMonth = 30
     var points: [BudgetPoint] = []
     var monthKey = ""
+}
+
+/// Rolling last hour, for the live strip.
+struct Pulse: Sendable {
+    var perMinute: [Int] = Array(repeating: 0, count: 60)
+    var tokensLast15 = 0
+    var requestsLastHour = 0
+    var last: FeedItem?
+
+    var ratePerMinute: Int { tokensLast15 / 15 }
+}
+
+private struct BuildOutput: Sendable {
+    var snapshot: Snapshot
+    var week: [Bucket]
+    var today: Totals
+    var month: MonthBudget
+    var pulse: Pulse
 }
 
 @MainActor
@@ -119,6 +175,7 @@ final class UsageStore {
     private(set) var snapshot = Snapshot()
     private(set) var today = Totals()
     private(set) var month = MonthBudget()
+    private(set) var pulse = Pulse()
     private(set) var lastWeek: [Bucket] = []
     private(set) var sources: [SourceStatus] = []
     private(set) var presentVendors: [Vendor] = []
@@ -131,13 +188,18 @@ final class UsageStore {
 
     @ObservationIgnored private var events: [UsageEvent] = []
     @ObservationIgnored private var costs: [Double?] = []
+    @ObservationIgnored private var savings: [Double] = []
     @ObservationIgnored private var metas: [String: SessionMeta] = [:]
     @ObservationIgnored private var cache: [String: FileParse] = [:]
     @ObservationIgnored private var modelOrder: [String: Int] = [:]
     @ObservationIgnored private var modelRank: [String: Int] = [:]
+    @ObservationIgnored private var signature = ""
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var timerInterval = -1
-    @ObservationIgnored private var lastLoadKey = ""
+    @ObservationIgnored private var lastConfig: LoadConfig?
+    @ObservationIgnored private var watcher: DirectoryWatcher?
+    @ObservationIgnored private var reloadPending = false
+    @ObservationIgnored private var buildGeneration = 0
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -148,6 +210,7 @@ final class UsageStore {
             await settings.refreshDeepSeekBalance()
         }
         scheduleTimer()
+        startWatching()
     }
 
     var menuBarTitle: String {
@@ -164,14 +227,14 @@ final class UsageStore {
         guard range != self.range else { return }
         self.range = range
         revision += 1
-        rebuild()
+        rebuild(animated: true)
     }
 
     func filter(_ vendor: Vendor?) {
         guard vendor != vendorFilter else { return }
         vendorFilter = vendor
         revision += 1
-        rebuild()
+        rebuild(animated: true)
     }
 
     private var loadConfig: LoadConfig {
@@ -182,15 +245,22 @@ final class UsageStore {
 
     private func settingsChanged() {
         scheduleTimer()
-        let key = "\(loadConfig)"
-        if key != lastLoadKey && hasLoaded {
-            Task { await reload() }
+        if loadConfig != lastConfig && hasLoaded {
+            startWatching()
+            requestReload()
         } else {
             recost()
-            withAnimation(.smooth(duration: 0.4)) { rebuild() }
+            rebuild(animated: false)
         }
     }
 
+    private func startWatching() {
+        watcher = DirectoryWatcher(paths: loadConfig.watchedPaths) { [weak self] in
+            Task { @MainActor in self?.requestReload() }
+        }
+    }
+
+    /// Fallback polling, for folders FSEvents can't see (network volumes) and for the "today" rollover.
     private func scheduleTimer() {
         let interval = settings.refreshSeconds
         guard interval != timerInterval else { return }
@@ -199,27 +269,45 @@ final class UsageStore {
         timer = nil
         guard interval > 0 else { return }
         timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(interval), repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.reload() }
+            Task { @MainActor in self?.requestReload() }
         }
+        timer?.tolerance = Double(interval) * 0.2
+    }
+
+    func requestReload() {
+        if isLoading { reloadPending = true; return }
+        Task { await reload() }
     }
 
     func reload() async {
-        guard !isLoading else { return }
+        guard !isLoading else { reloadPending = true; return }
         isLoading = true
+        defer {
+            isLoading = false
+            if reloadPending {
+                reloadPending = false
+                requestReload()
+            }
+        }
         let config = loadConfig
-        lastLoadKey = "\(config)"
+        let configChanged = config != lastConfig
+        lastConfig = config
         let previousCache = cache
-        let result = await Task.detached(priority: .userInitiated) {
+        let result = await Task.detached(priority: .utility) {
             UsageLoader.load(config: config, cache: previousCache)
         }.value
 
-        events = result.events
-        metas = result.metas
         cache = result.cache
         sources = result.sources
+        lastUpdated = .now
+        // Nothing new on disk: skip the rebuild entirely.
+        guard result.signature != signature || configChanged || !hasLoaded else { return }
+        signature = result.signature
+
+        events = result.events
+        metas = result.metas
         eventCount = result.events.count
 
-        // Colour follows the model, ranked once over all time, so filtering never repaints.
         var allTime: [String: Int] = [:]
         for e in events { allTime[e.model, default: 0] += e.total }
         let ranked = allTime.sorted { $0.value > $1.value }.map(\.key)
@@ -230,8 +318,7 @@ final class UsageStore {
         var order: [String: Int] = [:]
         for model in ranked {
             let v = Vendor.detect(model: model, hint: events.first { $0.model == model }?.vendor)
-            if !taken.contains(v) {
-                taken.insert(v)
+            if taken.insert(v).inserted {
                 order[model] = vendorSlot[v]
             } else {
                 order[model] = freeSlots.isEmpty ? 99 : freeSlots.removeFirst()
@@ -242,30 +329,50 @@ final class UsageStore {
         presentVendors = Vendor.allCases.filter { v in events.contains { $0.vendor == v } }
 
         recost()
-        if !hasLoaded { revision += 1 }
-        withAnimation(.smooth(duration: 0.6)) {
-            rebuild()
-            hasLoaded = true
-            lastUpdated = .now
-        }
-        isLoading = false
+        let first = !hasLoaded
+        if first { revision += 1 }
+        await rebuildNow(animated: first)
+        hasLoaded = true
         settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey)
     }
 
     private func recost() {
         let book = settings.priceBook
         costs = events.map { book.cost($0) }
+        savings = events.map { book.savings($0) }
     }
 
-    private func rebuild() {
-        let now = Date()
-        snapshot = Self.build(events: events, costs: costs, metas: metas, range: range, vendor: vendorFilter,
-                              now: now, modelOrder: modelOrder, modelRank: modelRank, book: settings.priceBook)
-        let week = Self.build(events: events, costs: costs, metas: metas, range: .week, vendor: nil,
-                              now: now, modelOrder: modelOrder, modelRank: modelRank, book: settings.priceBook)
-        lastWeek = week.buckets
-        today = week.buckets.last?.totals ?? Totals()
-        month = Self.budget(events: events, costs: costs, now: now)
+    private func rebuild(animated: Bool) {
+        Task { await rebuildNow(animated: animated) }
+    }
+
+    /// Aggregates off the main thread; only the newest build is applied.
+    private func rebuildNow(animated: Bool) async {
+        buildGeneration += 1
+        let generation = buildGeneration
+        let input = (events, costs, savings, metas, range, vendorFilter, modelOrder, modelRank, settings.priceBook)
+        let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
+            let (events, costs, savings, metas, range, vendor, order, rank, book) = input
+            let now = Date()
+            let snap = UsageStore.build(events: events, costs: costs, savings: savings, metas: metas, range: range,
+                                        vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book)
+            let week = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:], range: .week,
+                                        vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
+                                        light: true)
+            return BuildOutput(snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
+                               month: UsageStore.budget(events: events, costs: costs, now: now),
+                               pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
+                                                       vendor: vendor, now: now))
+        }.value
+        guard generation == buildGeneration else { return }
+        let apply = {
+            self.snapshot = output.snapshot
+            self.lastWeek = output.week
+            self.today = output.today
+            self.month = output.month
+            self.pulse = output.pulse
+        }
+        if animated { withAnimation(.smooth(duration: 0.45), apply) } else { apply() }
     }
 
     /// Every request of one session, oldest first, with its cost.
@@ -275,17 +382,22 @@ final class UsageStore {
 
     func filePath(for sessionId: String) -> String? { metas[sessionId]?.file }
 
+    func sessionTitle(_ id: String) -> String {
+        let meta = metas[id]
+        return meta?.title ?? meta?.firstPrompt ?? "未命名会话"
+    }
+
     // MARK: Export
 
     func csvSessions() -> String {
-        var lines = ["会话,项目,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,费用(\(settings.currency.rawValue))"]
+        var lines = ["会话,项目,分支,工具,厂商,模型,开始,结束,请求,新输入,缓存写入,缓存读取,输出,总 Token,平均上下文,费用(\(settings.currency.rawValue))"]
         let df = ISO8601DateFormatter()
         for s in snapshot.sessions {
             let t = s.totals
-            let cells: [String] = [s.title, s.project, s.client.rawValue, s.vendor.label, s.models.joined(separator: " / "),
-                                   df.string(from: s.start), df.string(from: s.end), "\(t.requests)", "\(t.input)",
-                                   "\(t.cacheWrite)", "\(t.cacheRead)", "\(t.output)", "\(t.total)",
-                                   String(format: "%.4f", t.cost)]
+            let cells: [String] = [s.title, s.project, s.branch ?? "", s.client.rawValue, s.vendor.label,
+                                   s.models.joined(separator: " / "), df.string(from: s.start), df.string(from: s.end),
+                                   "\(t.requests)", "\(t.input)", "\(t.cacheWrite)", "\(t.cacheRead)", "\(t.output)",
+                                   "\(t.total)", "\(t.avgPrompt)", String(format: "%.4f", t.cost)]
             lines.append(cells.map(Self.csvCell).joined(separator: ","))
         }
         return lines.joined(separator: "\n")
@@ -303,11 +415,55 @@ final class UsageStore {
         return lines.joined(separator: "\n")
     }
 
+    func csvRequests() -> String {
+        var lines = ["时间,工具,厂商,模型,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,费用(\(settings.currency.rawValue))"]
+        let df = ISO8601DateFormatter()
+        for r in snapshot.feed {
+            let cells: [String] = [df.string(from: r.date), r.client.rawValue, r.vendor.label, r.model, r.project,
+                                   r.branch ?? "", "\(r.prompt)", "\(r.input)", "\(r.cacheRead)", "\(r.cacheWrite)",
+                                   "\(r.output)", r.cost.map { String(format: "%.5f", $0) } ?? ""]
+            lines.append(cells.map(Self.csvCell).joined(separator: ","))
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private static func csvCell(_ s: String) -> String {
         s.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
     }
 
     // MARK: Aggregation
+
+    nonisolated static func pulse(events: [UsageEvent], costs: [Double?], savings: [Double], vendor: Vendor?,
+                                  now: Date) -> Pulse {
+        var p = Pulse()
+        let hourAgo = now.addingTimeInterval(-3600)
+        let quarterAgo = now.addingTimeInterval(-900)
+        // Events are sorted by date; walk back from the end.
+        var i = events.count - 1
+        while i >= 0 {
+            let e = events[i]
+            if e.date < hourAgo { break }
+            if vendor == nil || e.vendor == vendor {
+                if p.last == nil { p.last = feedItem(e, index: i, cost: costs[i], saved: savings[i]) }
+                let minute = min(59, max(0, Int(now.timeIntervalSince(e.date) / 60)))
+                p.perMinute[59 - minute] += e.total
+                p.requestsLastHour += 1
+                if e.date >= quarterAgo { p.tokensLast15 += e.total }
+            }
+            i -= 1
+        }
+        if p.last == nil, let j = events.indices.last(where: { vendor == nil || events[$0].vendor == vendor }) {
+            p.last = feedItem(events[j], index: j, cost: costs[j], saved: savings[j])
+        }
+        return p
+    }
+
+    nonisolated static func feedItem(_ e: UsageEvent, index: Int, cost: Double?, saved: Double) -> FeedItem {
+        FeedItem(id: index, date: e.date, client: e.client, vendor: e.vendor, model: Pricing.displayName(e.model),
+                 project: e.project, branch: e.branch, sessionId: e.sessionId, prompt: e.promptSize,
+                 input: e.input, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, output: e.output,
+                 cost: cost, saved: saved)
+    }
 
     nonisolated static func budget(events: [UsageEvent], costs: [Double?], now: Date) -> MonthBudget {
         let cal = Calendar.current
@@ -321,8 +477,7 @@ final class UsageStore {
 
         var perDay = [Double](repeating: 0, count: b.daysInMonth)
         for (e, c) in zip(events, costs) where e.date >= monthInterval.start && e.date < monthInterval.end {
-            let day = cal.component(.day, from: e.date) - 1
-            perDay[day] += c ?? 0
+            perDay[cal.component(.day, from: e.date) - 1] += c ?? 0
         }
         var running = 0.0
         for day in 0..<b.daysElapsed {
@@ -336,21 +491,27 @@ final class UsageStore {
         return b
     }
 
-    nonisolated static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta],
-                                  range: TimeRange, vendor: Vendor?, now: Date, modelOrder: [String: Int],
-                                  modelRank: [String: Int] = [:], book: PriceBook) -> Snapshot {
+    /// `light` skips the per-row tables (used for the menu-bar week).
+    nonisolated static func build(events: [UsageEvent], costs: [Double?], savings: [Double],
+                                  metas: [String: SessionMeta], range: TimeRange, vendor: Vendor?, now: Date,
+                                  modelOrder: [String: Int], modelRank: [String: Int] = [:], book: PriceBook,
+                                  light: Bool = false) -> Snapshot {
         let cal = Calendar.current
         var s = Snapshot()
         s.range = range
         s.interval = range.interval(now: now, earliest: events.first?.date, calendar: cal)
         s.unit = range == .today ? .hour : .day
 
-        if range != .all {
-            let prev = DateInterval(start: s.interval.start.addingTimeInterval(-s.interval.duration), end: s.interval.start)
+        // Events are sorted, so a range is a contiguous slice.
+        let lo = events.partitioningIndex { $0.date >= s.interval.start }
+        let hi = events.partitioningIndex { $0.date >= s.interval.end }
+
+        if range != .all && !light {
+            let prevStart = s.interval.start.addingTimeInterval(-s.interval.duration)
+            let plo = events.partitioningIndex { $0.date >= prevStart }
             var p = Totals()
-            for (e, c) in zip(events, costs) where e.date >= prev.start && e.date < prev.end
-                && (vendor == nil || e.vendor == vendor) {
-                p.add(e, cost: c)
+            for i in plo..<lo where vendor == nil || events[i].vendor == vendor {
+                p.add(events[i], cost: costs[i], saved: savings[i])
             }
             s.previous = p
         }
@@ -365,52 +526,79 @@ final class UsageStore {
         }
 
         s.heat = (0..<7).flatMap { d in (0..<24).map { HeatCell(weekday: d, hour: $0) } }
+        var bins = [ContextBin(label: "<32K", upper: 32_000), ContextBin(label: "32–64K", upper: 64_000),
+                    ContextBin(label: "64–128K", upper: 128_000), ContextBin(label: "128–256K", upper: 256_000),
+                    ContextBin(label: "256–512K", upper: 512_000), ContextBin(label: "≥512K", upper: .max)]
+        var prompts: [Int] = []
 
         var byModel: [String: Totals] = [:]
         var byVendor: [Vendor: Totals] = [:]
-        var byProject: [String: (Totals, Set<String>, Date, Set<Vendor>)] = [:]
-        var bySession: [String: (Totals, Date, Date, String, Set<String>, Client, Vendor)] = [:]
+        var byProject: [String: (Totals, Set<String>, Date, Set<Vendor>, Set<String>)] = [:]
+        var bySession: [String: (Totals, Date, Date, String, Set<String>, Client, Vendor, String?)] = [:]
         var days = Set<Date>()
+        var feed: [FeedItem] = []
 
-        for (e, c) in zip(events, costs) where e.date >= s.interval.start && e.date < s.interval.end
-            && (vendor == nil || e.vendor == vendor) {
-            s.totals.add(e, cost: c)
-            days.insert(cal.startOfDay(for: e.date))
+        for i in lo..<hi {
+            let e = events[i]
+            guard vendor == nil || e.vendor == vendor else { continue }
+            let c = costs[i], sv = savings[i]
+            s.totals.add(e, cost: c, saved: sv)
 
             let key = cal.dateInterval(of: s.unit, for: e.date)!.start
-            if let i = bucketIndex[key] {
-                s.buckets[i].totals.add(e, cost: c)
-                s.buckets[i].costByVendor[e.vendor, default: 0] += c ?? 0
-                s.buckets[i].tokensByVendor[e.vendor, default: 0] += e.total
-                s.buckets[i].costByModel[e.model, default: 0] += c ?? 0
-                s.buckets[i].tokensByModel[e.model, default: 0] += e.total
+            if let b = bucketIndex[key] {
+                s.buckets[b].totals.add(e, cost: c, saved: sv)
+                s.buckets[b].costByVendor[e.vendor, default: 0] += c ?? 0
+                s.buckets[b].tokensByVendor[e.vendor, default: 0] += e.total
+                if !light {
+                    s.buckets[b].costByModel[e.model, default: 0] += c ?? 0
+                    s.buckets[b].tokensByModel[e.model, default: 0] += e.total
+                }
             }
+            if light { continue }
 
+            days.insert(cal.startOfDay(for: e.date))
             let weekday = (cal.component(.weekday, from: e.date) + 5) % 7
             let cell = weekday * 24 + cal.component(.hour, from: e.date)
             s.heat[cell].tokens += e.total
             s.heat[cell].requests += 1
             s.heat[cell].cost += c ?? 0
 
-            byModel[e.model, default: Totals()].add(e, cost: c)
-            byVendor[e.vendor, default: Totals()].add(e, cost: c)
+            prompts.append(e.promptSize)
+            if let bin = bins.firstIndex(where: { e.promptSize < $0.upper }) { bins[bin].count += 1 }
 
-            var p = byProject[e.project] ?? (Totals(), [], e.date, [])
-            p.0.add(e, cost: c); p.1.insert(e.sessionId); p.2 = max(p.2, e.date); p.3.insert(e.vendor)
+            byModel[e.model, default: Totals()].add(e, cost: c, saved: sv)
+            byVendor[e.vendor, default: Totals()].add(e, cost: c, saved: sv)
+
+            var p = byProject[e.project] ?? (Totals(), [], e.date, [], [])
+            p.0.add(e, cost: c, saved: sv); p.1.insert(e.sessionId); p.2 = max(p.2, e.date); p.3.insert(e.vendor)
+            if let br = e.branch { p.4.insert(br) }
             byProject[e.project] = p
 
-            var ss = bySession[e.sessionId] ?? (Totals(), e.date, e.date, e.project, [], e.client, e.vendor)
-            ss.0.add(e, cost: c); ss.1 = min(ss.1, e.date); ss.2 = max(ss.2, e.date); ss.4.insert(e.model)
+            var ss = bySession[e.sessionId] ?? (Totals(), e.date, e.date, e.project, [], e.client, e.vendor, e.branch)
+            ss.0.add(e, cost: c, saved: sv); ss.1 = min(ss.1, e.date); ss.2 = max(ss.2, e.date); ss.4.insert(e.model)
+            if let br = e.branch { ss.7 = br }
             bySession[e.sessionId] = ss
+
+            feed.append(feedItem(e, index: i, cost: c, saved: sv))
         }
+        if light { return s }
+
         s.activeDays = days.count
+        s.contextBins = bins
+        if !prompts.isEmpty {
+            prompts.sort()
+            s.p50Prompt = prompts[prompts.count / 2]
+            s.p95Prompt = prompts[min(prompts.count - 1, Int(Double(prompts.count) * 0.95))]
+        }
+        // Newest first, capped so the request log stays light.
+        s.feed = Array(feed.suffix(3000).reversed())
 
         s.models = byModel.map { model, totals in
             let rule = book.rule(for: model)
             return ModelRow(model: model, name: Pricing.displayName(model),
                             vendor: Vendor.detect(model: model, hint: rule?.vendor),
                             colorIndex: modelOrder[model] ?? 99, totals: totals,
-                            priceNote: rule.map { $0.match == .contains ? $0.note : ($0.note.isEmpty ? nil : $0.note) } ?? nil,
+                            priceNote: rule.map { $0.note.isEmpty ? nil : $0.note } ?? nil,
                             priced: rule != nil)
         }
         .sorted { $0.totals.total > $1.totals.total }
@@ -419,7 +607,7 @@ final class UsageStore {
 
         s.projects = byProject.map {
             ProjectRow(name: $0.key, totals: $0.value.0, sessions: $0.value.1.count, lastActive: $0.value.2,
-                       vendors: Vendor.allCases.filter($0.value.3.contains))
+                       vendors: Vendor.allCases.filter($0.value.3.contains), branches: $0.value.4.sorted())
         }
         .sorted { $0.totals.total > $1.totals.total }
 
@@ -427,11 +615,23 @@ final class UsageStore {
             let meta = metas[sid]
             let title = meta?.title ?? meta?.firstPrompt ?? (v.5 == .codex ? "Codex 会话" : "未命名会话")
             let models = v.4.sorted { (modelRank[$0] ?? 99) < (modelRank[$1] ?? 99) }.map(Pricing.displayName)
-            return SessionRow(id: sid, title: title, project: v.3, client: v.5, vendor: v.6, start: v.1, end: v.2,
-                              totals: v.0, models: models, file: meta?.file)
+            return SessionRow(id: sid, title: title, project: v.3, branch: v.7, client: v.5, vendor: v.6,
+                              start: v.1, end: v.2, totals: v.0, models: models, file: meta?.file)
         }
         .sorted { $0.end > $1.end }
 
         return s
+    }
+}
+
+extension Array {
+    /// First index whose element satisfies `predicate`, for a predicate that is false then true along the array.
+    func partitioningIndex(where predicate: (Element) -> Bool) -> Int {
+        var low = 0, high = count
+        while low < high {
+            let mid = (low + high) / 2
+            if predicate(self[mid]) { high = mid } else { low = mid + 1 }
+        }
+        return low
     }
 }

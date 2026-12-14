@@ -22,14 +22,21 @@ struct Entry {
         let config = LoadConfig(claudeEnabled: settings.claudeEnabled, claudePath: settings.claudePath,
                                 codexEnabled: settings.codexEnabled, codexPath: settings.codexPath,
                                 codexArchived: settings.codexArchived)
+        let t0 = Date()
         let result = UsageLoader.load(config: config, cache: [:])
+        print("full load \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+        let t1 = Date()
+        _ = UsageLoader.load(config: config, cache: result.cache)
+        print("warm reload \(Int(Date().timeIntervalSince(t1) * 1000))ms")
         for s in result.sources {
             print("\(s.client.rawValue): files=\(s.files) events=\(s.events) latest=\(s.latest.map { "\($0)" } ?? "-") \(s.note ?? "")")
         }
         let book = settings.priceBook
-        let snap = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) }, metas: result.metas,
+        let start = Date()
+        let snap = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
+                                    savings: result.events.map { book.savings($0) }, metas: result.metas,
                                     range: .month, vendor: nil, now: .now, modelOrder: [:], book: book)
-        print("month total=\(snap.totals.total) cost=\(Fmt.money(snap.totals.cost)) unpriced=\(snap.totals.unpriced)")
+        print("month total=\(snap.totals.total) cost=\(Fmt.money(snap.totals.cost)) saved=\(Fmt.money(snap.totals.saved)) unpriced=\(snap.totals.unpriced) avgCtx=\(snap.totals.avgPrompt) p95=\(snap.p95Prompt) feed=\(snap.feed.count) build=\(Int(Date().timeIntervalSince(start) * 1000))ms")
         for m in snap.models {
             print("  \(m.vendor.label)\t\(m.model)\t\(m.name)\ttokens=\(m.tokens)\tin=\(m.totals.input) read=\(m.totals.cacheRead) write=\(m.totals.cacheWrite) out=\(m.output)\treq=\(m.requests)\tcost=\(Fmt.money(m.cost))")
         }
@@ -56,6 +63,7 @@ struct TokenLensApp: App {
         .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
+        .commands { PageCommands() }
 
         Settings {
             SettingsView()
@@ -76,6 +84,20 @@ struct TokenLensApp: App {
     }
 }
 
+/// ⌘1…⌘9 jump between pages.
+struct PageCommands: Commands {
+    @AppStorage("page") private var page: Page = .overview
+
+    var body: some Commands {
+        CommandMenu("页面") {
+            ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
+                Button(p.title) { page = p }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+            }
+        }
+    }
+}
+
 struct MenuBarPanel: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -87,20 +109,20 @@ struct MenuBarPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 AppIconView().frame(width: 20, height: 20)
-                Text("今天").font(.system(size: 13, weight: .semibold))
+                Text("今天").font(.mono(13, weight: .semibold))
                 Spacer()
                 if let u = store.lastUpdated {
-                    Text("更新于 " + u.formatted(date: .omitted, time: .shortened)).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Text("更新于 " + u.formatted(date: .omitted, time: .shortened)).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(number).font(.system(size: 36, weight: .semibold))
+                Text(number).font(.mono(36, weight: .semibold))
                     .contentTransition(.numericText(value: Double(t.total)))
-                Text(unit.isEmpty ? "tokens" : unit).font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary)
+                Text(unit.isEmpty ? "tokens" : unit).font(.mono(16, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("≈ " + Fmt.money(t.cost)).font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    Text("\(t.requests) 次 · 命中 " + Fmt.percent(t.hitRate, digits: 0)).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Text("≈ " + Fmt.money(t.cost)).font(.mono(13, weight: .semibold).monospacedDigit())
+                    Text("\(t.requests) 次 · 命中 " + Fmt.percent(t.hitRate, digits: 0)).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
             }
 
@@ -108,17 +130,17 @@ struct MenuBarPanel: View {
                 let frac = store.month.spent / settings.monthlyBudget
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("本月预算").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        Text("本月预算").font(.mono(10.5)).foregroundStyle(.secondary)
                         Spacer()
                         Text("\(Fmt.money(store.month.spent)) / \(Fmt.money(settings.monthlyBudget, digits: 0))")
-                            .font(.system(size: 10.5).monospacedDigit())
+                            .font(.mono(10.5).monospacedDigit())
                     }
                     MeterBar(fraction: frac, color: frac >= 1 ? Palette.critical : (frac >= 0.8 ? Palette.warning : Palette.accent))
                 }
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("近 7 天").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text("近 7 天").font(.mono(10.5)).foregroundStyle(.secondary)
                 Chart(store.lastWeek) { b in
                     ForEach(Vendor.allCases) { v in
                         if let tokens = b.tokensByVendor[v], tokens > 0 {

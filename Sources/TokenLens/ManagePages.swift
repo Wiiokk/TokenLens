@@ -29,7 +29,7 @@ struct BudgetPage: View {
                         }
                         if budget > 0 && m.forecast > budget {
                             Label("按当前节奏，月底将超出预算 \(Fmt.money(m.forecast - budget))", systemImage: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.mono(11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .symbolRenderingMode(.multicolor)
                         }
@@ -52,9 +52,9 @@ struct BudgetPage: View {
                                 .onChange(of: settings.budgetNotify) { _, on in if on { settings.requestNotificationPermission() } }
                         }
                         .formStyle(.columns)
-                        .font(.system(size: 12))
+                        .font(.mono(12))
                         Text("预算以当前显示货币计。切换货币不会自动换算已填写的金额。")
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .font(.mono(10.5)).foregroundStyle(.secondary)
                     }
                     .frame(width: 300)
                 }
@@ -75,8 +75,8 @@ struct BudgetPage: View {
 
     private func budgetStat(_ label: String, _ value: String, emphasis: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(label).font(.system(size: 10.5)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: emphasis ? 22 : 14, weight: .semibold).monospacedDigit())
+            Text(label).font(.mono(10.5)).foregroundStyle(.secondary)
+            Text(value).font(.mono(emphasis ? 22 : 14, weight: .semibold).monospacedDigit())
                 .contentTransition(.numericText())
         }
     }
@@ -110,7 +110,7 @@ struct BudgetChart: View {
                 RuleMark(y: .value("预算", budget))
                     .foregroundStyle(Palette.other.opacity(0.5))
                     .annotation(position: .top, alignment: .leading) {
-                        Text("预算 \(Fmt.money(budget, digits: 0))").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text("预算 \(Fmt.money(budget, digits: 0))").font(.mono(10)).foregroundStyle(.secondary)
                     }
             }
             if let selected {
@@ -118,7 +118,7 @@ struct BudgetChart: View {
                     .foregroundStyle(Color.primary.opacity(0.12))
                     .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
                         TooltipSurface {
-                            Text(selected.date.formatted(.dateTime.month().day())).font(.system(size: 11, weight: .semibold))
+                            Text(selected.date.formatted(.dateTime.month().day())).font(.mono(11, weight: .semibold))
                             TooltipRow(color: Palette.accent, label: "累计", value: Fmt.money(selected.spent))
                         }
                     }
@@ -169,17 +169,17 @@ struct SourcesPage: View {
                     }
                     if unpriced.isEmpty {
                         Label("当前区间内所有模型都有官方单价", systemImage: "checkmark.seal.fill")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .font(.mono(12)).foregroundStyle(.secondary)
                             .symbolRenderingMode(.multicolor)
                     } else {
                         ForEach(unpriced) { m in
                             HStack {
                                 Swatch(color: m.color)
-                                Text(m.name).font(.system(size: 12, weight: .medium))
-                                Text(m.model).font(.system(size: 10.5).monospaced()).foregroundStyle(.secondary)
+                                Text(m.name).font(.mono(12, weight: .medium))
+                                Text(m.model).font(.mono(10.5).monospaced()).foregroundStyle(.secondary)
                                 Spacer()
                                 Text(m.priced ? (m.priceNote ?? "") : "未定价，不计入费用")
-                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .font(.mono(11)).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -204,7 +204,7 @@ struct SourcesPage: View {
     private func note(_ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("•").foregroundStyle(.secondary)
-            Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.mono(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -223,16 +223,16 @@ struct SourceCard: View {
             }
             HStack(spacing: 6) {
                 Circle().fill(statusColor).frame(width: 7, height: 7)
-                Text(statusText).font(.system(size: 11.5, weight: .medium))
+                Text(statusText).font(.mono(11.5, weight: .medium))
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                GridRow { label("路径"); Text(source.root).font(.system(size: 11).monospaced()).lineLimit(1).truncationMode(.middle) }
+                GridRow { label("路径"); Text(source.root).font(.mono(11).monospaced()).lineLimit(1).truncationMode(.middle) }
                 GridRow { label("记录文件"); value("\(source.files)") }
                 GridRow { label("API 响应"); value(Fmt.exact(source.events)) }
                 GridRow { label("最近活动"); value(source.latest?.formatted(.relative(presentation: .named)) ?? "—") }
             }
             if let note = source.note {
-                Label(note, systemImage: "info.circle").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Label(note, systemImage: "info.circle").font(.mono(10.5)).foregroundStyle(.secondary)
             }
             HStack {
                 Button {
@@ -255,8 +255,8 @@ struct SourceCard: View {
         return source.events > 0 ? "正常读取" : "目录存在，但没有用量记录"
     }
 
-    private func label(_ s: String) -> some View { Text(s).font(.system(size: 11)).foregroundStyle(.secondary) }
-    private func value(_ s: String) -> some View { Text(s).font(.system(size: 11.5).monospacedDigit()) }
+    private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary) }
+    private func value(_ s: String) -> some View { Text(s).font(.mono(11.5).monospacedDigit()) }
 }
 
 struct DeepSeekCard: View {
@@ -280,24 +280,24 @@ struct DeepSeekCard: View {
                 ForEach(b.balance_infos, id: \.currency) { info in
                     HStack(alignment: .firstTextBaseline) {
                         Text((info.currency == "CNY" ? "¥" : "$") + info.total_balance)
-                            .font(.system(size: 24, weight: .semibold).monospacedDigit())
-                        Text(info.currency).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .font(.mono(24, weight: .semibold).monospacedDigit())
+                        Text(info.currency).font(.mono(11)).foregroundStyle(.secondary)
                         Spacer()
                         VStack(alignment: .trailing, spacing: 1) {
-                            Text("充值 \(info.topped_up_balance)").font(.system(size: 11).monospacedDigit())
-                            Text("赠送 \(info.granted_balance)").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                            Text("充值 \(info.topped_up_balance)").font(.mono(11).monospacedDigit())
+                            Text("赠送 \(info.granted_balance)").font(.mono(11).monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
                 Label(b.is_available ? "余额充足，可正常调用" : "余额不足", systemImage: b.is_available ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).symbolRenderingMode(.multicolor)
+                    .font(.mono(11)).foregroundStyle(.secondary).symbolRenderingMode(.multicolor)
             } else if let err = settings.deepSeekError {
-                Label(err, systemImage: "exclamationmark.triangle").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Label(err, systemImage: "exclamationmark.triangle").font(.mono(11.5)).foregroundStyle(.secondary)
             } else if settings.hasDeepSeekKey {
                 ProgressView().controlSize(.small)
             } else {
                 Text("在设置 › 数据源中填写 DeepSeek API Key 后可查看账户余额。Key 只保存在本机钥匙串。")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.mono(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 SettingsLink { Text("填写 API Key…") }.buttonStyle(.glass).controlSize(.small)
             }
         }
@@ -321,16 +321,16 @@ struct RateCard: View {
                 .help("立即从 open.er-api.com 更新")
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("1 USD =").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("1 USD =").font(.mono(12)).foregroundStyle(.secondary)
                 Text(settings.usdToCny.formatted(.number.precision(.fractionLength(4))))
-                    .font(.system(size: 24, weight: .semibold).monospacedDigit())
+                    .font(.mono(24, weight: .semibold).monospacedDigit())
                     .contentTransition(.numericText(value: settings.usdToCny))
-                Text("CNY").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("CNY").font(.mono(12)).foregroundStyle(.secondary)
             }
             Text(settings.rateUpdatedAt.map { "更新于 " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "使用内置默认汇率（2026-10-26）")
-                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .font(.mono(11)).foregroundStyle(.secondary)
             if let err = settings.rateError {
-                Label(err, systemImage: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(.secondary)
+                Label(err, systemImage: "exclamationmark.triangle").font(.mono(11)).foregroundStyle(.secondary)
             }
         }
     }

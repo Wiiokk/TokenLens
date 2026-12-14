@@ -1,6 +1,7 @@
 import SwiftUI
 import Charts
 
+/// Console: live strip, headline, readout, trend, model mix, request tail, context profile.
 struct OverviewPage: View {
     @Binding var page: Page
     @Environment(UsageStore.self) private var store
@@ -8,214 +9,204 @@ struct OverviewPage: View {
     var body: some View {
         let s = store.snapshot
         ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 if store.hasLoaded && store.eventCount == 0 {
                     NoDataCard().reveal(0)
                 } else {
-                    HStack(alignment: .top, spacing: 12) {
-                        HeroCard(snapshot: s)
-                        CostCard(snapshot: s, goToBudget: { page = .budget })
-                            .frame(width: 290)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .reveal(0)
+                    LiveStrip(goToBudget: { page = .budget }).reveal(0)
 
-                    Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-                        GridRow {
-                            let t = s.totals
-                            StatTile(label: "输出", value: Fmt.tokens(t.output), numeric: Double(t.output),
-                                     caption: "占 " + Fmt.percent(t.share(.output)), color: TokenKind.output.color)
-                            StatTile(label: "缓存读取", value: Fmt.tokens(t.cacheRead), numeric: Double(t.cacheRead),
-                                     caption: "占 " + Fmt.percent(t.share(.cacheRead)), color: TokenKind.cacheRead.color)
-                            StatTile(label: "缓存写入", value: Fmt.tokens(t.cacheWrite), numeric: Double(t.cacheWrite),
-                                     caption: "占 " + Fmt.percent(t.share(.cacheWrite)), color: TokenKind.cacheWrite.color)
-                            StatTile(label: "缓存命中率", value: Fmt.percent(t.hitRate), numeric: t.hitRate,
-                                     caption: "读取 ÷ 输入侧", symbol: "bolt.fill")
-                            StatTile(label: "请求", value: Fmt.exact(t.requests), numeric: Double(t.requests),
-                                     caption: "每次 " + Fmt.tokens(t.requests > 0 ? t.total / t.requests : 0),
-                                     symbol: "arrow.left.arrow.right")
-                            StatTile(label: "会话", value: Fmt.exact(s.sessionCount), numeric: Double(s.sessionCount),
-                                     caption: "\(s.projects.count) 个项目 · \(s.activeDays) 天", symbol: "bubble.left")
-                        }
+                    HStack(alignment: .top, spacing: 10) {
+                        HeroCard(snapshot: s)
+                        ReadoutCard(snapshot: s).frame(width: 360)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .reveal(1)
 
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: 10) {
                         OverviewTrendCard(snapshot: s)
-                        VendorSplitCard(snapshot: s).frame(width: 290)
+                        ModelMixCard(snapshot: s) { page = .models }.frame(width: 360)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .reveal(2)
 
-                    HStack(alignment: .top, spacing: 12) {
-                        TopModelsCard(models: s.models, total: s.totals) { page = .models }
-                        RecentSessionsCard(sessions: s.sessions) { page = .sessions }
+                    HStack(alignment: .top, spacing: 10) {
+                        RequestTailCard(feed: Array(s.feed.prefix(9))) { page = .requests }
+                        ContextCard(snapshot: s).frame(width: 360)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .reveal(3)
                 }
             }
-            .padding(16)
+            .padding(14)
         }
     }
 }
 
-struct HeroCard: View {
-    let snapshot: Snapshot
-    @Environment(UsageStore.self) private var store
-    @ViewState private var grow: Double = 0
+// MARK: - Live strip
 
-    var body: some View {
-        let t = snapshot.totals
-        let (number, unit) = Fmt.compactParts(Double(t.total))
-        GlassCard(padding: 18) {
-            HStack(alignment: .center, spacing: 20) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Label(snapshot.range.longLabel + " Token 总量", systemImage: "sparkles")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(number)
-                            .font(.system(size: 52, weight: .semibold))
-                            .contentTransition(.numericText(value: Double(t.total)))
-                        Text(unit.isEmpty ? "tokens" : unit)
-                            .font(.system(size: 22, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(Fmt.exact(t.total) + " tokens · " + Fmt.exact(t.requests) + " 次请求")
-                        .font(.system(size: 11.5).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
-                }
-                .fixedSize()
-
-                Spacer(minLength: 0)
-
-                let peak = snapshot.peakBucket
-                VStack(alignment: .trailing, spacing: 6) {
-                    HStack(spacing: 14) {
-                        miniStat("峰值", peak.map { Fmt.tokens($0.tokens) } ?? "—")
-                        miniStat(snapshot.unit == .hour ? "小时均值" : "活跃日均",
-                                 Fmt.tokens(snapshot.activeDays > 0 && snapshot.unit == .day
-                                            ? t.total / snapshot.activeDays
-                                            : t.total / max(1, snapshot.buckets.filter { $0.tokens > 0 }.count)))
-                    }
-                    Chart(snapshot.buckets) { b in
-                        AreaMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", Double(b.tokens) * grow))
-                            .interpolationMethod(.monotone)
-                            .foregroundStyle(LinearGradient(colors: [Palette.accent.opacity(0.26), Palette.accent.opacity(0.02)],
-                                                            startPoint: .top, endPoint: .bottom))
-                        LineMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", Double(b.tokens) * grow))
-                            .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                            .foregroundStyle(Palette.accent)
-                    }
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
-                    .chartYScale(domain: 0...max(1, Double(peak?.tokens ?? 1)) * 1.08)
-                }
-                .frame(maxWidth: 460)
-                .frame(height: 118)
-            }
-        }
-        .task(id: store.revision) {
-            grow = 0
-            withAnimation(.spring(response: 1.0, dampingFraction: 0.86).delay(0.1)) { grow = 1 }
-        }
-    }
-
-    private func miniStat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .trailing, spacing: 0) {
-            Text(label).font(.system(size: 10.5)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 13.5, weight: .semibold)).contentTransition(.numericText())
-        }
-    }
-}
-
-/// Cost headline with budget ring.
-struct CostCard: View {
-    let snapshot: Snapshot
+struct LiveStrip: View {
     let goToBudget: () -> Void
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        let budget = settings.monthlyBudget
-        let m = store.month
-        let used = budget > 0 ? m.spent / budget : 0
-        GlassCard(padding: 18) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(snapshot.range.longLabel + "费用", systemImage: settings.currency == .cny ? "yensign.circle" : "dollarsign.circle")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(Fmt.money(snapshot.totals.cost))
-                        .font(.system(size: 30, weight: .semibold))
-                        .contentTransition(.numericText(value: snapshot.totals.cost))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                    Text("按 API 官方单价估算")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                    if snapshot.totals.unpriced > 0 {
-                        Label("\(snapshot.totals.unpriced) 次请求未定价", systemImage: "exclamationmark.triangle")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+        let p = store.pulse
+        GlassCard(padding: 10) {
+            HStack(spacing: 0) {
+                // Only this text re-renders every second.
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    let age = p.last.map { ctx.date.timeIntervalSince($0.date) } ?? .infinity
+                    HStack(spacing: 8) {
+                        StatusDot(active: age < 120)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(age < 120 ? "LIVE" : "IDLE").font(.mono(9.5, weight: .bold)).kerning(1.5)
+                                .foregroundStyle(age < 120 ? Color(hex: 0x0ca30c) : .secondary)
+                            Text(p.last.map { "最近请求 " + Self.ago(age) + " · " + $0.model } ?? "暂无请求")
+                                .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
-                Spacer(minLength: 6)
-                BudgetRing(fraction: used, hasBudget: budget > 0)
-                    .frame(width: 64, height: 64)
-            }
-            Divider().opacity(0.5)
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("本月已用").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    Text(Fmt.money(m.spent)).font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .frame(width: 210, alignment: .leading)
+
+                segmentDivider
+                segment("速率（15 分钟均值）", Fmt.tokens(p.ratePerMinute) + "/min") {
+                    Sparkline(values: p.perMinute).frame(width: 72, height: 22).help("近 60 分钟每分钟 Token")
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("月底预计").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    Text(Fmt.money(m.forecast)).font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                segmentDivider
+                segment("近 1 小时", "\(p.requestsLastHour) 次请求") { EmptyView() }
+                segmentDivider
+                segment("今日", Fmt.tokens(store.today.total) + " · " + Fmt.money(store.today.cost)) { EmptyView() }
+                segmentDivider
+                Button(action: goToBudget) {
+                    segment("本月费用", monthText) {
+                        if settings.monthlyBudget > 0 {
+                            let f = store.month.spent / settings.monthlyBudget
+                            MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
+                                .frame(width: 60)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
+                .help("预算")
             }
-            Button(budget > 0 ? "预算 \(Fmt.money(budget, digits: 0)) · 详情" : "设置月度预算", action: goToBudget)
-                .buttonStyle(.glass)
-                .controlSize(.small)
         }
+    }
+
+    private var monthText: String {
+        let spent = Fmt.money(store.month.spent, digits: 0)
+        return settings.monthlyBudget > 0 ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
+    }
+
+    private var segmentDivider: some View {
+        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.75, height: 28).padding(.horizontal, 12)
+    }
+
+    private func segment<Extra: View>(_ label: String, _ value: String, @ViewBuilder extra: () -> Extra) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Text(value).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
+            }
+            extra()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func ago(_ seconds: TimeInterval) -> String {
+        if !seconds.isFinite { return "—" }
+        let s = Int(seconds)
+        if s < 60 { return "\(s) 秒前" }
+        if s < 3600 { return "\(s / 60) 分钟前" }
+        if s < 86400 { return "\(s / 3600) 小时前" }
+        return "\(s / 86400) 天前"
     }
 }
 
-struct BudgetRing: View {
-    let fraction: Double
-    let hasBudget: Bool
-    @ViewState private var shown = 0.0
+// MARK: - Headline
+
+struct HeroCard: View {
+    let snapshot: Snapshot
 
     var body: some View {
-        let color = fraction >= 1 ? Palette.critical : (fraction >= 0.8 ? Palette.warning : Palette.accent)
-        ZStack {
-            Circle().stroke(color.opacity(0.15), lineWidth: 7)
-            Circle()
-                .trim(from: 0, to: hasBudget ? min(1, fraction) * shown : 0)
-                .stroke(color, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            VStack(spacing: 0) {
-                if hasBudget {
-                    Text(Fmt.percent(fraction, digits: 0)).font(.system(size: 13, weight: .semibold))
-                    if fraction >= 0.8 {
-                        Image(systemName: fraction >= 1 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                            .font(.system(size: 8)).foregroundStyle(color)
+        let t = snapshot.totals
+        let (number, unit) = Fmt.compactParts(Double(t.total))
+        GlassCard(padding: 16) {
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("TOKENS").font(.mono(9.5, weight: .bold)).kerning(1.5).foregroundStyle(Palette.accent)
+                        Text(snapshot.range.longLabel + "总量").font(.mono(11)).foregroundStyle(.secondary)
                     }
-                } else {
-                    Image(systemName: "gauge.with.dots.needle.bottom.0percent").foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(number)
+                            .font(.mono(46, weight: .semibold))
+                            .contentTransition(.numericText(value: Double(t.total)))
+                        Text(unit.isEmpty ? "tok" : unit)
+                            .font(.mono(18, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(Fmt.exact(t.total) + " tok")
+                        .font(.mono(10.5)).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
+                        Text("≈ " + Fmt.money(t.cost)).font(.mono(10.5, weight: .medium))
+                    }
                 }
+                .fixedSize()
+
+                let peak = snapshot.peakBucket
+                VStack(alignment: .trailing, spacing: 6) {
+                    HStack(spacing: 14) {
+                        mini("PEAK", peak.map { Fmt.tokens($0.tokens) } ?? "—")
+                        mini("AVG/" + (snapshot.unit == .hour ? "H" : "DAY"),
+                             Fmt.tokens(t.total / max(1, snapshot.buckets.filter { $0.tokens > 0 }.count)))
+                        mini("DAYS", "\(snapshot.activeDays)")
+                    }
+                    Chart(snapshot.buckets) { b in
+                        BarMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", b.tokens), width: .ratio(0.55))
+                            .foregroundStyle(b.id == peak?.id ? Palette.accent : Palette.accent.opacity(0.45))
+                            .cornerRadius(1.5)
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 118)
             }
         }
-        .onAppear { withAnimation(.spring(response: 1.0, dampingFraction: 0.8).delay(0.2)) { shown = 1 } }
-        .animation(.spring(response: 0.6, dampingFraction: 0.8), value: fraction)
+    }
+
+    private func mini(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            Text(label).font(.mono(9, weight: .medium)).kerning(1).foregroundStyle(.tertiary)
+            Text(value).font(.mono(12, weight: .semibold)).monospacedDigit()
+        }
     }
 }
+
+struct ReadoutCard: View {
+    let snapshot: Snapshot
+
+    var body: some View {
+        let t = snapshot.totals
+        GlassCard(padding: 14, spacing: 6) {
+            CardHeader(title: "读数", symbol: "list.bullet.rectangle", tag: "readout")
+            ForEach(TokenKind.allCases) { k in
+                ReadoutRow(key: k.label, value: Fmt.tokens(t.value(k)),
+                           note: Fmt.percent(t.share(k), digits: t.share(k) < 0.001 ? 2 : 1), color: k.color)
+            }
+            Divider().opacity(0.4)
+            ReadoutRow(key: "费用", value: Fmt.money(t.cost), note: Fmt.money(t.blendedRate) + "/M")
+            ReadoutRow(key: "缓存节省", value: Fmt.money(t.saved), note: "按未缓存价")
+            ReadoutRow(key: "命中率", value: Fmt.percent(t.hitRate), note: "读取÷输入侧")
+            ReadoutRow(key: "请求", value: Fmt.exact(t.requests), note: Fmt.money(t.requests > 0 ? t.cost / Double(t.requests) : 0) + "/次")
+            ReadoutRow(key: "平均上下文", value: Fmt.tokens(t.avgPrompt), note: "p95 " + Fmt.tokens(snapshot.p95Prompt))
+            ReadoutRow(key: "会话", value: "\(snapshot.sessionCount)", note: "\(snapshot.projects.count) 个项目")
+        }
+    }
+}
+
+// MARK: - Trend & models
 
 struct OverviewTrendCard: View {
     let snapshot: Snapshot
@@ -223,83 +214,68 @@ struct OverviewTrendCard: View {
 
     var body: some View {
         GlassCard {
-            CardHeader(title: "用量趋势", subtitle: snapshot.unit == .hour ? "按小时" : "按天", symbol: "chart.bar.xaxis") {
+            CardHeader(title: "用量趋势", subtitle: snapshot.unit == .hour ? "按小时" : "按天", symbol: "chart.bar.xaxis", tag: "usage") {
                 Picker("指标", selection: $metric) {
                     Text("Token").tag(TrendMetric.tokens)
                     Text("费用").tag(TrendMetric.cost)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 130)
+                .frame(width: 120)
             }
-            StackedTrendChart(snapshot: snapshot, metric: metric, stack: metric == .tokens ? .kind : .vendor, height: 190)
+            StackedTrendChart(snapshot: snapshot, metric: metric, stack: metric == .tokens ? .kind : .vendor, height: 200)
         }
     }
 }
 
-struct VendorSplitCard: View {
+struct ModelMixCard: View {
     let snapshot: Snapshot
-    @ViewState private var byCost = false
-    @ViewState private var hovered: Vendor?
+    let more: () -> Void
 
     var body: some View {
-        let rows = snapshot.vendors
-        let total = byCost ? snapshot.totals.cost : Double(snapshot.totals.total)
-        GlassCard {
-            CardHeader(title: "来源构成", symbol: "square.stack.3d.up") {
-                Picker("口径", selection: $byCost) {
-                    Text("Token").tag(false)
-                    Text("费用").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 110)
+        let total = max(1, snapshot.totals.total)
+        GlassCard(spacing: 9) {
+            CardHeader(title: "模型与来源", symbol: "cpu", tag: "mix") {
+                Button("全部", action: more).buttonStyle(.glass).controlSize(.small)
             }
-            if rows.isEmpty {
+            // Vendor split as one segmented bar.
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    ForEach(snapshot.vendors) { v in
+                        let share = Double(v.totals.total) / Double(total)
+                        RoundedRectangle(cornerRadius: 2).fill(v.vendor.color)
+                            .frame(width: max(2, (geo.size.width - CGFloat(snapshot.vendors.count - 1) * 2) * share))
+                    }
+                }
+            }
+            .frame(height: 8)
+            HStack(spacing: 12) {
+                ForEach(snapshot.vendors) { v in
+                    HStack(spacing: 5) {
+                        Swatch(color: v.vendor.color, size: 7)
+                        Text(v.vendor.label).font(.mono(10.5))
+                        Text(Fmt.percent(Double(v.totals.total) / Double(total), digits: 0))
+                            .font(.mono(10.5)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Divider().opacity(0.4)
+            if snapshot.models.isEmpty {
                 EmptyHint()
             } else {
-                ZStack {
-                    Chart(rows) { r in
-                        let v = byCost ? r.totals.cost : Double(r.totals.total)
-                        SectorMark(angle: .value("值", v),
-                                   innerRadius: .ratio(hovered == r.vendor ? 0.6 : 0.66),
-                                   outerRadius: .ratio(hovered == r.vendor ? 1 : 0.94),
-                                   angularInset: 1.5)
-                            .cornerRadius(4)
-                            .foregroundStyle(r.vendor.color)
-                            .opacity(hovered == nil || hovered == r.vendor ? 1 : 0.35)
-                    }
-                    .animation(.spring(response: 0.35, dampingFraction: 0.75), value: hovered)
-                    .animation(.smooth(duration: 0.4), value: byCost)
-                    VStack(spacing: 1) {
-                        Text(hovered?.label ?? "缓存命中率").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                        if let h = hovered, let r = rows.first(where: { $0.vendor == h }) {
-                            let v = byCost ? r.totals.cost : Double(r.totals.total)
-                            Text(Fmt.percent(total > 0 ? v / total : 0)).font(.system(size: 19, weight: .semibold))
-                        } else {
-                            Text(Fmt.percent(snapshot.totals.hitRate)).font(.system(size: 19, weight: .semibold))
-                        }
-                    }
-                    .contentTransition(.numericText())
-                    .allowsHitTesting(false)
-                }
-                .frame(height: 128)
-
-                VStack(spacing: 2) {
-                    ForEach(rows) { r in
-                        let v = byCost ? r.totals.cost : Double(r.totals.total)
-                        HStack(spacing: 7) {
-                            Swatch(color: r.vendor.color)
-                            Text(r.vendor.label).font(.system(size: 11.5))
+                ForEach(snapshot.models.prefix(5)) { m in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Swatch(color: m.color, size: 7)
+                            Text(m.name).font(.mono(11.5, weight: .semibold)).lineLimit(1)
+                            TagLabel(text: m.vendor.label)
                             Spacer()
-                            Text(byCost ? Fmt.money(v) : Fmt.compact(v)).font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                            Text(Fmt.percent(total > 0 ? v / total : 0))
-                                .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-                                .frame(width: 44, alignment: .trailing)
+                            Text(Fmt.tokens(m.tokens)).font(.mono(11.5, weight: .semibold)).monospacedDigit()
+                            Text(m.priced ? Fmt.money(m.cost) : "未定价")
+                                .font(.mono(10.5)).foregroundStyle(.secondary)
+                                .frame(width: 70, alignment: .trailing)
                         }
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(hovered == r.vendor ? 0.07 : 0)))
-                        .onHover { hovered = $0 ? r.vendor : (hovered == r.vendor ? nil : hovered) }
+                        MeterBar(fraction: Double(m.tokens) / Double(total), color: m.color, height: 3)
                     }
                 }
             }
@@ -307,37 +283,41 @@ struct VendorSplitCard: View {
     }
 }
 
-struct TopModelsCard: View {
-    let models: [ModelRow]
-    let total: Totals
+// MARK: - Request tail & context
+
+struct RequestTailCard: View {
+    let feed: [FeedItem]
     let more: () -> Void
 
     var body: some View {
-        GlassCard {
-            CardHeader(title: "模型排行", symbol: "cpu") {
+        GlassCard(spacing: 6) {
+            CardHeader(title: "请求流", subtitle: "最新的 API 响应", symbol: "text.line.last.and.arrowtriangle.forward", tag: "tail -f") {
                 Button("全部", action: more).buttonStyle(.glass).controlSize(.small)
             }
-            if models.isEmpty {
+            if feed.isEmpty {
                 EmptyHint()
             } else {
-                VStack(spacing: 10) {
-                    ForEach(models.prefix(5)) { m in
-                        let share = total.total > 0 ? Double(m.tokens) / Double(total.total) : 0
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 7) {
-                                Swatch(color: m.color)
-                                Text(m.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                                Text(m.vendor.label).font(.system(size: 10)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Capsule().fill(Color.primary.opacity(0.06)))
-                                Spacer()
-                                Text(Fmt.tokens(m.tokens)).font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                Text(m.priced ? Fmt.money(m.cost) : "未定价")
-                                    .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-                                    .frame(width: 70, alignment: .trailing)
-                            }
-                            MeterBar(fraction: share, color: m.color, height: 4)
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
+                    GridRow {
+                        ForEach(["时间", "模型", "上下文", "输出", "命中", "费用", "项目"], id: \.self) { h in
+                            Text(h).font(.mono(9.5, weight: .medium)).foregroundStyle(.tertiary)
                         }
+                    }
+                    ForEach(feed) { r in
+                        GridRow {
+                            Text(RequestsPage.stamp(r.date).suffix(8)).foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Circle().fill(r.vendor.color).frame(width: 5, height: 5)
+                                Text(r.model).lineLimit(1)
+                            }
+                            Text(Fmt.tokens(r.prompt)).gridColumnAlignment(.trailing)
+                            Text(Fmt.tokens(r.output)).gridColumnAlignment(.trailing)
+                            Text(Fmt.percent(r.hitRate, digits: 0)).gridColumnAlignment(.trailing).foregroundStyle(.secondary)
+                            Text(RequestsPage.money(r.cost)).gridColumnAlignment(.trailing)
+                            Text(r.project).lineLimit(1).foregroundStyle(.secondary)
+                        }
+                        .font(.mono(10.5))
+                        .monospacedDigit()
                     }
                 }
             }
@@ -345,56 +325,82 @@ struct TopModelsCard: View {
     }
 }
 
-struct RecentSessionsCard: View {
-    let sessions: [SessionRow]
-    let more: () -> Void
-    @ViewState private var hovered: String?
+struct ContextCard: View {
+    let snapshot: Snapshot
 
     var body: some View {
-        GlassCard {
-            CardHeader(title: "最近会话", symbol: "bubble.left.and.text.bubble.right") {
-                Button("全部", action: more).buttonStyle(.glass).controlSize(.small)
+        let t = snapshot.totals
+        GlassCard(spacing: 8) {
+            CardHeader(title: "上下文", subtitle: "每次请求的提示长度（含缓存）", symbol: "text.alignleft", tag: "context")
+            HStack(spacing: 0) {
+                stat("AVG", Fmt.tokens(t.avgPrompt))
+                stat("P50", Fmt.tokens(snapshot.p50Prompt))
+                stat("P95", Fmt.tokens(snapshot.p95Prompt))
+                stat("MAX", Fmt.tokens(t.promptMax))
             }
-            if sessions.isEmpty {
-                EmptyHint()
-            } else {
-                VStack(spacing: 1) {
-                    ForEach(sessions.prefix(5)) { s in
-                        HStack(spacing: 8) {
-                            Image(systemName: s.vendor.symbol)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 20, height: 20)
-                                .background(Circle().fill(s.vendor.color))
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(s.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                                Text("\(s.project) · \(s.client.rawValue) · \(s.end.formatted(.relative(presentation: .named)))")
-                                    .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 1) {
-                                Text(Fmt.tokens(s.tokens)).font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                Text(Fmt.money(s.cost)).font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 6).padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(hovered == s.id ? 0.06 : 0)))
-                        .onHover { hovered = $0 ? s.id : (hovered == s.id ? nil : hovered) }
+            Chart(snapshot.contextBins) { b in
+                BarMark(x: .value("区间", b.label), y: .value("请求", b.count), width: .ratio(0.6))
+                    .foregroundStyle(Palette.accent)
+                    .cornerRadius(2)
+                    .annotation(position: .top, spacing: 2) {
+                        if b.count > 0 { Text("\(b.count)").font(.mono(9)).foregroundStyle(.secondary) }
                     }
+            }
+            .chartYAxis(.hidden)
+            .chartXAxis {
+                AxisMarks { _ in AxisValueLabel().font(.mono(8.5)) }
+            }
+            .frame(height: 112)
+        }
+    }
+
+    private func stat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(label).font(.mono(9, weight: .medium)).kerning(1).foregroundStyle(.tertiary)
+            Text(value).font(.mono(13, weight: .semibold)).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Shared
+
+struct BudgetRing: View {
+    let fraction: Double
+    let hasBudget: Bool
+
+    var body: some View {
+        let color = fraction >= 1 ? Palette.critical : (fraction >= 0.8 ? Palette.warning : Palette.accent)
+        ZStack {
+            Circle().stroke(color.opacity(0.15), lineWidth: 7)
+            Circle()
+                .trim(from: 0, to: hasBudget ? min(1, fraction) : 0)
+                .stroke(color, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: 0) {
+                if hasBudget {
+                    Text(Fmt.percent(fraction, digits: 0)).font(.mono(13, weight: .semibold))
+                    if fraction >= 0.8 {
+                        Image(systemName: fraction >= 1 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 8)).foregroundStyle(color)
+                    }
+                } else {
+                    Text("未设置").font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
         }
+        .animation(.spring(response: 0.6, dampingFraction: 0.8), value: fraction)
     }
 }
 
 struct NoDataCard: View {
     var body: some View {
-        GlassCard(padding: 36) {
+        GlassCard(padding: 32) {
             VStack(spacing: 10) {
-                Image(systemName: "tray").font(.system(size: 32)).foregroundStyle(.secondary)
-                Text("还没有找到用量记录").font(.title3.weight(.semibold))
+                Image(systemName: "tray").font(.system(size: 30)).foregroundStyle(.secondary)
+                Text("还没有找到用量记录").font(.mono(15, weight: .semibold))
                 Text("Token Lens 读取 Claude Code（~/.claude/projects）与 Codex（~/.codex/sessions）的本地记录。可以在「数据源」或设置里调整路径。")
-                    .font(.system(size: 12.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .font(.mono(11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
         }

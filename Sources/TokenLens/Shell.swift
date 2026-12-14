@@ -3,13 +3,14 @@ import UniformTypeIdentifiers
 import Charts
 
 enum Page: String, CaseIterable, Identifiable, Hashable {
-    case overview, trends, models, projects, sessions, activity, budget, sources
+    case overview, requests, trends, models, projects, sessions, activity, budget, sources
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .overview: "概览"
+        case .overview: "控制台"
+        case .requests: "请求流"
         case .trends: "趋势"
         case .models: "模型"
         case .projects: "项目"
@@ -22,7 +23,8 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
 
     var symbol: String {
         switch self {
-        case .overview: "square.grid.2x2"
+        case .overview: "gauge.with.dots.needle.33percent"
+        case .requests: "text.line.last.and.arrowtriangle.forward"
         case .trends: "chart.bar.xaxis"
         case .models: "cpu"
         case .projects: "folder"
@@ -33,7 +35,8 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    static let stats: [Page] = [.overview, .trends, .models, .projects, .sessions, .activity]
+    static let monitor: [Page] = [.overview, .requests]
+    static let analysis: [Page] = [.trends, .models, .projects, .sessions, .activity]
     static let manage: [Page] = [.budget, .sources]
 }
 
@@ -52,15 +55,18 @@ struct RootView: View {
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
         }
-        .frame(minWidth: 940, minHeight: 620)
+        .frame(minWidth: 960, minHeight: 620)
         .background(WindowBackdrop())
         .background(WindowAccessor())
+        .fontDesign(settings.codeFont ? .monospaced : .default)
+        .id(settings.codeFont)
         .preferredColorScheme(settings.theme.scheme)
     }
 
     @ViewBuilder private var detail: some View {
         switch page {
         case .overview: OverviewPage(page: $page)
+        case .requests: RequestsPage()
         case .trends: TrendsPage()
         case .models: ModelsPage()
         case .projects: ProjectsPage()
@@ -113,6 +119,7 @@ struct RootView: View {
 
         ToolbarItem(placement: .primaryAction) {
             Menu {
+                Button("导出请求流 (CSV)…") { export(store.csvRequests(), name: "TokenLens-请求") }
                 Button("导出当前会话列表 (CSV)…") { export(store.csvSessions(), name: "TokenLens-会话") }
                 Button("导出按\(store.snapshot.unit == .hour ? "小时" : "天")明细 (CSV)…") {
                     export(store.csvDaily(), name: "TokenLens-明细")
@@ -151,8 +158,13 @@ struct Sidebar: View {
 
     var body: some View {
         List(selection: Binding(get: { page }, set: { if let p = $0 { page = p } })) {
-            Section("统计") {
-                ForEach(Page.stats) { p in
+            Section("监控") {
+                ForEach(Page.monitor) { p in
+                    Label(p.title, systemImage: p.symbol).tag(p)
+                }
+            }
+            Section("分析") {
+                ForEach(Page.analysis) { p in
                     Label(p.title, systemImage: p.symbol).tag(p)
                 }
             }
@@ -175,19 +187,19 @@ struct SidebarToday: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 AppIconView().frame(width: 18, height: 18)
-                Text("今天").font(.system(size: 11.5, weight: .semibold))
+                Text("今天").font(.mono(11.5, weight: .semibold))
                 Spacer()
                 if store.isLoading { ProgressView().controlSize(.mini) }
             }
             Text(Fmt.tokens(t.total))
-                .font(.system(size: 20, weight: .semibold))
+                .font(.mono(20, weight: .semibold))
                 .contentTransition(.numericText(value: Double(t.total)))
             HStack {
                 Text("≈ " + Fmt.money(t.cost)).contentTransition(.numericText(value: t.cost))
                 Spacer()
                 Text("\(t.requests) 次")
             }
-            .font(.system(size: 11).monospacedDigit())
+            .font(.mono(11).monospacedDigit())
             .foregroundStyle(.secondary)
         }
         .padding(11)
@@ -384,7 +396,7 @@ struct StackedTrendChart: View {
         TooltipSurface {
             Text(b.date.formatted(unit == .hour ? .dateTime.month().day().hour()
                                                 : .dateTime.month().day().weekday(.abbreviated)))
-                .font(.system(size: 11, weight: .semibold))
+                .font(.mono(11, weight: .semibold))
             if keys.count > 1 {
                 ForEach(keys, id: \.name) { k in
                     let v = value(b, k)

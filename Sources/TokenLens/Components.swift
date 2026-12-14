@@ -3,14 +3,14 @@ import AppKit
 
 // MARK: - Window chrome
 
-/// Behind-window vibrancy: the desktop shows through, blurred.
+/// Behind-window vibrancy: the desktop shows through, blurred. One blur layer for the whole window.
 struct VisualEffectBackground: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .underWindowBackground
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.blendingMode = .behindWindow
-        view.state = .active
+        view.state = .followsWindowActiveState
         view.material = material
         return view
     }
@@ -35,68 +35,81 @@ struct WindowAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// Window background: vibrancy, a slow colour field, and a user-controlled tint.
+/// Window background: vibrancy, a static glow, a faint engineering grid and the user's tint. Nothing animates.
 struct WindowBackdrop: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
             VisualEffectBackground()
-            if settings.aurora { AuroraBackground() }
+            if settings.aurora {
+                ZStack {
+                    RadialGradient(colors: [Palette.accent.opacity(scheme == .dark ? 0.22 : 0.12), .clear],
+                                   center: .topTrailing, startRadius: 0, endRadius: 700)
+                    RadialGradient(colors: [Color(hex: 0xD97757).opacity(scheme == .dark ? 0.16 : 0.09), .clear],
+                                   center: .bottomLeading, startRadius: 0, endRadius: 650)
+                }
+            }
             Color(nsColor: .windowBackgroundColor).opacity(settings.tint)
+            if settings.gridBackdrop { GridPattern().allowsHitTesting(false) }
         }
         .ignoresSafeArea()
     }
 }
 
-struct AuroraBackground: View {
+/// 24 pt grid with brighter lines every 4 cells. Drawn once per size change.
+struct GridPattern: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            let w = { (speed: Double, phase: Double) -> Float in Float(sin(t * speed + phase) * 0.12) }
-            MeshGradient(
-                width: 3, height: 3,
-                points: [
-                    [0, 0], [0.5 + w(0.11, 0), 0], [1, 0],
-                    [0, 0.5 + w(0.09, 1)], [0.5 + w(0.07, 2), 0.5 + w(0.08, 3)], [1, 0.5 + w(0.1, 4)],
-                    [0, 1], [0.5 + w(0.12, 5), 1], [1, 1],
-                ],
-                colors: scheme == .dark ? Self.dark : Self.light
-            )
+        Canvas { ctx, size in
+            let step: CGFloat = 24
+            let minor = Color.primary.opacity(scheme == .dark ? 0.035 : 0.04)
+            let major = Color.primary.opacity(scheme == .dark ? 0.06 : 0.065)
+            var x: CGFloat = 0, i = 0
+            while x <= size.width {
+                ctx.fill(Path(CGRect(x: x, y: 0, width: 0.5, height: size.height)), with: .color(i % 4 == 0 ? major : minor))
+                x += step; i += 1
+            }
+            var y: CGFloat = 0; i = 0
+            while y <= size.height {
+                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 0.5)), with: .color(i % 4 == 0 ? major : minor))
+                y += step; i += 1
+            }
         }
-        .opacity(scheme == .dark ? 0.55 : 0.42)
     }
-
-    private static let light: [Color] = [
-        Color(hex: 0xF6C9B4), Color(hex: 0xE9E4FF), Color(hex: 0xCFE3FF),
-        Color(hex: 0xFFE7D6), Color(hex: 0xF4F1FF), Color(hex: 0xD8F1EA),
-        Color(hex: 0xD9E6FF), Color(hex: 0xFBE3EE), Color(hex: 0xF7D8C6),
-    ]
-    private static let dark: [Color] = [
-        Color(hex: 0x4A2416), Color(hex: 0x1C1838), Color(hex: 0x0E2244),
-        Color(hex: 0x24123A), Color(hex: 0x101018), Color(hex: 0x0D2A26),
-        Color(hex: 0x0F1E3D), Color(hex: 0x2E1430), Color(hex: 0x3D1E12),
-    ]
 }
 
-// MARK: - Cards
+// MARK: - Panels
 
+/// Content panel. By default a light translucent fill with a hairline edge (cheap to composite);
+/// with "Liquid Glass 面板" on, real glass.
 struct GlassCard<Content: View>: View {
-    var padding: CGFloat = 16
-    var spacing: CGFloat = 12
+    var padding: CGFloat = 14
+    var spacing: CGFloat = 10
     @ViewBuilder var content: Content
-    @ViewState private var hovering = false
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: spacing) { content }
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let panel = VStack(alignment: .leading, spacing: spacing) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .shadow(color: .black.opacity(hovering ? 0.10 : 0.04), radius: hovering ? 16 : 8, y: hovering ? 6 : 3)
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: hovering)
-            .onHover { hovering = $0 }
+        if settings.glassPanels {
+            panel.glassEffect(.regular, in: shape)
+        } else {
+            panel
+                .background(Color(nsColor: .controlBackgroundColor).opacity(scheme == .dark ? 0.45 : 0.62), in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(scheme == .dark ? 0.14 : 0.7),
+                                                Color.primary.opacity(scheme == .dark ? 0.06 : 0.08)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.75)
+                )
+        }
     }
 }
 
@@ -104,20 +117,26 @@ struct CardHeader<Accessory: View>: View {
     let title: String
     var subtitle: String? = nil
     var symbol: String? = nil
+    var tag: String? = nil
     @ViewBuilder var accessory: Accessory
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             if let symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.accent)
+                    .frame(width: 15)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 13.5, weight: .semibold))
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text(title).font(.mono(12.5, weight: .semibold))
+                    if let tag {
+                        Text(tag.uppercased()).font(.mono(9, weight: .medium)).kerning(1.2).foregroundStyle(.tertiary)
+                    }
+                }
                 if let subtitle {
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(subtitle).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -127,8 +146,8 @@ struct CardHeader<Accessory: View>: View {
 }
 
 extension CardHeader where Accessory == EmptyView {
-    init(title: String, subtitle: String? = nil, symbol: String? = nil) {
-        self.init(title: title, subtitle: subtitle, symbol: symbol) { EmptyView() }
+    init(title: String, subtitle: String? = nil, symbol: String? = nil, tag: String? = nil) {
+        self.init(title: title, subtitle: subtitle, symbol: symbol, tag: tag) { EmptyView() }
     }
 }
 
@@ -142,32 +161,70 @@ struct StatTile: View {
     var symbol: String? = nil
 
     var body: some View {
-        GlassCard(padding: 13, spacing: 5) {
+        GlassCard(padding: 12, spacing: 4) {
             HStack(spacing: 6) {
-                if let color { Swatch(color: color, size: 8) }
+                if let color { Swatch(color: color, size: 7) }
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    Image(systemName: symbol).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
                 }
-                Text(label).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                Text(label).font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
             }
             Text(value)
-                .font(.system(size: 21, weight: .semibold))
+                .font(.mono(19, weight: .semibold))
                 .contentTransition(.numericText(value: numeric))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             if let caption {
-                Text(caption).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                Text(caption).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
             }
+        }
+    }
+}
+
+/// One `key ........ value  note` line of a console-style readout.
+struct ReadoutRow: View {
+    let key: String
+    let value: String
+    var note: String? = nil
+    var color: Color? = nil
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let color { Swatch(color: color, size: 7) } else { Color.clear.frame(width: 7, height: 7) }
+            Text(key).font(.mono(11)).foregroundStyle(.secondary)
+            DottedLeader()
+            Text(value).font(.mono(12, weight: .semibold)).monospacedDigit()
+            if let note {
+                Text(note).font(.mono(10)).foregroundStyle(.tertiary).frame(width: 74, alignment: .trailing).lineLimit(1)
+            }
+        }
+    }
+}
+
+struct DottedLeader: View {
+    var body: some View {
+        Line()
+            .stroke(Color.primary.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [1, 3]))
+            .frame(height: 1)
+            .frame(maxWidth: .infinity)
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            return p
         }
     }
 }
 
 struct Swatch: View {
     let color: Color
-    var size: CGFloat = 9
+    var size: CGFloat = 8
 
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+        RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
             .fill(color)
             .frame(width: size, height: size)
     }
@@ -183,40 +240,74 @@ struct DeltaChip: View {
             if let previous, previous > 0 {
                 let change = (current - previous) / previous
                 HStack(spacing: 4) {
-                    Image(systemName: change >= 0 ? "arrow.up.right" : "arrow.down.right")
-                        .font(.system(size: 9, weight: .bold))
+                    Text(change >= 0 ? "▲" : "▼").font(.mono(8))
                     Text(Fmt.percent(abs(change), digits: abs(change) >= 10 ? 0 : 1))
-                        .contentTransition(.numericText(value: change))
-                    Text("较上一周期").foregroundStyle(.secondary)
+                    Text("vs 上一周期").foregroundStyle(.secondary)
                 }
             } else if previous != nil {
                 Text("上一周期无数据").foregroundStyle(.secondary)
             }
         }
-        .font(.system(size: 11, weight: .medium))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .glassEffect(.regular, in: Capsule())
+        .font(.mono(10.5, weight: .medium))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
     }
 }
 
 struct MeterBar: View {
     let fraction: Double
     let color: Color
-    var height: CGFloat = 5
-    @ViewState private var shown = false
+    var height: CGFloat = 4
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(color.opacity(0.15))
-                Capsule().fill(color)
-                    .frame(width: max(height, geo.size.width * min(1, shown ? fraction : 0)))
+                Capsule().fill(color).frame(width: max(height, geo.size.width * min(1, max(0, fraction))))
             }
         }
         .frame(height: height)
-        .onAppear { withAnimation(.spring(response: 0.9, dampingFraction: 0.85).delay(0.2)) { shown = true } }
-        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: fraction)
+    }
+}
+
+/// Status light. Static: a pulsing dot would keep the window redrawing.
+struct StatusDot: View {
+    let active: Bool
+
+    var body: some View {
+        Circle()
+            .fill(active ? Color(hex: 0x0ca30c) : Palette.other)
+            .frame(width: 7, height: 7)
+            .overlay(Circle().stroke((active ? Color(hex: 0x0ca30c) : Palette.other).opacity(0.3), lineWidth: 3))
+    }
+}
+
+/// Minimal line sparkline drawn in a Canvas, for the per-minute pulse.
+struct Sparkline: View {
+    let values: [Int]
+    var color: Color = Palette.accent
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard values.count > 1, let peak = values.max(), peak > 0 else {
+                ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(color.opacity(0.3)))
+                return
+            }
+            let stepX = size.width / CGFloat(values.count - 1)
+            var line = Path()
+            for (i, v) in values.enumerated() {
+                let p = CGPoint(x: CGFloat(i) * stepX, y: size.height - 1 - (size.height - 2) * CGFloat(v) / CGFloat(peak))
+                if i == 0 { line.move(to: p) } else { line.addLine(to: p) }
+            }
+            var area = line
+            area.addLine(to: CGPoint(x: size.width, y: size.height))
+            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.closeSubpath()
+            ctx.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.25), color.opacity(0.02)]),
+                                                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        }
     }
 }
 
@@ -227,10 +318,9 @@ struct TooltipSurface<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) { content }
             .padding(10)
-            .frame(minWidth: 150, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+            .frame(minWidth: 160, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75))
     }
 }
 
@@ -241,12 +331,12 @@ struct TooltipRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if let color { Swatch(color: color, size: 8) } else { Color.clear.frame(width: 8, height: 8) }
+            if let color { Swatch(color: color, size: 7) } else { Color.clear.frame(width: 7, height: 7) }
             Text(label).foregroundStyle(.secondary)
             Spacer(minLength: 12)
             Text(value).monospacedDigit().fontWeight(.medium)
         }
-        .font(.system(size: 11))
+        .font(.mono(10.5))
     }
 }
 
@@ -257,8 +347,8 @@ struct LegendRow: View {
         HStack(spacing: 12) {
             ForEach(items, id: \.0) { item in
                 HStack(spacing: 5) {
-                    Swatch(color: item.1, size: 8)
-                    Text(item.0).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Swatch(color: item.1, size: 7)
+                    Text(item.0).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -269,15 +359,33 @@ struct EmptyHint: View {
     var text = "这个时间段没有用量"
     var body: some View {
         Text(text)
-            .font(.system(size: 12))
+            .font(.mono(11.5))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: 60)
     }
 }
 
+/// Small bordered tag, e.g. a vendor or branch name.
+struct TagLabel: View {
+    let text: String
+    var color: Color? = nil
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let color { Circle().fill(color).frame(width: 5, height: 5) }
+            Text(text).lineLimit(1)
+        }
+        .font(.mono(9.5, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
+    }
+}
+
 // MARK: - Motion
 
-/// Staggered entrance: rise, unblur, fade.
+/// Entrance: rise and fade (no blur pass).
 struct Reveal: ViewModifier {
     let index: Int
     @ViewState private var shown = false
@@ -285,12 +393,9 @@ struct Reveal: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 16)
-            .blur(radius: shown ? 0 : 8)
+            .offset(y: shown ? 0 : 10)
             .onAppear {
-                withAnimation(.spring(response: 0.65, dampingFraction: 0.84).delay(0.04 + Double(index) * 0.05)) {
-                    shown = true
-                }
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.86).delay(Double(index) * 0.04)) { shown = true }
             }
     }
 }

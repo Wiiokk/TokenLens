@@ -66,6 +66,18 @@ struct PriceBook: Sendable {
         return convert(amount, from: r.currency)
     }
 
+    /// Money the cache saved on this request: cache reads billed at the cache price instead of the input price.
+    func savings(_ e: UsageEvent) -> Double {
+        guard e.cacheRead > 0, let r = rule(for: e.model) else { return 0 }
+        let long = r.longThreshold.map { e.promptSize > $0 } ?? false
+        let pin = long ? (r.longInput ?? r.input) : r.input
+        let pread = long ? (r.longCacheRead ?? r.cacheRead) : r.cacheRead
+        var amount = Double(e.cacheRead) * max(0, pin - pread) / 1_000_000
+        if e.fast { amount *= 2 }
+        if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { amount *= f }
+        return convert(amount, from: r.currency)
+    }
+
     func convert(_ amount: Double, from currency: Currency) -> Double {
         if currency == display { return amount }
         return currency == .usd ? amount * usdToCny : amount / max(usdToCny, 0.0001)

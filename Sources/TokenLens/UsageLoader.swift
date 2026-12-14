@@ -1,12 +1,28 @@
 import Foundation
+import CoreServices
 
-/// Everything parsed out of one transcript file.
+/// Codex parse state that has to survive between incremental reads of the same file.
+struct CodexState: Sendable {
+    var sessionId: String?
+    var cwd: String?
+    var model = "gpt-unknown"
+    var firstModel: String?
+    var providerHint: Vendor = .openai
+}
+
+/// Everything parsed out of one transcript file. Transcripts are append-only JSONL,
+/// so a grown file is read from `offset` (the end of the last complete line) instead of from the start.
 struct FileParse: Sendable {
-    let modified: Date
-    let size: Int
+    var modified: Date
+    var size: Int
+    var offset = 0
     var events: [(key: String, event: UsageEvent)] = []
+    /// Codex running-total events, used only when the file has no per-response records.
+    var fallback: [(key: String, event: UsageEvent)] = []
+    var hasRecords = false
     var titles: [String: String] = [:]
     var prompts: [String: String] = [:]
+    var codex: CodexState?
 }
 
 struct SourceStatus: Sendable, Identifiable {
@@ -21,12 +37,16 @@ struct SourceStatus: Sendable, Identifiable {
     var id: String { client.rawValue }
 }
 
-struct LoadConfig: Sendable {
+struct LoadConfig: Sendable, Equatable {
     var claudeEnabled: Bool
     var claudePath: String
     var codexEnabled: Bool
     var codexPath: String
     var codexArchived: Bool
+
+    var watchedPaths: [String] {
+        (claudeEnabled ? [claudePath] : []) + (codexEnabled ? [codexPath + "/sessions"] : [])
+    }
 }
 
 struct LoadResult: Sendable {
@@ -34,61 +54,51 @@ struct LoadResult: Sendable {
     var metas: [String: SessionMeta]
     var cache: [String: FileParse]
     var sources: [SourceStatus]
+    /// Cheap fingerprint of the merged data; unchanged means nothing to redraw.
+    var signature: String
 }
 
 /// Reads Claude Code (~/.claude/projects/**/*.jsonl) and Codex (~/.codex/sessions, archived_sessions) transcripts.
-/// Unchanged files are served from `cache`, so periodic refreshes are cheap.
 enum UsageLoader {
     static func load(config: LoadConfig, cache old: [String: FileParse]) -> LoadResult {
         var cache: [String: FileParse] = [:]
-        var sources: [SourceStatus] = []
-        var fileOwner: [String: Client] = [:]
+        var owner: [String: Client] = [:]
 
-        // Claude Code
         var claude = SourceStatus(client: .claudeCode, root: config.claudePath, enabled: config.claudeEnabled)
+        var codex = SourceStatus(client: .codex, root: config.codexPath, enabled: config.codexEnabled)
+        var codexTitles: [String: String] = [:]
+        var targets: [(url: URL, modified: Date, size: Int, kind: Client)] = []
+
         if config.claudeEnabled {
             let root = URL(fileURLWithPath: config.claudePath, isDirectory: true)
             claude.exists = FileManager.default.fileExists(atPath: root.path)
-            for (url, modified, size) in files(under: root, suffixes: [".jsonl"]) {
-                fileOwner[url.path] = .claudeCode
-                if let hit = old[url.path], hit.modified == modified, hit.size == size {
-                    cache[url.path] = hit
-                } else if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
-                    cache[url.path] = ClaudeParser.parse(data, path: url.path, modified: modified, size: size)
-                }
-            }
+            targets += files(under: root, suffixes: [".jsonl"]).map { ($0.0, $0.1, $0.2, Client.claudeCode) }
         }
-
-        // Codex
-        var codex = SourceStatus(client: .codex, root: config.codexPath, enabled: config.codexEnabled)
-        var codexTitles: [String: String] = [:]
+        let zstd = config.codexArchived ? Zstd.binary : nil
         if config.codexEnabled {
             let root = URL(fileURLWithPath: config.codexPath, isDirectory: true)
             codex.exists = FileManager.default.fileExists(atPath: root.appending(path: "sessions").path)
             codexTitles = CodexParser.threadNames(root.appending(path: "session_index.jsonl"))
-            let zstd = config.codexArchived ? Zstd.binary : nil
-            var targets = files(under: root.appending(path: "sessions"), suffixes: [".jsonl"])
-            targets += files(under: root.appending(path: "archived_sessions"),
-                             suffixes: zstd == nil ? [".jsonl"] : [".jsonl", ".jsonl.zst"])
-            if config.codexArchived && zstd == nil {
-                codex.note = "未找到 zstd，已跳过压缩的归档会话"
-            }
-            for (url, modified, size) in targets {
-                fileOwner[url.path] = .codex
-                if let hit = old[url.path], hit.modified == modified, hit.size == size {
-                    cache[url.path] = hit
-                    continue
-                }
-                let data: Data?
-                if url.path.hasSuffix(".zst"), let zstd {
-                    data = Zstd.decompress(url, binary: zstd)
-                } else {
-                    data = try? Data(contentsOf: url, options: .mappedIfSafe)
-                }
-                if let data {
-                    cache[url.path] = CodexParser.parse(data, path: url.path, modified: modified, size: size)
-                }
-            }
+            var found = files(under: root.appending(path: "sessions"), suffixes: [".jsonl"])
+            found += files(under: root.appending(path: "archived_sessions"),
+                           suffixes: zstd == nil ? [".jsonl"] : [".jsonl", ".jsonl.zst"])
+            if config.codexArchived && zstd == nil { codex.note = "未找到 zstd，已跳过压缩的归档会话" }
+            targets += found.map { ($0.0, $0.1, $0.2, Client.codex) }
+        }
+        for t in targets { owner[t.url.path] = t.kind }
+
+        // Files are independent: parse them across cores.
+        var parsed = [FileParse?](repeating: nil, count: targets.count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: targets.count) { i in
+            let t = targets[i]
+            let p = refresh(t.url, modified: t.modified, size: t.size, old: old[t.url.path], kind: t.kind, zstd: zstd)
+            lock.lock()
+            parsed[i] = p
+            lock.unlock()
+        }
+        for (i, t) in targets.enumerated() {
+            if let p = parsed[i] { cache[t.url.path] = p }
         }
 
         // Merge: the same API response can be logged on several lines (and files), count it once.
@@ -96,11 +106,22 @@ enum UsageLoader {
         var events: [UsageEvent] = []
         var metas: [String: SessionMeta] = [:]
         var perClient: [Client: (files: Int, events: Int, latest: Date?)] = [:]
-        for (path, file) in cache {
-            let client = fileOwner[path] ?? .claudeCode
+        for path in cache.keys.sorted() {
+            let file = cache[path]!
+            let client = owner[path] ?? .claudeCode
             var stat = perClient[client] ?? (0, 0, nil)
             stat.files += 1
-            for (key, event) in file.events where seen.insert(key).inserted {
+            let rows = client == .codex && !file.hasRecords ? file.fallback : file.events
+            let firstModel = file.codex?.firstModel
+            for (key, raw) in rows where seen.insert(key).inserted {
+                var event = raw
+                // Codex records logged before the first turn_context belong to the file's first model.
+                if event.model == "gpt-unknown", let firstModel {
+                    event = UsageEvent(date: raw.date, sessionId: raw.sessionId, project: raw.project, model: firstModel,
+                                       vendor: Vendor.detect(model: firstModel, hint: file.codex?.providerHint),
+                                       client: .codex, input: raw.input, output: raw.output, write5m: raw.write5m,
+                                       write1h: raw.write1h, cacheRead: raw.cacheRead, fast: raw.fast)
+                }
                 events.append(event)
                 stat.events += 1
                 stat.latest = max(stat.latest ?? event.date, event.date)
@@ -115,6 +136,7 @@ enum UsageLoader {
         for (sid, title) in codexTitles { metas[sid, default: SessionMeta()].title = title }
         events.sort { $0.date < $1.date }
 
+        var sources: [SourceStatus] = []
         for var s in [claude, codex] {
             if let stat = perClient[s.client] {
                 s.files = stat.files
@@ -123,7 +145,57 @@ enum UsageLoader {
             }
             sources.append(s)
         }
-        return LoadResult(events: events, metas: metas, cache: cache, sources: sources)
+        let signature = "\(events.count)|\(events.last?.date.timeIntervalSince1970 ?? 0)|\(metas.count)|\(cache.count)"
+        return LoadResult(events: events, metas: metas, cache: cache, sources: sources, signature: signature)
+    }
+
+    /// Reuses, extends or re-reads one file's parse.
+    private static func refresh(_ url: URL, modified: Date, size: Int, old: FileParse?, kind: Client,
+                                zstd: String?) -> FileParse? {
+        if let old, old.modified == modified, old.size == size { return old }
+        let compressed = url.path.hasSuffix(".zst")
+
+        if !compressed, var p = old, size > p.size, p.offset > 0, p.offset <= size {
+            p.modified = modified
+            p.size = size
+            if let chunk = readTail(url, from: p.offset) { consume(chunk, into: &p, kind: kind) }
+            return p
+        }
+
+        var p = FileParse(modified: modified, size: size)
+        if kind == .codex { p.codex = CodexState() }
+        let data: Data?
+        if compressed, let zstd {
+            data = Zstd.decompress(url, binary: zstd)
+        } else {
+            data = try? Data(contentsOf: url, options: .mappedIfSafe)
+        }
+        guard let data else { return old }
+        consume(data, into: &p, kind: kind)
+        if compressed { p.offset = 0 }
+        return p
+    }
+
+    /// Parses only complete lines, so a half-written last line is picked up on the next read.
+    private static func consume(_ data: Data, into p: inout FileParse, kind: Client) {
+        guard let lastNewline = data.lastIndex(of: 0x0A) else { return }
+        let complete = data[data.startIndex...lastNewline]
+        switch kind {
+        case .claudeCode: ClaudeParser.parse(complete, into: &p)
+        case .codex: CodexParser.parse(complete, into: &p)
+        }
+        p.offset += complete.count
+    }
+
+    private static func readTail(_ url: URL, from offset: Int) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        do {
+            try handle.seek(toOffset: UInt64(offset))
+            return try handle.readToEnd()
+        } catch {
+            return nil
+        }
     }
 
     private static func files(under root: URL, suffixes: [String]) -> [(URL, Date, Int)] {
@@ -168,15 +240,14 @@ enum ClaudeParser {
     private static let userMark = Data(#""type":"user""#.utf8)
     private static let toolResultMark = Data(#""tool_result""#.utf8)
 
-    static func parse(_ data: Data, path: String, modified: Date, size: Int) -> FileParse {
-        var out = FileParse(modified: modified, size: size)
+    static func parse(_ data: Data, into out: inout FileParse) {
         let (isoFrac, iso) = UsageLoader.makeISO()
 
         for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
-            let isAssistant = line.range(of: assistantMark) != nil && line.range(of: usageMark) != nil
-            let isTitle = !isAssistant && line.range(of: titleMark) != nil
-            let isUser = !isAssistant && !isTitle && line.range(of: userMark) != nil
-                && line.range(of: toolResultMark) == nil
+            let isAssistant = line.has(assistantMark) && line.has(usageMark)
+            let isTitle = !isAssistant && line.has(titleMark)
+            let isUser = !isAssistant && !isTitle && line.has(userMark)
+                && !line.has(toolResultMark)
             guard isAssistant || isTitle || isUser,
                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let sid = obj["sessionId"] as? String
@@ -216,17 +287,18 @@ enum ClaudeParser {
             if let split = usage["cache_creation"] as? [String: Any] {
                 write1h = min(write, split["ephemeral_1h_input_tokens"] as? Int ?? 0)
             }
+            let branch = (obj["gitBranch"] as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 }
 
-            let event = UsageEvent(
+            var event = UsageEvent(
                 date: date, sessionId: sid, project: UsageLoader.projectName(cwd: obj["cwd"] as? String),
                 model: model, vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
                 input: input, output: output, write5m: write - write1h, write1h: write1h, cacheRead: read,
                 fast: (usage["speed"] as? String) == "fast"
             )
+            event.branch = branch
             let key = "cc|\(msg["id"] as? String ?? UUID().uuidString)|\(obj["requestId"] as? String ?? "")"
             out.events.append((key, event))
         }
-        return out
     }
 }
 
@@ -239,17 +311,10 @@ enum CodexParser {
     private static let metaMark = Data(#""session_meta""#.utf8)
     private static let userMark = Data(#""role":"user""#.utf8)
 
-    static func parse(_ data: Data, path: String, modified: Date, size: Int) -> FileParse {
-        var out = FileParse(modified: modified, size: size)
+    static func parse(_ data: Data, into out: inout FileParse) {
         let (isoFrac, iso) = UsageLoader.makeISO()
-
-        var sessionId: String?
-        var cwd: String?
-        var model = "gpt-unknown"
-        var firstModel: String?
-        var providerHint: Vendor = .openai
-        var fallback: [(key: String, event: UsageEvent)] = []
-        var hasRecords = false
+        var st = out.codex ?? CodexState()
+        defer { out.codex = st }
 
         func usageEvent(_ u: [String: Any], date: Date, sid: String) -> UsageEvent? {
             let input = u["input_tokens"] as? Int ?? 0
@@ -258,19 +323,19 @@ enum CodexParser {
             let output = u["output_tokens"] as? Int ?? 0
             guard input + output > 0 else { return nil }
             return UsageEvent(
-                date: date, sessionId: sid, project: UsageLoader.projectName(cwd: cwd), model: model,
-                vendor: Vendor.detect(model: model, hint: providerHint), client: .codex,
+                date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: st.model,
+                vendor: Vendor.detect(model: st.model, hint: st.providerHint), client: .codex,
                 input: max(0, input - cached - write), output: output, write5m: write, write1h: 0,
                 cacheRead: cached, fast: false
             )
         }
 
         for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
-            let isRecord = line.range(of: recordMark) != nil
-            let isCount = !isRecord && line.range(of: countMark) != nil
-            let isContext = !isRecord && !isCount && line.range(of: contextMark) != nil
-            let isMeta = !isRecord && !isCount && !isContext && line.range(of: metaMark) != nil
-            let isUser = !isRecord && !isCount && !isContext && !isMeta && line.range(of: userMark) != nil
+            let isRecord = line.has(recordMark)
+            let isCount = !isRecord && line.has(countMark)
+            let isContext = !isRecord && !isCount && line.has(contextMark)
+            let isMeta = !isRecord && !isCount && !isContext && line.has(metaMark)
+            let isUser = !isRecord && !isCount && !isContext && !isMeta && line.has(userMark)
             guard isRecord || isCount || isContext || isMeta || isUser,
                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let payload = obj["payload"] as? [String: Any]
@@ -279,58 +344,46 @@ enum CodexParser {
 
             if type == "session_meta" {
                 // Forked files repeat the parent's meta after their own; the first one is this file's.
-                if sessionId == nil { sessionId = payload["id"] as? String ?? payload["session_id"] as? String }
-                if cwd == nil { cwd = payload["cwd"] as? String }
+                if st.sessionId == nil { st.sessionId = payload["id"] as? String ?? payload["session_id"] as? String }
+                if st.cwd == nil { st.cwd = payload["cwd"] as? String }
                 if let p = payload["model_provider"] as? String {
-                    providerHint = p.lowercased().contains("deepseek") ? .deepseek : (p == "openai" ? .openai : .other)
+                    st.providerHint = p.lowercased().contains("deepseek") ? .deepseek : (p == "openai" ? .openai : .other)
                 }
                 continue
             }
             if type == "turn_context" {
                 if let m = payload["model"] as? String, !m.isEmpty {
-                    model = m
-                    if firstModel == nil { firstModel = m }
+                    st.model = m
+                    if st.firstModel == nil { st.firstModel = m }
                 }
-                if let c = payload["cwd"] as? String { cwd = c }
+                if let c = payload["cwd"] as? String { st.cwd = c }
                 continue
             }
             guard let ts = obj["timestamp"] as? String, let date = isoFrac.date(from: ts) ?? iso.date(from: ts) else { continue }
 
             if type == "token_usage_record" {
-                hasRecords = true
+                out.hasRecords = true
                 guard let u = payload["usage"] as? [String: Any],
-                      let sid = payload["session_id"] as? String ?? payload["thread_id"] as? String ?? sessionId,
+                      let sid = payload["session_id"] as? String ?? payload["thread_id"] as? String ?? st.sessionId,
                       let event = usageEvent(u, date: date, sid: sid)
                 else { continue }
-                let rid = payload["response_id"] as? String ?? "\(path)#\(obj["ordinal"] ?? UUID().uuidString)"
+                let rid = payload["response_id"] as? String ?? "\(sid)#\(obj["ordinal"] ?? UUID().uuidString)"
                 out.events.append(("cx|" + rid, event))
             } else if isCount, payload["type"] as? String == "token_count",
                       let info = payload["info"] as? [String: Any],
                       let last = info["last_token_usage"] as? [String: Any],
                       let total = info["total_token_usage"] as? [String: Any],
-                      let sid = sessionId,
+                      let sid = st.sessionId,
                       let event = usageEvent(last, date: date, sid: sid) {
                 // Older Codex builds only log running totals; key on the total so repeats collapse.
-                fallback.append(("cxt|\(sid)|\(total["total_tokens"] as? Int ?? 0)", event))
-            } else if type == "response_item", let sid = sessionId, out.prompts[sid] == nil,
+                out.fallback.append(("cxt|\(sid)|\(total["total_tokens"] as? Int ?? 0)", event))
+            } else if type == "response_item", let sid = st.sessionId, out.prompts[sid] == nil,
                       payload["type"] as? String == "message", payload["role"] as? String == "user",
                       let content = payload["content"] as? [[String: Any]] {
                 let text = content.first { ($0["type"] as? String)?.hasSuffix("text") == true }?["text"] as? String
                 if let p = UsageLoader.cleanPrompt(text) { out.prompts[sid] = p }
             }
         }
-        if !hasRecords { out.events = fallback }
-        // Records logged before the first turn_context (e.g. in forked files) belong to the file's first model.
-        if let firstModel {
-            out.events = out.events.map { key, e in
-                guard e.model == "gpt-unknown" else { return (key, e) }
-                return (key, UsageEvent(date: e.date, sessionId: e.sessionId, project: e.project, model: firstModel,
-                                        vendor: Vendor.detect(model: firstModel, hint: providerHint), client: .codex,
-                                        input: e.input, output: e.output, write5m: e.write5m, write1h: e.write1h,
-                                        cacheRead: e.cacheRead, fast: e.fast))
-            }
-        }
-        return out
     }
 
     /// session_index.jsonl: one line per rename, the last one wins.
@@ -365,5 +418,51 @@ enum Zstd {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return process.terminationStatus == 0 ? data : nil
+    }
+}
+
+extension Data {
+    /// Substring test via memmem; much faster than `range(of:)` for scanning large transcripts.
+    func has(_ needle: Data) -> Bool {
+        withUnsafeBytes { hay in
+            needle.withUnsafeBytes { n in
+                memmem(hay.baseAddress, hay.count, n.baseAddress, n.count) != nil
+            }
+        }
+    }
+}
+
+// MARK: - File-system watching
+
+/// FSEvents on the transcript folders, so new requests show up within seconds without polling.
+final class DirectoryWatcher: @unchecked Sendable {
+    private var stream: FSEventStreamRef?
+    private let onChange: @Sendable () -> Void
+
+    init(paths: [String], latency: TimeInterval = 2.0, onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+        let existing = paths.filter { FileManager.default.fileExists(atPath: $0) }
+        guard !existing.isEmpty else { return }
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                           retain: nil, release: nil, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+            guard let info else { return }
+            Unmanaged<DirectoryWatcher>.fromOpaque(info).takeUnretainedValue().onChange()
+        }
+        stream = FSEventStreamCreate(nil, callback, &context, existing as CFArray,
+                                     FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency,
+                                     FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer))
+        if let stream {
+            FSEventStreamSetDispatchQueue(stream, DispatchQueue.global(qos: .utility))
+            FSEventStreamStart(stream)
+        }
+    }
+
+    deinit {
+        if let stream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+        }
     }
 }

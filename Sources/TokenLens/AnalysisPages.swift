@@ -74,7 +74,7 @@ struct CumulativeCard: View {
         GlassCard {
             CardHeader(title: title, subtitle: "区间内逐步累加", symbol: symbol) {
                 Text(format(selected?.1 ?? last))
-                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                    .font(.mono(15, weight: .semibold).monospacedDigit())
                     .contentTransition(.numericText())
             }
             Chart {
@@ -157,7 +157,7 @@ struct ModelsPage: View {
                             .cornerRadius(3)
                             .annotation(position: .trailing, spacing: 6) {
                                 Text("\(Fmt.tokens(m.tokens)) · \(m.priced ? Fmt.money(m.cost) : "未定价")")
-                                    .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary)
+                                    .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
                             }
                     }
                     .chartXAxis {
@@ -179,7 +179,7 @@ struct ModelsPage: View {
                             Swatch(color: m.color)
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(m.name).fontWeight(.medium)
-                                Text(m.model).font(.system(size: 10).monospaced()).foregroundStyle(.secondary)
+                                Text(m.model).font(.mono(10).monospaced()).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -197,7 +197,7 @@ struct ModelsPage: View {
                     .width(80)
                     TableColumn("计价") { m in
                         Text(m.priceNote ?? (m.priced ? "官方单价" : "在设置中添加价格"))
-                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                            .font(.mono(11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .width(min: 100, ideal: 160)
                 }
@@ -231,7 +231,7 @@ struct ProjectsPage: View {
                             .cornerRadius(3)
                             .annotation(position: .trailing, spacing: 6) {
                                 Text("\(Fmt.tokens(p.tokens)) · \(Fmt.money(p.cost))")
-                                    .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary)
+                                    .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
                             }
                     }
                     .chartXAxis {
@@ -297,7 +297,7 @@ struct SessionsPage: View {
                 .frame(width: 260)
                 Spacer()
                 Text("\(rows.count) 个会话 · \(Fmt.tokens(rows.reduce(0) { $0 + $1.tokens })) · \(Fmt.money(rows.reduce(0) { $0 + $1.cost }))")
-                    .font(.system(size: 11.5).monospacedDigit())
+                    .font(.mono(11.5).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             GlassCard(padding: 10) {
@@ -305,12 +305,12 @@ struct SessionsPage: View {
                     TableColumn("会话", value: \.title) { s in
                         HStack(spacing: 7) {
                             Image(systemName: s.vendor.symbol)
-                                .font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                                .font(.mono(9, weight: .semibold)).foregroundStyle(.white)
                                 .frame(width: 18, height: 18)
                                 .background(Circle().fill(s.vendor.color))
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(s.title).fontWeight(.medium).lineLimit(1)
-                                Text(s.models.joined(separator: " · ")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                                Text(s.models.joined(separator: " · ")).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
                     }
@@ -380,10 +380,10 @@ struct SessionInspector: View {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(row.vendor.label + " · " + row.client.rawValue, systemImage: row.vendor.symbol)
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                    Text(row.title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                        .font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
+                    Text(row.title).font(.mono(15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                     Text("\(row.project) · \(row.start.formatted(.dateTime.month().day().hour().minute())) 起 · \(Fmt.duration(row.duration))")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.mono(11)).foregroundStyle(.secondary)
                 }
 
                 HStack(spacing: 10) {
@@ -394,7 +394,7 @@ struct SessionInspector: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Token 构成").font(.system(size: 12, weight: .semibold))
+                    Text("Token 构成").font(.mono(12, weight: .semibold))
                     GeometryReader { geo in
                         HStack(spacing: 2) {
                             ForEach(TokenKind.allCases) { k in
@@ -410,15 +410,15 @@ struct SessionInspector: View {
                     ForEach(TokenKind.allCases) { k in
                         HStack {
                             Swatch(color: k.color, size: 8)
-                            Text(k.label).font(.system(size: 11))
+                            Text(k.label).font(.mono(11))
                             Spacer()
-                            Text(Fmt.tokens(row.totals.value(k))).font(.system(size: 11, weight: .medium).monospacedDigit())
+                            Text(Fmt.tokens(row.totals.value(k))).font(.mono(11, weight: .medium).monospacedDigit())
                         }
                     }
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("每次请求的 Token").font(.system(size: 12, weight: .semibold))
+                    Text("每次请求的 Token").font(.mono(12, weight: .semibold))
                     Chart(requests.indices, id: \.self) { i in
                         let e = requests[i].event
                         BarMark(x: .value("时间", e.date), y: .value("Token", e.total), width: .fixed(3))
@@ -439,9 +439,9 @@ struct SessionInspector: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("模型").font(.system(size: 12, weight: .semibold))
+                    Text("模型").font(.mono(12, weight: .semibold))
                     ForEach(row.models, id: \.self) { m in
-                        Text(m).font(.system(size: 11)).padding(.horizontal, 7).padding(.vertical, 2)
+                        Text(m).font(.mono(11)).padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
                 }
@@ -466,8 +466,8 @@ struct SessionInspector: View {
 
     private func inspectorStat(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 13, weight: .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            Text(label).font(.mono(10)).foregroundStyle(.secondary)
+            Text(value).font(.mono(13, weight: .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -519,49 +519,23 @@ struct ActivityPage: View {
                         }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 180)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(0..<7, id: \.self) { d in
-                            HStack(spacing: 3) {
-                                Text(weekdays[d]).font(.system(size: 10.5)).foregroundStyle(.secondary).frame(width: 18)
-                                ForEach(0..<24, id: \.self) { h in
-                                    let cell = cells.isEmpty ? HeatCell(weekday: d, hour: h) : cells[d * 24 + h]
-                                    let v = metric.value(cell)
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * sqrt(v / peak)))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 24)
-                                        .scaleEffect(hovered?.id == cell.id ? 1.18 : 1)
-                                        .zIndex(hovered?.id == cell.id ? 1 : 0)
-                                        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: hovered?.id)
-                                        .onHover { inside in
-                                            if inside { hovered = cell } else if hovered?.id == cell.id { hovered = nil }
-                                        }
-                                }
-                            }
-                        }
-                        HStack(spacing: 3) {
-                            Color.clear.frame(width: 18, height: 1)
-                            ForEach(0..<24, id: \.self) { h in
-                                Text(h % 3 == 0 ? "\(h)" : "").font(.system(size: 9.5).monospacedDigit()).foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
+                    HeatmapCanvas(cells: cells, metric: metric, peak: peak, hovered: $hovered)
+                        .frame(height: 7 * 26 + 16)
                     HStack {
                         if let h = hovered {
                             Text("周\(weekdays[h.weekday]) \(h.hour):00–\(h.hour + 1):00 · \(Fmt.tokens(h.tokens)) · \(h.requests) 次 · \(Fmt.money(h.cost))")
-                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .font(.mono(11, weight: .medium).monospacedDigit())
                         } else {
-                            Text("把指针放在格子上查看详情").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("把指针放在格子上查看详情").font(.mono(11)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("少").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text("少").font(.mono(10)).foregroundStyle(.secondary)
                         ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { v in
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * v))
                                 .frame(width: 14, height: 9)
                         }
-                        Text("多").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text("多").font(.mono(10)).foregroundStyle(.secondary)
                     }
                 }
                 .reveal(0)
@@ -583,6 +557,70 @@ struct ActivityPage: View {
     }
 }
 
+/// 7 × 24 grid in one Canvas with one hover handler, instead of 168 views each tracking the pointer.
+struct HeatmapCanvas: View {
+    let cells: [HeatCell]
+    let metric: HeatMetric
+    let peak: Double
+    @Binding var hovered: HeatCell?
+    private let labelWidth: CGFloat = 22
+    private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+
+    var body: some View {
+        Canvas { ctx, size in
+            let cellW = (size.width - labelWidth) / 24
+            let cellH: CGFloat = 26
+            let gap: CGFloat = 3
+            for d in 0..<7 {
+                ctx.draw(Text(weekdays[d]).font(.mono(10)).foregroundStyle(.secondary),
+                         at: CGPoint(x: 8, y: CGFloat(d) * cellH + cellH / 2), anchor: .center)
+                for h in 0..<24 {
+                    let cell = cells.isEmpty ? HeatCell(weekday: d, hour: h) : cells[d * 24 + h]
+                    let v = metric.value(cell)
+                    let rect = CGRect(x: labelWidth + CGFloat(h) * cellW, y: CGFloat(d) * cellH,
+                                      width: cellW - gap, height: cellH - gap)
+                    let color = v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * sqrt(v / peak))
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 3.5), with: .color(color))
+                    if hovered?.id == cell.id {
+                        ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 4.5),
+                                   with: .color(.primary.opacity(0.7)), lineWidth: 1.5)
+                    }
+                }
+            }
+            for h in stride(from: 0, to: 24, by: 3) {
+                ctx.draw(Text("\(h)").font(.mono(9)).foregroundStyle(.secondary),
+                         at: CGPoint(x: labelWidth + CGFloat(h) * cellW, y: 7 * cellH + 8), anchor: .leading)
+            }
+        }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let p):
+                guard !cells.isEmpty, p.x >= labelWidth else { hovered = nil; return }
+                // Width isn't known here; the Canvas fills the view, so recompute from the geometry reader below.
+                hoverPoint = p
+            case .ended:
+                hovered = nil
+                hoverPoint = nil
+            }
+        }
+        .background(GeometryReader { geo in
+            Color.clear.onChange(of: hoverPoint) { _, p in
+                guard let p else { return }
+                let cellW = (geo.size.width - labelWidth) / 24
+                let h = Int((p.x - labelWidth) / cellW), d = Int(p.y / 26)
+                if (0..<24).contains(h), (0..<7).contains(d) {
+                    let cell = cells[d * 24 + h]
+                    if hovered?.id != cell.id { hovered = cell }
+                } else {
+                    hovered = nil
+                }
+            }
+        })
+    }
+
+    @ViewState private var hoverPoint: CGPoint?
+}
+
 struct DistributionCard: View {
     let title: String
     let symbol: String
@@ -596,9 +634,9 @@ struct DistributionCard: View {
         GlassCard {
             CardHeader(title: title, symbol: symbol) {
                 if let sel = selection, let i = labels.firstIndex(of: sel) {
-                    Text("\(sel) · \(format(values[i]))").font(.system(size: 11, weight: .medium).monospacedDigit())
+                    Text("\(sel) · \(format(values[i]))").font(.mono(11, weight: .medium).monospacedDigit())
                 } else if let p = peakIndex, values[p] > 0 {
-                    Text("高峰 \(labels[p])").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("高峰 \(labels[p])").font(.mono(11)).foregroundStyle(.secondary)
                 }
             }
             Chart(labels.indices, id: \.self) { i in

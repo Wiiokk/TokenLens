@@ -287,6 +287,16 @@ struct AppearanceSettings: View {
                 }
                 .pickerStyle(.segmented)
             }
+            Section("字体与面板") {
+                Toggle("使用代码字体（SF Mono）", isOn: $settings.codeFont)
+                Picker("面板材质", selection: $settings.glassPanels) {
+                    Text("轻量半透明（省电）").tag(false)
+                    Text("Liquid Glass").tag(true)
+                }
+                Toggle("背景网格", isOn: $settings.gridBackdrop)
+                Text("Liquid Glass 面板每块都要实时模糊背后内容，滚动和缩放窗口时 GPU 占用更高。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("玻璃与透明") {
                 LabeledContent("窗口通透度") {
                     HStack {
@@ -295,7 +305,7 @@ struct AppearanceSettings: View {
                         Text(Fmt.percent(1 - settings.tint / 0.6, digits: 0)).monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
                 }
-                Toggle("流动背景光", isOn: $settings.aurora)
+                Toggle("背景光晕", isOn: $settings.aurora)
                 Text("窗口背景会模糊显示桌面；通透度越高，背后的内容越明显。")
                     .font(.caption).foregroundStyle(.secondary)
             }
