@@ -13,6 +13,10 @@ struct Entry {
             MainActor.assumeIsolated { renderPanel(to: URL(fileURLWithPath: args[i + 1])) }
             return
         }
+        if let i = args.firstIndex(of: "--render-quota-fixtures"), i + 1 < args.count {
+            MainActor.assumeIsolated { MenuBarDiagnostics.renderQuotaFixtures(to: URL(fileURLWithPath: args[i + 1])) }
+            return
+        }
         if args.contains("--sync-chat") {
             Task { @MainActor in
                 let account = ClaudeAccount()
@@ -129,11 +133,14 @@ struct TokenLensApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ViewState private var settings: AppSettings
     @ViewState private var store: UsageStore
+    @ViewState private var menuBar: MenuBarController
 
     init() {
         let settings = AppSettings()
+        let store = UsageStore(settings: settings)
         _settings = ViewState(initialValue: settings)
-        _store = ViewState(initialValue: UsageStore(settings: settings))
+        _store = ViewState(initialValue: store)
+        _menuBar = ViewState(initialValue: MenuBarController(store: store, settings: settings))
     }
 
     var body: some Scene {
@@ -141,11 +148,18 @@ struct TokenLensApp: App {
             RootView()
                 .environment(store)
                 .environment(settings)
+                .background(MenuBarInstaller(controller: menuBar))
         }
         .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
-        .commands { PageCommands() }
+        .commands {
+            PageCommands()
+            CommandGroup(after: .windowArrangement) {
+                Button("显示菜单栏用量") { menuBar.toggle() }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+            }
+        }
 
         Settings {
             SettingsView()
@@ -154,15 +168,6 @@ struct TokenLensApp: App {
                 .preferredColorScheme(settings.theme.scheme)
         }
 
-        MenuBarExtra {
-            MenuBarPanel()
-                .environment(store)
-                .environment(settings)
-        } label: {
-            Image(systemName: "chart.bar.xaxis")
-            if settings.menuBarMode != .icon { Text(store.menuBarTitle) }
-        }
-        .menuBarExtraStyle(.window)
     }
 }
 
@@ -182,6 +187,8 @@ struct PageCommands: Commands {
 
 /// The menu bar popover: a compact console. Everything is read-only information; actions live in one menu.
 struct MenuBarPanel: View {
+    var onOpen: (() -> Void)? = nil
+    var onSettings: (() -> Void)? = nil
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.openWindow) private var openWindow
@@ -200,6 +207,7 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 340)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     // MARK: Header
@@ -214,12 +222,16 @@ struct MenuBarPanel: View {
                 .foregroundStyle(age < 120 ? Color(hex: 0x0ca30c) : .secondary)
             Spacer()
             if let u = store.lastUpdated {
-                Text(u.formatted(date: .omitted, time: .shortened)).font(.mono(10)).foregroundStyle(.tertiary)
+                Text(u.formatted(date: .omitted, time: .shortened)).font(.mono(10)).foregroundStyle(.secondary)
             }
             Menu {
                 Button("打开 Token Lens") { open() }.keyboardShortcut("o")
-                Button("立即刷新") { Task { await store.reload() } }.keyboardShortcut("r")
-                Button("设置…") { NSApp.activate(); openSettings() }.keyboardShortcut(",")
+                Button(store.isLoading ? "正在读取记录…" : "刷新本机记录") { Task { await store.reload() } }
+                    .keyboardShortcut("r").disabled(store.isLoading)
+                    .help("重新扫描本机日志，不会主动请求新的服务端额度")
+                Button("设置…") {
+                    if let onSettings { onSettings() } else { NSApp.activate(); openSettings() }
+                }.keyboardShortcut(",")
                 Divider()
                 Button("退出 Token Lens") { NSApp.terminate(nil) }.keyboardShortcut("q")
             } label: {
@@ -228,6 +240,7 @@ struct MenuBarPanel: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel("菜单栏操作")
             .help("打开、刷新、设置、退出")
         }
     }
@@ -263,7 +276,7 @@ struct MenuBarPanel: View {
 
     private func stat(_ label: String, _ value: String) -> some View {
         GridRow {
-            Text(label).font(.mono(10)).foregroundStyle(.tertiary)
+            Text(label).font(.mono(10)).foregroundStyle(.secondary)
             Text(value).font(.mono(11.5, weight: .semibold)).monospacedDigit().lineLimit(1)
         }
     }
@@ -287,13 +300,14 @@ struct MenuBarPanel: View {
                 }
             }
             .frame(height: 6)
-            HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(parts, id: \.0) { v, n in
                     HStack(spacing: 4) {
                         Swatch(color: v.color, size: 6)
                         Text(v.label).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
                         Text(Fmt.tokens(n)).fontWeight(.medium)
-                        Text(Fmt.money(today?.costByVendor[v] ?? 0)).foregroundStyle(.tertiary)
+                        Text(Fmt.money(today?.costByVendor[v] ?? 0)).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
                 }
@@ -345,8 +359,9 @@ struct MenuBarPanel: View {
             }
             let share = w?.share ?? 0
             MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
+            Text(w?.source.label ?? "暂无窗口").font(.mono(9.5)).foregroundStyle(.secondary)
             Text(w.map { Fmt.money($0.cost) + ($0.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? "") } ?? " ")
-                .font(.mono(9.5).monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
+                .font(.mono(9.5).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity)
     }
@@ -358,16 +373,19 @@ struct MenuBarPanel: View {
         let age = p.last.map { Date().timeIntervalSince($0.date) } ?? .infinity
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("速率 · " + (store.vendorFilter?.label ?? "全部来源")).font(.mono(10)).foregroundStyle(.tertiary)
+                Text("速率 · " + (store.vendorFilter?.label ?? "全部来源")).font(.mono(10)).foregroundStyle(.secondary)
                 Text(Fmt.tokens(p.ratePerMinute) + "/min").font(.mono(12, weight: .semibold)).monospacedDigit()
             }
+            .fixedSize(horizontal: true, vertical: false)
             Sparkline(values: p.perMinute).frame(height: 24)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(p.last?.model ?? "暂无请求").font(.mono(10.5, weight: .medium)).lineLimit(1)
+                    .truncationMode(.middle).help(p.last?.model ?? "暂无请求")
                 Text((p.last == nil ? "" : LiveStrip.ago(age) + " · ") + "\(p.requestsLastHour) 次/时")
-                    .font(.mono(10)).foregroundStyle(.tertiary).lineLimit(1)
+                    .font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize()
+            .frame(width: 126, alignment: .trailing)
         }
         .padding(9)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -376,7 +394,10 @@ struct MenuBarPanel: View {
     // MARK: Week & month
 
     private var weekBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let start = store.lastWeek.first?.date ?? Calendar.current.startOfDay(for: .now)
+        let last = store.lastWeek.last?.date ?? start
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: last) ?? last.addingTimeInterval(86400)
+        return VStack(alignment: .leading, spacing: 6) {
             sectionTitle("近 7 天", trailing: Fmt.tokens(store.lastWeek.reduce(0) { $0 + $1.tokens }) + " · "
                          + Fmt.money(store.lastWeek.reduce(0) { $0 + $1.cost }))
             Chart(store.lastWeek) { b in
@@ -390,6 +411,7 @@ struct MenuBarPanel: View {
             }
             .chartForegroundStyleScale(domain: Vendor.allCases.map(\.label), range: Vendor.allCases.map(\.color))
             .chartLegend(.hidden)
+            .chartXScale(domain: start...end)
             .chartYAxis(.hidden)
             .chartXAxis {
                 AxisMarks(values: .stride(by: .day)) { _ in
@@ -405,7 +427,7 @@ struct MenuBarPanel: View {
         let budget = settings.monthlyBudget
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("本月").font(.mono(10)).foregroundStyle(.tertiary)
+                Text("本月").font(.mono(10)).foregroundStyle(.secondary)
                 Text(Fmt.money(m.spent)).font(.mono(12, weight: .semibold)).monospacedDigit()
                 if budget > 0 {
                     Text("/ " + Fmt.money(budget, digits: 0)).font(.mono(10.5)).foregroundStyle(.secondary)
@@ -417,9 +439,8 @@ struct MenuBarPanel: View {
                 let f = m.spent / budget
                 MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
             }
-            if store.plan.active {
-                Text("费用为 API 等价价格；订阅套餐按限额计，不按 token 收费。").font(.mono(9.5)).foregroundStyle(.tertiary)
-            }
+            Text("今日、近 7 天与本月为全部来源的本机记录；金额为 API 等价估算，并非订阅账单。")
+                .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -427,11 +448,12 @@ struct MenuBarPanel: View {
         HStack {
             Text(title).font(.mono(9.5, weight: .bold)).kerning(1.1).foregroundStyle(.secondary)
             Spacer()
-            if let trailing { Text(trailing).font(.mono(10).monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1) }
+            if let trailing { Text(trailing).font(.mono(10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) }
         }
     }
 
     private func open() {
+        if let onOpen { onOpen(); return }
         openWindow(id: "dashboard")
         WindowKeeper.shared.bringForward()
     }

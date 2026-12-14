@@ -22,10 +22,14 @@ struct CodexQuotaGauge: View {
                 Text(expired ? "等待新读数" : "已用")
                     .font(.mono(11)).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
-                if !expired {
+                if !expired && !compact {
                     Text("剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0))
                         .font(.mono(11, weight: .medium)).foregroundStyle(color)
                 }
+            }
+            if compact && !expired {
+                Text("剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0))
+                    .font(.mono(10, weight: .medium)).foregroundStyle(color)
             }
             MeterBar(fraction: expired ? 0 : window.fraction, color: color, height: compact ? 4 : 6)
                 .opacity(expired ? 0.4 : 1)
