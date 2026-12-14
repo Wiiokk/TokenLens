@@ -9,32 +9,68 @@ struct Entry {
             MainActor.assumeIsolated { IconRenderer.render(to: URL(fileURLWithPath: args[i + 1])) }
             return
         }
+        if args.contains("--dump") {
+            MainActor.assumeIsolated { dump() }
+            return
+        }
         TokenLensApp.main()
+    }
+
+    /// Prints this month's totals per model, for checking the parsers without the UI.
+    @MainActor static func dump() {
+        let settings = AppSettings()
+        let config = LoadConfig(claudeEnabled: settings.claudeEnabled, claudePath: settings.claudePath,
+                                codexEnabled: settings.codexEnabled, codexPath: settings.codexPath,
+                                codexArchived: settings.codexArchived)
+        let result = UsageLoader.load(config: config, cache: [:])
+        for s in result.sources {
+            print("\(s.client.rawValue): files=\(s.files) events=\(s.events) latest=\(s.latest.map { "\($0)" } ?? "-") \(s.note ?? "")")
+        }
+        let book = settings.priceBook
+        let snap = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) }, metas: result.metas,
+                                    range: .month, vendor: nil, now: .now, modelOrder: [:], book: book)
+        print("month total=\(snap.totals.total) cost=\(Fmt.money(snap.totals.cost)) unpriced=\(snap.totals.unpriced)")
+        for m in snap.models {
+            print("  \(m.vendor.label)\t\(m.model)\t\(m.name)\ttokens=\(m.tokens)\tin=\(m.totals.input) read=\(m.totals.cacheRead) write=\(m.totals.cacheWrite) out=\(m.output)\treq=\(m.requests)\tcost=\(Fmt.money(m.cost))")
+        }
+        for s in snap.sessions.prefix(6) { print("  session: \(s.client.rawValue) | \(s.title) | \(s.project) | \(Fmt.tokens(s.tokens))") }
     }
 }
 
 struct TokenLensApp: App {
-    @ViewState private var store = UsageStore()
+    @ViewState private var settings: AppSettings
+    @ViewState private var store: UsageStore
+
+    init() {
+        let settings = AppSettings()
+        _settings = ViewState(initialValue: settings)
+        _store = ViewState(initialValue: UsageStore(settings: settings))
+    }
 
     var body: some Scene {
-        Window("Token Lens", id: "main") {
-            RootView().environment(store)
+        Window("Token Lens", id: "dashboard") {
+            RootView()
+                .environment(store)
+                .environment(settings)
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1340, height: 920)
+        .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
-        .commands {
-            CommandGroup(after: .newItem) {
-                Button("刷新数据") { Task { await store.reload() } }
-                    .keyboardShortcut("r")
-            }
+        .windowToolbarStyle(.unified)
+
+        Settings {
+            SettingsView()
+                .environment(store)
+                .environment(settings)
+                .preferredColorScheme(settings.theme.scheme)
         }
 
         MenuBarExtra {
-            MenuBarPanel().environment(store)
+            MenuBarPanel()
+                .environment(store)
+                .environment(settings)
         } label: {
             Image(systemName: "chart.bar.xaxis")
-            Text(store.menuBarTitle)
+            if settings.menuBarMode != .icon { Text(store.menuBarTitle) }
         }
         .menuBarExtraStyle(.window)
     }
@@ -42,50 +78,71 @@ struct TokenLensApp: App {
 
 struct MenuBarPanel: View {
     @Environment(UsageStore.self) private var store
+    @Environment(AppSettings.self) private var settings
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let t = store.today
         let (number, unit) = Fmt.compactParts(Double(t.total))
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                AppIconView().frame(width: 22, height: 22)
+                AppIconView().frame(width: 20, height: 20)
                 Text("今天").font(.system(size: 13, weight: .semibold))
                 Spacer()
                 if let u = store.lastUpdated {
-                    Text(u.formatted(date: .omitted, time: .shortened)).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("更新于 " + u.formatted(date: .omitted, time: .shortened)).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(number).font(.system(size: 40, weight: .semibold))
+                Text(number).font(.system(size: 36, weight: .semibold))
                     .contentTransition(.numericText(value: Double(t.total)))
-                Text(unit.isEmpty ? "tokens" : unit).font(.system(size: 18, weight: .medium)).foregroundStyle(.secondary)
+                Text(unit.isEmpty ? "tokens" : unit).font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("≈ " + Fmt.usd(t.cost)).font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    Text("命中率 " + Fmt.percent(t.hitRate)).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("≈ " + Fmt.money(t.cost)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    Text("\(t.requests) 次 · 命中 " + Fmt.percent(t.hitRate, digits: 0)).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+            }
+
+            if settings.monthlyBudget > 0 {
+                let frac = store.month.spent / settings.monthlyBudget
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("本月预算").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Fmt.money(store.month.spent)) / \(Fmt.money(settings.monthlyBudget, digits: 0))")
+                            .font(.system(size: 10.5).monospacedDigit())
+                    }
+                    MeterBar(fraction: frac, color: frac >= 1 ? Palette.critical : (frac >= 0.8 ? Palette.warning : Palette.accent))
                 }
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("近 7 天").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("近 7 天").font(.system(size: 10.5)).foregroundStyle(.secondary)
                 Chart(store.lastWeek) { b in
-                    BarMark(x: .value("日", b.date, unit: .day), y: .value("Token", b.totals.total), width: .ratio(0.55))
-                        .cornerRadius(3)
-                        .foregroundStyle(Calendar.current.isDateInToday(b.date) ? Palette.accent : Palette.accent.opacity(0.4))
+                    ForEach(Vendor.allCases) { v in
+                        if let tokens = b.tokensByVendor[v], tokens > 0 {
+                            BarMark(x: .value("日", b.date, unit: .day), y: .value("Token", tokens), width: .ratio(0.55))
+                                .foregroundStyle(by: .value("来源", v.label))
+                                .cornerRadius(2)
+                        }
+                    }
                 }
+                .chartForegroundStyleScale(domain: Vendor.allCases.map(\.label), range: Vendor.allCases.map(\.color))
+                .chartLegend(.hidden)
                 .chartYAxis(.hidden)
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .day)) { _ in
                         AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
                     }
                 }
-                .frame(height: 70)
+                .frame(height: 64)
+                LegendRow(items: store.presentVendors.map { ($0.label, $0.color) })
             }
 
             HStack(spacing: 8) {
                 Button {
-                    openWindow(id: "main")
+                    openWindow(id: "dashboard")
                     NSApp.activate()
                 } label: {
                     Label("打开 Token Lens", systemImage: "macwindow").frame(maxWidth: .infinity)
@@ -99,18 +156,19 @@ struct MenuBarPanel: View {
                         .symbolEffect(.rotate, options: .repeat(.continuous), isActive: store.isLoading)
                 }
                 .buttonStyle(.glass)
+                .help("刷新")
 
-                Button {
-                    NSApp.terminate(nil)
-                } label: {
-                    Image(systemName: "power")
-                }
-                .buttonStyle(.glass)
-                .help("退出")
+                SettingsLink { Image(systemName: "gearshape") }
+                    .buttonStyle(.glass)
+                    .help("设置")
+
+                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                    .buttonStyle(.glass)
+                    .help("退出")
             }
             .controlSize(.large)
         }
         .padding(16)
-        .frame(width: 300)
+        .frame(width: 310)
     }
 }

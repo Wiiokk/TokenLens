@@ -1,0 +1,305 @@
+import SwiftUI
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            Tab("通用", systemImage: "gearshape") { GeneralSettings() }
+            Tab("数据源", systemImage: "externaldrive.connected.to.line.below") { SourceSettings() }
+            Tab("价格", systemImage: "tag") { PriceSettings() }
+            Tab("外观", systemImage: "paintpalette") { AppearanceSettings() }
+        }
+        .frame(width: 720, height: 520)
+    }
+}
+
+struct GeneralSettings: View {
+    @Environment(AppSettings.self) private var settings
+    @ViewState private var updating = false
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section("货币与汇率") {
+                Picker("显示货币", selection: $settings.currency) {
+                    ForEach(Currency.allCases) { Text($0.label).tag($0) }
+                }
+                LabeledContent("美元兑人民币") {
+                    HStack {
+                        TextField("汇率", value: $settings.usdToCny, format: .number.precision(.fractionLength(2...4)))
+                            .frame(width: 90)
+                            .multilineTextAlignment(.trailing)
+                        Button {
+                            Task { updating = true; await settings.refreshRate(); updating = false }
+                        } label: {
+                            if updating { ProgressView().controlSize(.small) } else { Text("立即更新") }
+                        }
+                    }
+                }
+                Toggle("每天自动更新汇率", isOn: $settings.autoUpdateRate)
+                Text(rateCaption).font(.caption).foregroundStyle(.secondary)
+            }
+            Section("显示") {
+                Picker("数字单位", selection: $settings.units) {
+                    ForEach(UnitStyle.allCases) { Text($0.label).tag($0) }
+                }
+                Picker("菜单栏显示", selection: $settings.menuBarMode) {
+                    ForEach(MenuBarMode.allCases) { Text($0.label).tag($0) }
+                }
+            }
+            Section("刷新与启动") {
+                Picker("自动刷新", selection: $settings.refreshSeconds) {
+                    Text("每 30 秒").tag(30)
+                    Text("每分钟").tag(60)
+                    Text("每 5 分钟").tag(300)
+                    Text("每 15 分钟").tag(900)
+                    Text("仅手动").tag(0)
+                }
+                Toggle("登录时自动打开", isOn: Binding(get: { settings.launchAtLogin }, set: { settings.launchAtLogin = $0 }))
+                if let err = settings.loginError {
+                    Text(err).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var rateCaption: String {
+        let source = "汇率来自 open.er-api.com（ExchangeRate-API）"
+        guard let t = settings.rateUpdatedAt else { return source + "；当前为内置默认值。" }
+        return source + "；上次更新 " + t.formatted(date: .abbreviated, time: .shortened) + "。"
+    }
+}
+
+struct SourceSettings: View {
+    @Environment(AppSettings.self) private var settings
+    @ViewState private var apiKey = ""
+    @ViewState private var savedNote: String?
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section("Claude Code") {
+                Toggle("读取 Claude Code 记录", isOn: $settings.claudeEnabled)
+                PathRow(title: "projects 目录", path: $settings.claudePath,
+                        defaultPath: AppSettings.home + "/.claude/projects")
+            }
+            Section("Codex（ChatGPT）") {
+                Toggle("读取 Codex 记录", isOn: $settings.codexEnabled)
+                PathRow(title: ".codex 目录", path: $settings.codexPath, defaultPath: AppSettings.home + "/.codex")
+                Toggle("包含已归档会话（.jsonl.zst）", isOn: $settings.codexArchived)
+                Text(Zstd.binary.map { "使用 \($0) 解压归档。" } ?? "未找到 zstd，可用 Homebrew 安装：brew install zstd")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("DeepSeek") {
+                LabeledContent("API Key") {
+                    HStack {
+                        SecureField(settings.hasDeepSeekKey ? "已保存（输入新 Key 以替换）" : "sk-…", text: $apiKey)
+                            .frame(width: 260)
+                        Button("保存") {
+                            settings.saveDeepSeekKey(apiKey)
+                            apiKey = ""
+                            savedNote = settings.hasDeepSeekKey ? "已保存到钥匙串" : "已清除"
+                            Task { await settings.refreshDeepSeekBalance() }
+                        }
+                        if settings.hasDeepSeekKey {
+                            Button("移除") {
+                                settings.saveDeepSeekKey("")
+                                savedNote = "已清除"
+                            }
+                        }
+                    }
+                }
+                Text(savedNote ?? "只用于查询账户余额（GET https://api.deepseek.com/user/balance），保存在本机钥匙串，不会写入任何文件。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("在 Claude Code 或 Codex 中通过 CC Switch 等工具使用 DeepSeek 模型时，用量会自动识别为 DeepSeek。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct PathRow: View {
+    let title: String
+    @Binding var path: String
+    let defaultPath: String
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Text(path).font(.system(size: 11).monospaced()).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(FileManager.default.fileExists(atPath: path) ? .primary : .secondary)
+                Button("选择…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.showsHiddenFiles = true
+                    panel.directoryURL = URL(fileURLWithPath: path)
+                    if panel.runModal() == .OK, let url = panel.url { path = url.path }
+                }
+                if path != defaultPath {
+                    Button("默认") { path = defaultPath }
+                }
+            }
+        }
+    }
+}
+
+struct PriceSettings: View {
+    @Environment(AppSettings.self) private var settings
+    @ViewState private var vendor: Vendor? = nil
+    @ViewState private var query = ""
+    @ViewState private var confirmReset = false
+
+    var body: some View {
+        @Bindable var settings = settings
+        VStack(spacing: 10) {
+            HStack {
+                Picker("厂商", selection: $vendor) {
+                    Text("全部").tag(Vendor?.none)
+                    ForEach(Vendor.allCases) { Text($0.label).tag(Vendor?.some($0)) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 320)
+                TextField("搜索模型 ID", text: $query).textFieldStyle(.roundedBorder)
+                Menu {
+                    ForEach(Vendor.allCases) { v in
+                        Button("新增 \(v.label) 规则") { add(v) }
+                    }
+                } label: { Label("新增", systemImage: "plus") }
+                .fixedSize()
+                Button("恢复默认") { confirmReset = true }
+                    .disabled(!settings.hasCustomRules)
+            }
+            HStack(spacing: 0) {
+                header("模型 ID（前缀匹配）", width: nil)
+                header("货币", width: 64)
+                header("输入", width: 64)
+                header("缓存读", width: 64)
+                header("输出", width: 64)
+                header("", width: 26)
+            }
+            .padding(.horizontal, 10)
+            List {
+                ForEach($settings.rules) { $rule in
+                    if visible(rule) {
+                        PriceRuleRow(rule: $rule) {
+                            settings.rules.removeAll { $0.id == rule.id }
+                        }
+                    }
+                }
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+            Text("价格均为每百万 Token。Anthropic 缓存写入按输入价 1.25×（5 分钟）/ 2×（1 小时）；OpenAI 超过 272K 输入的请求按长上下文价；DeepSeek 为高峰价，闲时 5 折。默认值取自各家官网（2026-10-26）。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .confirmationDialog("恢复默认价格表？", isPresented: $confirmReset) {
+            Button("恢复默认", role: .destructive) { settings.resetRules() }
+        } message: {
+            Text("你修改或新增的价格规则都会被替换。")
+        }
+    }
+
+    private func header(_ s: String, width: CGFloat?) -> some View {
+        Text(s).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+            .frame(width: width, alignment: width == nil ? .leading : .trailing)
+            .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
+    }
+
+    private func visible(_ r: PriceRule) -> Bool {
+        (vendor == nil || r.vendor == vendor) && (query.isEmpty || r.pattern.localizedCaseInsensitiveContains(query))
+    }
+
+    private func add(_ v: Vendor) {
+        settings.rules.insert(PriceRule(pattern: "new-model", vendor: v, currency: v == .deepseek ? .cny : .usd,
+                                        input: 0, output: 0, cacheRead: 0, note: "自定义"), at: 0)
+        vendor = v
+        query = ""
+    }
+}
+
+struct PriceRuleRow: View {
+    @Binding var rule: PriceRule
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Swatch(color: rule.vendor.color, size: 7)
+                    TextField("模型 ID", text: $rule.pattern)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12).monospaced())
+                }
+                if !details.isEmpty {
+                    Text(details).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Picker("", selection: $rule.currency) {
+                ForEach(Currency.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden()
+            .frame(width: 64)
+            priceField($rule.input)
+            priceField($rule.cacheRead)
+            priceField($rule.output)
+            Button(role: .destructive, action: onDelete) { Image(systemName: "minus.circle") }
+                .buttonStyle(.borderless)
+                .frame(width: 26)
+        }
+    }
+
+    private var details: String {
+        var parts: [String] = []
+        if rule.match == .contains { parts.append("包含匹配") }
+        if let t = rule.longThreshold, let li = rule.longInput, let lo = rule.longOutput {
+            parts.append(">\(t / 1000)K：\(li.formatted()) / \(lo.formatted())")
+        }
+        if let f = rule.offPeakFactor { parts.append("闲时 \(Int(f * 100))%") }
+        if !rule.note.isEmpty { parts.append(rule.note) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func priceField(_ value: Binding<Double>) -> some View {
+        TextField("", value: value, format: .number.precision(.fractionLength(0...4)))
+            .textFieldStyle(.roundedBorder)
+            .multilineTextAlignment(.trailing)
+            .font(.system(size: 11.5).monospacedDigit())
+            .frame(width: 60)
+            .padding(.leading, 4)
+    }
+}
+
+struct AppearanceSettings: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section("主题") {
+                Picker("外观", selection: $settings.theme) {
+                    ForEach(ThemeMode.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
+            Section("玻璃与透明") {
+                LabeledContent("窗口通透度") {
+                    HStack {
+                        Slider(value: Binding(get: { 0.6 - settings.tint }, set: { settings.tint = 0.6 - $0 }), in: 0...0.6)
+                            .frame(width: 220)
+                        Text(Fmt.percent(1 - settings.tint / 0.6, digits: 0)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                    }
+                }
+                Toggle("流动背景光", isOn: $settings.aurora)
+                Text("窗口背景会模糊显示桌面；通透度越高，背后的内容越明显。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

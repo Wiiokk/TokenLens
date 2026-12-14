@@ -1,0 +1,400 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import Charts
+
+enum Page: String, CaseIterable, Identifiable, Hashable {
+    case overview, trends, models, projects, sessions, activity, budget, sources
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: "概览"
+        case .trends: "趋势"
+        case .models: "模型"
+        case .projects: "项目"
+        case .sessions: "会话"
+        case .activity: "活跃时段"
+        case .budget: "预算"
+        case .sources: "数据源"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .overview: "square.grid.2x2"
+        case .trends: "chart.bar.xaxis"
+        case .models: "cpu"
+        case .projects: "folder"
+        case .sessions: "bubble.left.and.text.bubble.right"
+        case .activity: "calendar.day.timeline.left"
+        case .budget: "gauge.with.dots.needle.67percent"
+        case .sources: "externaldrive.connected.to.line.below"
+        }
+    }
+
+    static let stats: [Page] = [.overview, .trends, .models, .projects, .sessions, .activity]
+    static let manage: [Page] = [.budget, .sources]
+}
+
+struct RootView: View {
+    @Environment(UsageStore.self) private var store
+    @Environment(AppSettings.self) private var settings
+    @AppStorage("page") private var page: Page = .overview
+
+    var body: some View {
+        NavigationSplitView {
+            Sidebar(page: $page)
+                .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
+        } detail: {
+            detail
+                .navigationTitle(page.title)
+                .navigationSubtitle(subtitle)
+                .toolbar { toolbar }
+        }
+        .frame(minWidth: 940, minHeight: 620)
+        .background(WindowBackdrop())
+        .background(WindowAccessor())
+        .preferredColorScheme(settings.theme.scheme)
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch page {
+        case .overview: OverviewPage(page: $page)
+        case .trends: TrendsPage()
+        case .models: ModelsPage()
+        case .projects: ProjectsPage()
+        case .sessions: SessionsPage()
+        case .activity: ActivityPage()
+        case .budget: BudgetPage()
+        case .sources: SourcesPage()
+        }
+    }
+
+    private var subtitle: String {
+        guard let t = store.lastUpdated else { return "正在读取会话记录…" }
+        let scope = store.vendorFilter?.label ?? "全部来源"
+        return "\(scope) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Picker("时间范围", selection: Binding(
+                get: { store.range },
+                set: { r in withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.select(r) } }
+            )) {
+                ForEach(TimeRange.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .help("时间范围")
+        }
+
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Picker("来源", selection: Binding(
+                    get: { store.vendorFilter },
+                    set: { v in withAnimation(.smooth(duration: 0.4)) { store.filter(v) } }
+                )) {
+                    Label("全部来源", systemImage: "square.stack.3d.up").tag(Vendor?.none)
+                    Divider()
+                    ForEach(Vendor.allCases) { v in
+                        Label(v.label, systemImage: v.symbol).tag(Vendor?.some(v))
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label(store.vendorFilter?.label ?? "全部来源",
+                      systemImage: store.vendorFilter == nil ? "line.3.horizontal.decrease.circle"
+                                                             : "line.3.horizontal.decrease.circle.fill")
+            }
+            .help("按来源筛选")
+        }
+
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Button("导出当前会话列表 (CSV)…") { export(store.csvSessions(), name: "TokenLens-会话") }
+                Button("导出按\(store.snapshot.unit == .hour ? "小时" : "天")明细 (CSV)…") {
+                    export(store.csvDaily(), name: "TokenLens-明细")
+                }
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }
+            .help("导出 CSV")
+        }
+
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                Task { await store.reload() }
+            } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+                    .symbolEffect(.rotate, options: .repeat(.continuous), isActive: store.isLoading)
+            }
+            .keyboardShortcut("r")
+            .help("刷新（⌘R）")
+        }
+    }
+
+    private func export(_ csv: String, name: String) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = "\(name)-\(store.range.label).csv"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // BOM so Excel opens the Chinese headers as UTF-8.
+        try? ("\u{FEFF}" + csv).write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+struct Sidebar: View {
+    @Binding var page: Page
+    @Environment(UsageStore.self) private var store
+
+    var body: some View {
+        List(selection: Binding(get: { page }, set: { if let p = $0 { page = p } })) {
+            Section("统计") {
+                ForEach(Page.stats) { p in
+                    Label(p.title, systemImage: p.symbol).tag(p)
+                }
+            }
+            Section("管理") {
+                ForEach(Page.manage) { p in
+                    Label(p.title, systemImage: p.symbol).tag(p)
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) { SidebarToday().padding(10) }
+    }
+}
+
+struct SidebarToday: View {
+    @Environment(UsageStore.self) private var store
+
+    var body: some View {
+        let t = store.today
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                AppIconView().frame(width: 18, height: 18)
+                Text("今天").font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                if store.isLoading { ProgressView().controlSize(.mini) }
+            }
+            Text(Fmt.tokens(t.total))
+                .font(.system(size: 20, weight: .semibold))
+                .contentTransition(.numericText(value: Double(t.total)))
+            HStack {
+                Text("≈ " + Fmt.money(t.cost)).contentTransition(.numericText(value: t.cost))
+                Spacer()
+                Text("\(t.requests) 次")
+            }
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        .padding(11)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+// MARK: - Shared chart pieces
+
+/// What a trend chart stacks by.
+enum StackMode: String, CaseIterable, Identifiable {
+    case kind, vendor, model
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .kind: "按类型"
+        case .vendor: "按来源"
+        case .model: "按模型"
+        }
+    }
+}
+
+enum TrendMetric: String, CaseIterable, Identifiable {
+    case tokens, cost, output, requests
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .tokens: "Token"
+        case .cost: "费用"
+        case .output: "输出"
+        case .requests: "请求"
+        }
+    }
+
+    func format(_ v: Double) -> String {
+        switch self {
+        case .cost: Fmt.money(v, digits: v >= 100 ? 0 : 2)
+        case .requests: Int(v).formatted()
+        default: Fmt.compact(v)
+        }
+    }
+}
+
+struct TrendPoint: Identifiable {
+    let id: String
+    let date: Date
+    let series: String
+    let value: Double
+}
+
+struct SeriesKey: Hashable {
+    let name: String
+    let color: Color
+}
+
+/// Stacked bar chart over the snapshot's buckets with a hover tooltip.
+struct StackedTrendChart: View {
+    let snapshot: Snapshot
+    let metric: TrendMetric
+    let stack: StackMode
+    var height: CGFloat = 260
+    var showLegend = true
+    @ViewState private var rawSelection: Date?
+    @ViewState private var grow: Double = 0
+    @Environment(UsageStore.self) private var store
+
+    private var unit: Calendar.Component { snapshot.unit }
+
+    /// Series in fixed order; colour follows the entity.
+    var series: [SeriesKey] {
+        switch (metric, stack) {
+        case (.tokens, .kind): TokenKind.allCases.map { SeriesKey(name: $0.label, color: $0.color) }
+        case (_, .vendor): snapshot.vendors.map { SeriesKey(name: $0.vendor.label, color: $0.vendor.color) }
+        case (_, .model):
+            Array(snapshot.models.prefix(7)).map { SeriesKey(name: $0.name, color: $0.color) }
+                + (snapshot.models.count > 7 ? [SeriesKey(name: "其他模型", color: Palette.other)] : [])
+        default: [SeriesKey(name: metric.label, color: Palette.accent)]
+        }
+    }
+
+    private func value(_ b: Bucket, _ key: SeriesKey) -> Double {
+        switch (metric, stack) {
+        case (.tokens, .kind):
+            let kind = TokenKind.allCases.first { $0.label == key.name }!
+            return Double(b.totals.value(kind))
+        case (.tokens, .vendor):
+            return Double(b.tokensByVendor[vendor(key)] ?? 0)
+        case (.cost, .vendor):
+            return b.costByVendor[vendor(key)] ?? 0
+        case (.tokens, .model), (.cost, .model):
+            let top = Set(snapshot.models.prefix(7).map(\.model))
+            let perModel: [String: Double] = metric == .cost
+                ? b.costByModel : b.tokensByModel.mapValues(Double.init)
+            if key.name == "其他模型" {
+                return perModel.filter { !top.contains($0.key) }.values.reduce(0, +)
+            }
+            let model = snapshot.models.first { $0.name == key.name }?.model ?? ""
+            return perModel[model] ?? 0
+        default:
+            return scalar(b)
+        }
+    }
+
+    private func vendor(_ key: SeriesKey) -> Vendor { Vendor.allCases.first { $0.label == key.name } ?? .other }
+
+    private func scalar(_ b: Bucket) -> Double {
+        switch metric {
+        case .tokens: Double(b.tokens)
+        case .cost: b.cost
+        case .output: Double(b.output)
+        case .requests: Double(b.requests)
+        }
+    }
+
+    /// Model stacking only has per-model cost; token/request metrics fall back to a single series there.
+    private var effectiveSeries: [SeriesKey] {
+        if stack == .model && (metric == .output || metric == .requests) {
+            return [SeriesKey(name: metric.label, color: Palette.accent)]
+        }
+        if stack == .kind && metric != .tokens { return [SeriesKey(name: metric.label, color: Palette.accent)] }
+        if stack == .vendor && (metric == .output || metric == .requests) {
+            return [SeriesKey(name: metric.label, color: Palette.accent)]
+        }
+        return series
+    }
+
+    private var points: [TrendPoint] {
+        let keys = effectiveSeries
+        return snapshot.buckets.flatMap { b in
+            keys.map { k in
+                TrendPoint(id: "\(b.date.timeIntervalSince1970)-\(k.name)", date: b.date, series: k.name,
+                           value: keys.count == 1 ? scalar(b) : value(b, k))
+            }
+        }
+    }
+
+    private var selectedBucket: Bucket? {
+        guard let rawSelection else { return nil }
+        let cal = Calendar.current
+        return snapshot.buckets.first { cal.isDate($0.date, equalTo: rawSelection, toGranularity: unit) }
+    }
+
+    var body: some View {
+        let keys = effectiveSeries
+        let selected = selectedBucket
+        let count = max(1, snapshot.buckets.count)
+        let stride = unit == .hour ? max(1, count / 8) : max(1, Int((Double(count) / 8).rounded(.up)))
+        VStack(alignment: .leading, spacing: 8) {
+            if showLegend && keys.count > 1 {
+                LegendRow(items: keys.map { ($0.name, $0.color) })
+            }
+            Chart {
+                ForEach(points) { p in
+                    BarMark(x: .value("时间", p.date, unit: unit), y: .value("值", p.value * grow), width: .ratio(0.62))
+                        .foregroundStyle(by: .value("系列", p.series))
+                        .cornerRadius(2.5)
+                        .opacity(selected == nil || selected?.date == p.date ? 1 : 0.4)
+                }
+                if let selected {
+                    RuleMark(x: .value("时间", selected.date, unit: unit))
+                        .foregroundStyle(Color.primary.opacity(0.10))
+                        .annotation(position: .top, spacing: 4,
+                                    overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                            tooltip(selected, keys: keys)
+                        }
+                }
+            }
+            .chartForegroundStyleScale(domain: keys.map(\.name), range: keys.map(\.color))
+            .chartLegend(.hidden)
+            .chartXSelection(value: $rawSelection)
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.primary.opacity(0.07))
+                    AxisValueLabel {
+                        if let d = v.as(Double.self) { Text(metric.format(d)).monospacedDigit() }
+                    }
+                }
+            }
+            .chartXAxis {
+                AxisMarks(values: .stride(by: unit, count: stride)) { _ in
+                    AxisValueLabel(format: unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day(),
+                                   centered: true)
+                }
+            }
+            .frame(height: height)
+        }
+        .task(id: "\(store.revision)-\(metric.rawValue)-\(stack.rawValue)") {
+            grow = 0
+            withAnimation(.spring(response: 0.85, dampingFraction: 0.84).delay(0.05)) { grow = 1 }
+        }
+    }
+
+    private func tooltip(_ b: Bucket, keys: [SeriesKey]) -> some View {
+        TooltipSurface {
+            Text(b.date.formatted(unit == .hour ? .dateTime.month().day().hour()
+                                                : .dateTime.month().day().weekday(.abbreviated)))
+                .font(.system(size: 11, weight: .semibold))
+            if keys.count > 1 {
+                ForEach(keys, id: \.name) { k in
+                    let v = value(b, k)
+                    if v > 0 { TooltipRow(color: k.color, label: k.name, value: metric.format(v)) }
+                }
+                Divider()
+            }
+            TooltipRow(color: nil, label: "合计", value: metric.format(scalar(b)))
+            if metric != .cost { TooltipRow(color: nil, label: "费用", value: Fmt.money(b.cost)) }
+            if metric != .requests { TooltipRow(color: nil, label: "请求", value: "\(b.requests)") }
+        }
+    }
+}

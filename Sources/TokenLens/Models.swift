@@ -1,6 +1,76 @@
 import SwiftUI
 import AppKit
 
+// The macOS 27 SDK exposes `@State` as a macro whose plugin ships only with Xcode.
+// Referencing the property-wrapper type through an alias compiles with the Command Line Tools too.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
+// MARK: - Sources
+
+/// Who served the model. Colour follows the vendor, never its rank.
+enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
+    case anthropic, openai, deepseek, other
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .anthropic: "Claude"
+        case .openai: "ChatGPT"
+        case .deepseek: "DeepSeek"
+        case .other: "其他"
+        }
+    }
+
+    var company: String {
+        switch self {
+        case .anthropic: "Anthropic"
+        case .openai: "OpenAI"
+        case .deepseek: "DeepSeek"
+        case .other: "其他厂商"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .anthropic: "asterisk"
+        case .openai: "circle.hexagongrid"
+        case .deepseek: "fish"
+        case .other: "cube"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .anthropic: Palette.series[1]
+        case .openai: Palette.series[2]
+        case .deepseek: Palette.series[0]
+        case .other: Palette.series[6]
+        }
+    }
+
+    static func detect(model: String, hint: Vendor? = nil) -> Vendor {
+        let m = model.lowercased()
+        if m.contains("deepseek") { return .deepseek }
+        if m.hasPrefix("claude") || ["opus", "sonnet", "haiku", "fable", "mythos"].contains(where: m.contains) {
+            return .anthropic
+        }
+        if m.hasPrefix("gpt") || m.hasPrefix("chatgpt") || m.hasPrefix("o1") || m.hasPrefix("o3")
+            || m.hasPrefix("o4") || m.contains("codex") {
+            return .openai
+        }
+        return hint ?? .other
+    }
+}
+
+/// Which local tool wrote the record.
+enum Client: String, CaseIterable, Codable, Sendable {
+    case claudeCode = "Claude Code"
+    case codex = "Codex"
+
+    var symbol: String { self == .claudeCode ? "terminal" : "chevron.left.forwardslash.chevron.right" }
+}
+
 // MARK: - Raw records
 
 struct UsageEvent: Sendable {
@@ -8,18 +78,25 @@ struct UsageEvent: Sendable {
     let sessionId: String
     let project: String
     let model: String
+    let vendor: Vendor
+    let client: Client
     let input: Int
     let output: Int
-    let cacheWrite: Int
+    let write5m: Int
+    let write1h: Int
     let cacheRead: Int
-    let cost: Double
+    let fast: Bool
 
+    var cacheWrite: Int { write5m + write1h }
     var total: Int { input + output + cacheWrite + cacheRead }
+    /// Prompt-side size of the request, for long-context price tiers.
+    var promptSize: Int { input + cacheWrite + cacheRead }
 }
 
 struct SessionMeta: Sendable {
     var title: String?
     var firstPrompt: String?
+    var file: String?
 }
 
 // MARK: - Aggregates
@@ -31,6 +108,7 @@ struct Totals: Sendable, Equatable {
     var cacheRead = 0
     var requests = 0
     var cost = 0.0
+    var unpriced = 0
 
     var total: Int { input + output + cacheWrite + cacheRead }
 
@@ -40,13 +118,13 @@ struct Totals: Sendable, Equatable {
         return denom > 0 ? Double(cacheRead) / denom : 0
     }
 
-    mutating func add(_ e: UsageEvent) {
+    mutating func add(_ e: UsageEvent, cost c: Double?) {
         input += e.input
         output += e.output
         cacheWrite += e.cacheWrite
         cacheRead += e.cacheRead
         requests += 1
-        cost += e.cost
+        if let c { cost += c } else { unpriced += 1 }
     }
 
     func value(_ kind: TokenKind) -> Int {
@@ -80,7 +158,7 @@ enum TokenKind: Int, CaseIterable, Identifiable, Sendable {
     var note: String {
         switch self {
         case .cacheRead: "复用上下文，单价最低"
-        case .cacheWrite: "首次写入提示缓存"
+        case .cacheWrite: "写入提示缓存"
         case .output: "模型生成（含思考）"
         case .input: "未命中缓存的输入"
         }
@@ -104,13 +182,13 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var heroLabel: String {
+    var longLabel: String {
         switch self {
-        case .today: "今日 Token 总量"
-        case .week: "近 7 天 Token 总量"
-        case .month: "本月 Token 总量"
-        case .days30: "近 30 天 Token 总量"
-        case .all: "累计 Token 总量"
+        case .today: "今日"
+        case .week: "近 7 天"
+        case .month: "本月"
+        case .days30: "近 30 天"
+        case .all: "累计"
         }
     }
 
@@ -145,7 +223,8 @@ enum Palette {
     ]
     static let other = Color(hex: 0x898781)
     static let accent = series[0]
-    static let claude = Color(hex: 0xD97757)
+    static let warning = Color(hex: 0xfab219)
+    static let critical = Color(hex: 0xd03b3b)
 
     static func series(_ index: Int) -> Color {
         index >= 0 && index < series.count ? series[index] : other
@@ -175,13 +254,37 @@ extension Color {
 
 // MARK: - Formatting
 
+enum Currency: String, CaseIterable, Identifiable, Codable, Sendable {
+    case cny = "CNY", usd = "USD"
+    var id: String { rawValue }
+    var symbol: String { self == .cny ? "¥" : "$" }
+    var label: String { self == .cny ? "人民币 ¥" : "美元 $" }
+}
+
+enum UnitStyle: String, CaseIterable, Identifiable, Sendable {
+    case chinese, western
+    var id: String { rawValue }
+    var label: String { self == .chinese ? "万 / 亿" : "K / M / B" }
+}
+
+/// Formatting follows the user's settings; `AppSettings` keeps these in sync.
 enum Fmt {
-    /// Splits a value into a number and a Chinese magnitude unit: (5.78, "亿").
+    nonisolated(unsafe) static var currency: Currency = .cny
+    nonisolated(unsafe) static var units: UnitStyle = .chinese
+
+    /// Splits a value into a number and a magnitude unit: (5.78, "亿").
     static func compactParts(_ v: Double) -> (String, String) {
         let a = abs(v)
         let sig = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...3))
-        if a >= 1e8 { return ((v / 1e8).formatted(sig), "亿") }
-        if a >= 1e4 { return ((v / 1e4).formatted(sig), "万") }
+        switch units {
+        case .chinese:
+            if a >= 1e8 { return ((v / 1e8).formatted(sig), "亿") }
+            if a >= 1e4 { return ((v / 1e4).formatted(sig), "万") }
+        case .western:
+            if a >= 1e9 { return ((v / 1e9).formatted(sig), "B") }
+            if a >= 1e6 { return ((v / 1e6).formatted(sig), "M") }
+            if a >= 1e3 { return ((v / 1e3).formatted(sig), "K") }
+        }
         return (Int(v.rounded()).formatted(), "")
     }
 
@@ -194,10 +297,11 @@ enum Fmt {
 
     static func exact(_ v: Int) -> String { v.formatted() }
 
-    static func usd(_ v: Double) -> String {
-        if v >= 1000 { return "$" + v.formatted(.number.precision(.fractionLength(0))) }
-        if v > 0 && v < 0.01 { return "<$0.01" }
-        return "$" + v.formatted(.number.precision(.fractionLength(2)))
+    static func money(_ v: Double, digits: Int? = nil) -> String {
+        let s = currency.symbol
+        if v != 0 && abs(v) < 0.01 { return "<" + s + "0.01" }
+        let d = digits ?? (abs(v) >= 10_000 ? 0 : 2)
+        return s + v.formatted(.number.precision(.fractionLength(d)))
     }
 
     static func percent(_ v: Double, digits: Int = 1) -> String {
@@ -209,10 +313,7 @@ enum Fmt {
         if m < 1 { return "<1 分钟" }
         if m < 60 { return "\(m) 分钟" }
         let h = m / 60, r = m % 60
+        if h >= 24 { return h % 24 == 0 ? "\(h / 24) 天" : "\(h / 24) 天 \(h % 24) 小时" }
         return r == 0 ? "\(h) 小时" : "\(h) 小时 \(r) 分"
     }
 }
-
-// The macOS 27 SDK exposes `@State` as a macro whose plugin ships only with Xcode.
-// Referencing the property-wrapper type through an alias compiles with the Command Line Tools too.
-typealias ViewState<Value> = SwiftUI.State<Value>
