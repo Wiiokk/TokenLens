@@ -83,7 +83,7 @@ struct OverviewPage: View {
                     Text(provider.label).tag(provider)
                 }
             }
-            .pickerStyle(.segmented).frame(width: 230)
+            .pickerStyle(.segmented).labelsHidden().frame(width: 158)
             .accessibilityLabel("首页主要显示的服务")
             Spacer(minLength: 0)
             Button { page = .flow } label: { Label("流向", systemImage: "arrow.triangle.branch") }
