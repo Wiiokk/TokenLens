@@ -13,19 +13,17 @@ struct WeeklyReportSheet: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("你的用量周报").font(.mono(17, weight: .semibold))
-                    Text("本地生成 · 预览与导出使用同一份快照").font(.mono(10)).foregroundStyle(.secondary)
-                }
+                Text("你的用量周报").font(.mono(17, weight: .semibold))
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             HStack(spacing: 15) {
-                Toggle("项目名称", isOn: $privacy.projects)
-                Toggle("会话标题", isOn: $privacy.sessions)
-                Toggle("金额", isOn: $privacy.amounts)
+                Toggle("项目名称", isOn: $privacy.projects).interactionMotion(value: privacy.projects)
+                Toggle("会话标题", isOn: $privacy.sessions).interactionMotion(value: privacy.sessions)
+                Toggle("金额", isOn: $privacy.amounts).interactionMotion(value: privacy.amounts)
                 Spacer()
                 Button("保存 PNG…", action: save).buttonStyle(.glassProminent).disabled(report == nil)
+                    .help("图片保存在本机，不含文件路径或对话正文")
             }.font(.mono(11)).toggleStyle(.checkbox)
             if let report {
                 ScrollView {
@@ -36,11 +34,10 @@ struct WeeklyReportSheet: View {
             } else {
                 ProgressView("正在生成周报…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            HStack {
-                Label("仅保存本地图片；不包含记录路径或对话正文。", systemImage: "lock.shield")
-                Spacer()
-                if saved { Text("已保存").foregroundStyle(Palette.accent) }
-            }.font(.mono(10)).foregroundStyle(.secondary)
+            if saved {
+                Text("已保存").font(.mono(10)).foregroundStyle(Palette.accent)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
         .padding(18).frame(width: 780, height: 690)
         .task(id: store.analysisGeneration) {

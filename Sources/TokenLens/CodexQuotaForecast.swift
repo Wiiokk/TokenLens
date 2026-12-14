@@ -7,6 +7,13 @@ struct CodexQuotaForecast: Equatable, Sendable {
         let date: Date
         let used: Double
         var direct = false
+
+        static let briefDip: TimeInterval = 6
+
+        func isIntegerLogDip(after earlier: Self) -> Bool {
+            let gap = date.timeIntervalSince(earlier.date)
+            return !direct && used.rounded() == used && earlier.used - used == 1 && gap > 0 && gap <= 90
+        }
     }
 
     let sampleCount: Int
@@ -109,8 +116,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
                 dipStart = nil
             }
             if let high = accepted.last, point.used < high.used {
-                if !point.direct && high.used.rounded() == high.used && high.used - point.used == 1 &&
-                    point.date.timeIntervalSince(high.date) <= grace {
+                if point.isIntegerLogDip(after: high) {
                     dipStart = i
                     continue
                 }

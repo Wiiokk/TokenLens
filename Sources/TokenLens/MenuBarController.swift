@@ -11,13 +11,9 @@ final class MenuBarController: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var installed = false
-    private var motionDisabled = false
-    private let statusRoll = StatusTitleRoll()
     private let notices: ConsentNotifications?
-    private var showingWaitIcon = false
-    private var lastMode: MenuBarMode?
-    private var lastTheme: ThemeMode?
-    private var visibilityObservation: NSKeyValueObservation?
+    private static let usageIcon = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: "Token Lens 用量")
+    private static let waitingIcon = NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: "会话等你确认")
 
     init(store: UsageStore, settings: AppSettings) {
         self.store = store
@@ -26,17 +22,11 @@ final class MenuBarController: NSObject {
         super.init()
         item.autosaveName = "TokenLensStatusItem"
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: "Token Lens 用量")
             button.imagePosition = .imageLeading
             button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             button.target = self
             button.action = #selector(toggle)
         }
-        visibilityObservation = item.observe(\.isVisible, options: [.new]) { [weak self] _, change in
-            if change.newValue == false { Task { @MainActor in self?.statusRoll.finish() } }
-        }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged),
-            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         popover.behavior = .transient
         popover.animates = false
         updateStatus()
@@ -44,8 +34,6 @@ final class MenuBarController: NSObject {
 
     func install(motionDisabled: Bool, openDashboard: @escaping () -> Void, openSettings: @escaping () -> Void,
                  openSession: @escaping (ConsentSession) -> Void) {
-        self.motionDisabled = motionDisabled
-        if motionDisabled { statusRoll.finish() }
         guard !installed else { return }
         installed = true
         notices?.openSession = { [weak self] destination in self?.navigate { openSession(destination) } }
@@ -62,12 +50,7 @@ final class MenuBarController: NSObject {
         popover.contentViewController = host
     }
 
-    @objc private func displayOptionsChanged() {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { statusRoll.finish() }
-    }
-
     @objc func toggle() {
-        statusRoll.finish()
         if popover.isShown { popover.performClose(nil); return }
         guard installed, let button = item.button else { return }
         NSApp.activate()
@@ -93,34 +76,30 @@ final class MenuBarController: NSObject {
                 $0.displayName.count <= 12 ? $0.displayName + " 等你确认" : "等你确认"
             }
             let title = mode == .icon ? "" : " " + (label ?? store.menuBarTitle)
-            let value: Double?
-            switch mode {
-            case .tokens: value = Double(store.today.total)
-            case .cost: value = store.today.cost
-            case .both, .icon: value = nil
-            }
             if let button = item.button {
-                if showingWaitIcon != !waiting.isEmpty {
-                    showingWaitIcon = !waiting.isEmpty
-                    button.image = NSImage(systemSymbolName: showingWaitIcon ? "hand.raised.fill" : "chart.bar.xaxis",
-                                           accessibilityDescription: showingWaitIcon ? "会话等你确认" : "Token Lens 用量")
-                }
-                statusRoll.show(title, value: waiting.isEmpty ? value : nil, on: button,
-                    animate: waiting.isEmpty && installed && item.isVisible && !motionDisabled && mode != .icon &&
-                        mode == lastMode && settings.theme == lastTheme)
+                Self.updateButton(button, title: title, waiting: !waiting.isEmpty)
+                let tip = waiting.first.map { $0.displayName + " 等你确认 · 点击查看会话" }
+                    ?? "Token Lens · 今日全部来源 · ⌘⇧M 打开用量面板"
+                if button.toolTip != tip { button.toolTip = tip }
             }
-            lastMode = mode
-            lastTheme = settings.theme
-            item.button?.toolTip = waiting.first.map { $0.displayName + " 等你确认 · 点击查看会话" }
-                ?? "Token Lens · 今日全部来源 · ⌘⇧M 打开用量面板"
-            switch settings.theme {
-            case .system: popover.appearance = nil
-            case .light: popover.appearance = NSAppearance(named: .aqua)
-            case .dark: popover.appearance = NSAppearance(named: .darkAqua)
+            let appearance: NSAppearance.Name? = switch settings.theme {
+            case .system: nil
+            case .light: .aqua
+            case .dark: .darkAqua
+            }
+            if popover.appearance?.name != appearance {
+                popover.appearance = appearance.flatMap(NSAppearance.init(named:))
             }
         } onChange: { [weak self] in
             Task { @MainActor in self?.updateStatus() }
         }
+    }
+
+    /// The small system item uses the native title and hit target even during rapid updates.
+    static func updateButton(_ button: NSStatusBarButton, title: String, waiting: Bool) {
+        let image = waiting ? waitingIcon : usageIcon
+        if button.image !== image { button.image = image }
+        if button.title != title { button.title = title }
     }
 }
 

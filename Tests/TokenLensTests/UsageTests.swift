@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-import QuartzCore
+import SwiftUI
 @testable import TokenLens
 
 struct UsageTests {
@@ -137,41 +137,17 @@ struct UsageTests {
         #expect(snapshot.totals.total == rows.reduce(0) { $0 + $1.total })
     }
 
-    @Test @MainActor func liveHaloAnimatesOnlyWhileVisibleInForeground() throws {
-        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
-        let halo = try #require(view.layer?.sublayers?.first as? CAShapeLayer)
-        view.setBreathing(visible: true, foreground: true)
-        let animation = try #require(halo.animation(forKey: "breathe") as? CAAnimationGroup)
-        #expect(animation.autoreverses && animation.duration == 3)
-        let tracks = try #require(animation.animations as? [CABasicAnimation])
-        #expect(tracks.compactMap(\.keyPath) == ["fillColor", "strokeColor"])
-        for track in tracks {
-            #expect(track.duration == animation.duration)
-            let alpha: CGFloat = track.keyPath == "fillColor" ? 1 : 0.3
-            #expect((track.fromValue as! CGColor).alpha == alpha && (track.toValue as! CGColor).alpha == alpha)
-        }
-        view.setBreathing(visible: true, foreground: false)
-        #expect(halo.animationKeys()?.isEmpty != false)
-        view.setBreathing(visible: true, foreground: true)
-        view.setBreathing(visible: false, foreground: true)
-        #expect(halo.animationKeys()?.isEmpty != false)
-    }
-
     @Test @MainActor func classicDotHasAUniformCoreAndTranslucentRingAtBothScales() throws {
-        let view = HaloView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
-        view.layout()
-        let layer = try #require(view.layer)
-        let dot = try #require(layer.sublayers?.first as? CAShapeLayer)
-        #expect(dot.path?.boundingBox == CGRect(x: 1.5, y: 1.5, width: 7, height: 7))
-        #expect(dot.lineWidth == 3 && dot.shadowOpacity == 0)
-        #expect(dot.fillColor == NSColor(srgbRed: 12/255, green: 163/255, blue: 12/255, alpha: 1).cgColor)
-        #expect(dot.strokeColor?.alpha == 0.3)
         for scale in [1, 2] {
             let side = 10 * scale
+            let dot = StatusDot(active: true).frame(width: 10, height: 10)
+            let renderer = ImageRenderer(content: dot)
+            renderer.scale = CGFloat(scale)
+            let image = try #require(renderer.cgImage)
             let bitmap = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
                                                 bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale)); layer.render(in: bitmap)
+            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
             let bytes = try #require(bitmap.data?.assumingMemoryBound(to: UInt8.self))
             func pixel(_ x: Int, _ y: Int) -> [UInt8] {
                 let start = 4 * (y * side + x)

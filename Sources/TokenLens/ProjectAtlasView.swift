@@ -106,6 +106,7 @@ struct ProjectAtlasView: View {
                     Text("全部项目").tag("")
                     ForEach(full) { star in Text(star.name).tag(star.id) }
                 }.labelsHidden().accessibilityLabel("定位项目")
+                    .interactionMotion(value: pinned)
                 if let shownLink {
                     Text("共同活跃日期").font(.headline)
                     Text((monthlyNames[shownLink.a] ?? "") + " × " + (monthlyNames[shownLink.b] ?? ""))
@@ -128,7 +129,7 @@ struct ProjectAtlasView: View {
                     dateList(focus.days.sorted())
                 } else {
                     Text("项目").font(.headline)
-                    Text("面积表示 Token，颜色表示主要模型。连线表示同日有记录。").font(.caption).foregroundStyle(.secondary)
+                    Text("面积 · Token　颜色 · 主要模型　连线 · 同日活跃").font(.caption).foregroundStyle(.secondary)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(stars) { star in
@@ -151,7 +152,11 @@ struct ProjectAtlasView: View {
             Button {
                 if !playing && day >= maxDay { day = 1 }
                 playing.toggle()
-            } label: { Image(systemName: playing ? "pause.fill" : "play.fill") }
+            } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .contentTransition(.opacity)
+                    .interactionMotion(value: playing)
+            }
                 .keyboardShortcut(.space, modifiers: []).accessibilityLabel(playing ? "暂停" : "逐日播放").disabled(maxDay <= 1 || full.isEmpty)
             Text("截至 " + date.formatted(.dateTime.month().day())).font(.callout.monospacedDigit()).frame(minWidth: 86)
             Slider(value: Binding(get: { Double(day) }, set: { day = Int($0); playing = false }),

@@ -156,8 +156,10 @@ struct FlowPage: View {
             Picker("度量", selection: $metric) {
                 ForEach(FlowMetric.allCases) { Text($0.label).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
+                .interactionMotion(value: metric)
             Toggle(isOn: $table) { Label("流向明细", systemImage: "tablecells").labelStyle(.iconOnly) }
                 .toggleStyle(.button).help("切换可用键盘浏览的流向明细")
+                .interactionMotion(value: table)
         }.fixedSize()
     }
 
@@ -192,6 +194,7 @@ struct FlowPage: View {
         return GlassCard(padding: 14) {
             HStack {
                 Text("关联记录").font(.mono(13, weight: .semibold))
+                    .help("列表显示整条记录的用量，流带显示所选构成的用量")
                 RollingNumber("\(rows.count) 条 · " + Fmt.tokens(rows.totalTokens) + " tok", value: Double(rows.totalTokens))
                     .font(.mono(10)).foregroundStyle(.secondary)
                 Spacer()
@@ -202,8 +205,6 @@ struct FlowPage: View {
                 Button { offset += pageSize } label: { Image(systemName: "chevron.right") }
                     .disabled(offset + pageSize >= rows.count).help("下一页")
             }
-            Text("下列数值为整条记录的用量；流带数值仅表示所选构成的贡献。")
-                .font(.mono(10)).foregroundStyle(.secondary)
             if rows.count == 0 { Text("没有符合条件的记录").font(.mono(12)).foregroundStyle(.secondary).padding(.vertical, 16) }
             LazyVStack(spacing: 0) {
                 ForEach(page) { row in
@@ -493,6 +494,7 @@ private struct FlowPlot: View {
                 guard !Task.isCancelled else { return }
                 hover = hover.expiring(ticket)
             }
+            .help("悬停查看流向，点击节点或流带固定筛选")
             .onChange(of: size) { _, _ in hover = FlowHoverState() }
             .onChange(of: generation) { _, _ in hover = FlowHoverState() }
             .onChange(of: selection) { _, _ in hover = FlowHoverState() }
@@ -503,11 +505,6 @@ private struct FlowPlot: View {
                     Text(name(for: active)).fontWeight(.semibold).truncationMode(.middle)
                     Text(FlowStyle.value(focus.total, metric: metric) + " · 占总量 " + Fmt.percent(focus.total / graph.total))
                         .monospacedDigit().fixedSize()
-                    Spacer(minLength: 0)
-                    Text("各列占比按所选用量计算").foregroundStyle(.secondary).fixedSize()
-                } else {
-                    Image(systemName: "cursorarrow")
-                    Text("悬停查看完整流向，点击节点或流带锁定筛选。")
                     Spacer(minLength: 0)
                 }
             }.font(.mono(10)).lineLimit(1).frame(height: 15)

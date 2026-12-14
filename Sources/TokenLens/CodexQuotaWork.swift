@@ -9,6 +9,8 @@ struct CodexQuotaWork: Codable, Hashable, Sendable {
     var provisional = false
     var cachedInput: Int? = nil
     var output: Int? = nil
+    // Set while rebuilding the in-memory history from existing dated receipts.
+    var confirmedAt: Date? = nil
 }
 
 /// A receipt can arrive just after its usage record. A later, explicitly different
@@ -60,12 +62,14 @@ struct CodexWorkLedger: Sendable {
         guard let values = ledger.rows[account]?.values else { return [] }
         // An exceptional burst exhausted this stream's in-flight pool matching buffer.
         // Keep the official value until uncertain work can no longer affect a live estimate.
-        guard !values.contains(where: { $0.status == .uncovered && now.timeIntervalSince($0.work.date) < 900 }) else { return [] }
+        guard !values.contains(where: { $0.status == .uncovered && $0.observed <= now
+            && now.timeIntervalSince($0.work.date) < 900 }) else { return [] }
         return values.compactMap { row in
-            guard row.work.date >= lower, row.work.date <= now,
+            guard row.work.date >= lower, row.work.date <= now, row.observed <= now,
                   row.status == .confirmed || (allowProvisional && row.status == .provisional) else { return nil }
             var work = row.work
             work.provisional = row.status == .provisional
+            work.confirmedAt = row.status == .confirmed ? row.observed : nil
             if work.provisional && now.timeIntervalSince(work.date) > 900 { return nil }
             return work
         }.sorted { ($0.date, $0.id) < ($1.date, $1.id) }

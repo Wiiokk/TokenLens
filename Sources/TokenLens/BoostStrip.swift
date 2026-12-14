@@ -1,7 +1,6 @@
 import SwiftUI
 
 enum BoostStyle {
-    static let shift = Animation.timingCurve(0.22, 0.78, 0.26, 1, duration: 0.34)
     static let change = AnyTransition.offset(y: 9).combined(with: .opacity)
     static let regular = AnyTransition.offset(y: -9).combined(with: .opacity)
     static let tint = Color(light: 0xAF4D05, dark: 0xFFAD54)
@@ -29,7 +28,7 @@ struct BoostSwitch: View {
             .background(on ? BoostStyle.amber.opacity(0.17) : Color.primary.opacity(0.055), in: Capsule())
             .overlay(Capsule().strokeBorder(BoostStyle.amber.opacity(on ? 0.6 : 0), lineWidth: pixel))
             .contentShape(Capsule())
-            .animation(disabled || reduced ? nil : .smooth(duration: 0.3), value: on)
+            .interactionMotion(value: on)
         }
         .buttonStyle(.plain)
         .background(BoostWave(on: on, animated: !reduced && !disabled))
@@ -73,7 +72,6 @@ struct BoostStrip: View {
                         .font(.mono(10)).foregroundStyle(.secondary).truncationMode(.middle)
                 } else {
                     Text("等待新请求").font(.mono(11, weight: .medium))
-                    Text("按日志写入更新").font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
             .lineLimit(1)

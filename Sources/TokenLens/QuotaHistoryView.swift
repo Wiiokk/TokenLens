@@ -177,13 +177,13 @@ struct QuotaHistoryView: View {
             clearSelection()
             return .handled
         }
+        .help("悬停查看读数，点击固定，左右键逐次查看")
         .accessibilityLabel("额度观测，左右键查看相邻读数")
 
         HStack {
             Label("实测", systemImage: "circle.fill").foregroundStyle(Palette.accent)
             if !resets.isEmpty { Label("预定重置", systemImage: "line.diagonal").foregroundStyle(Palette.series(6)) }
             Spacer()
-            if cursor == nil { Text("悬停查看 · 点击固定") }
             if let reset = selected?.reset { Text("窗口重置 " + Fmt.stamp(reset)) }
         }.font(.caption).foregroundStyle(.secondary)
         Divider()

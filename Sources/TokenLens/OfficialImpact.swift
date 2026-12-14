@@ -158,6 +158,7 @@ struct OfficialImpactSheet: View {
                 }
             }
         }.padding(18).frame(width: 654, height: 452, alignment: .topLeading)
+            .interactionMotion(value: expanded)
             .task(id: key) {
                 guard history.count >= 2, idx > 0 else { return }
                 let fresh = await store.officialImpact(from: history[idx-1], to: history[idx], now: now)
@@ -177,8 +178,10 @@ struct OfficialImpactSheet: View {
             Text("共同可计价 " + String(r.comparable) + " / " + String(r.measured) + " 次   ·   仅旧价 " + String(r.onlyPrevious)
                  + "   ·   仅新价 " + String(r.onlyCurrent) + "   ·   双方缺价 " + String(r.neither))
                 .font(.caption.monospacedDigit())
-            Text("账本中匹配自定义规则 " + String(r.manual) + " 次；此处统一按官方价与同一汇率试算。")
-                .font(.caption).foregroundStyle(.secondary)
+            if r.manual > 0 {
+                Text("匹配自定义价格的请求 " + String(r.manual) + " 次 · 本次按官方价试算")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
     }

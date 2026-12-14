@@ -63,8 +63,6 @@ struct ModelSimulationSheet: View {
                     ProgressView("正在试算…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            Text("固定每次请求的输入、缓存和输出，按当前标准 Token 价试算。工具费用和快速模式加价另计。")
-                .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(20).frame(width: 650, height: 450)
         .task(id: choice) {

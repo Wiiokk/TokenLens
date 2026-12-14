@@ -50,7 +50,7 @@ struct OverviewPage: View {
                 HomeAllowanceCard { page = .sources }
             }
             if store.hasLoaded && store.eventCount == 0 {
-                NoDataCard()
+                NoDataCard().pageArrival()
             } else {
                 pair(wide: wide, side: side) {
                     HeroCard(snapshot: s) { insight in
@@ -60,6 +60,7 @@ struct OverviewPage: View {
                 } right: {
                     ReadoutCard(snapshot: s)
                 }
+                .pageArrival()
 
                 pair(wide: wide, side: side) {
                     OverviewTrendCard(snapshot: s)
@@ -160,6 +161,27 @@ struct LiveReading {
     }
 }
 
+struct RateDirectionMark: View {
+    let direction: Pulse.RateDirection
+
+    private var display: (symbol: String, color: Color, label: String) {
+        switch direction {
+        case .rising:  ("arrow.up", .red, "速率持续上升")
+        case .falling: ("arrow.down", .green, "速率持续下降")
+        case .steady:  ("arrow.right", .secondary, "速率平稳或方向未定")
+        }
+    }
+
+    var body: some View {
+        Image(systemName: display.symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(display.color)
+            .frame(width: 12)
+            .accessibilityLabel(display.label)
+            .help(display.label)
+    }
+}
+
 struct LiveStrip: View {
     @Environment(\.pixelLength) private var pixel
     let goToBudget: () -> Void
@@ -167,12 +189,9 @@ struct LiveStrip: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.motionDisabled) private var disabled
 
     var body: some View {
         let on = store.boost.enabled
-        let motion = reduced || disabled ? nil : BoostStyle.shift
         GlassCard(padding: 9, spacing: 0) {
             GeometryReader { bounds in
                 HStack(spacing: 0) {
@@ -183,32 +202,32 @@ struct LiveStrip: View {
                     // Keep the status lamp, menu hit regions and pinned header at a constant height.
                     ZStack(alignment: .leading) {
                         if on {
-                            BoostStrip().transition(BoostStyle.change)
+                            BoostStrip().transition(.identity)
                         } else {
                             ViewThatFits(in: .horizontal) {
                                 metrics(chartWidth: 76, showToday: true)
                                 metrics(chartWidth: 44, showToday: true)
                                 metrics(chartWidth: 32, showToday: false)
-                            }.transition(BoostStyle.regular)
+                            }.transition(.identity)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .animation(motion, value: on)
                 }.frame(height: bounds.size.height)
             }.frame(height: 34)
         }
         .fixedSize(horizontal: false, vertical: true)
+        .environment(\.motionDisabled, true)
         .background {
-            // A fading-out readout must not keep a file subscription alive.
+            // File monitoring is independent of the strip’s appearance.
             if on { BoostVisibility(monitor: store.boost) }
         }
         .overlay {
             let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
             shape.strokeBorder(BoostStyle.amber.opacity(0.44), lineWidth: pixel)
                 .opacity(on ? 1 : 0)
-                .animation(motion, value: on)
                 .allowsHitTesting(false)
         }
+        .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 
     private func status(width statusWidth: CGFloat) -> some View {
@@ -251,7 +270,7 @@ struct LiveStrip: View {
         let p = store.pulse
         return HStack(spacing: 0) {
             segment("速率 · 15 分钟均值", Fmt.tokens(p.ratePerMinute) + "/min", raw: Double(p.ratePerMinute),
-                    counting: { Fmt.tokens(Int($0.rounded())) + "/min" }) {
+                    counting: { Fmt.tokens(Int($0.rounded())) + "/min" }, direction: p.rateDirection) {
                 Sparkline(values: p.perMinute, color: Palette.accent).frame(width: chartWidth, height: 22)
                     .accessibilityHidden(true).help("近 60 分钟每分钟 Token")
             }
@@ -288,11 +307,15 @@ struct LiveStrip: View {
     }
 
     private func segment<Extra: View>(_ label: String, _ value: String, raw: Double? = nil,
-                                      counting: ((Double) -> String)? = nil, @ViewBuilder extra: () -> Extra) -> some View {
+                                      counting: ((Double) -> String)? = nil, direction: Pulse.RateDirection? = nil,
+                                      @ViewBuilder extra: () -> Extra) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                RollingNumber(value, value: raw, counting: counting).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
+                HStack(spacing: 3) {
+                    RollingNumber(value, value: raw, counting: counting).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
+                    if let direction { RateDirectionMark(direction: direction) }
+                }
             }
             extra()
         }
@@ -321,8 +344,6 @@ private struct HeroNumbers: View {
     let snapshot: Snapshot
     @Environment(UsageStore.self) private var store
 
-    @Environment(\.motionDisabled) private var disabled
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let boosted = store.boost.enabled
@@ -350,7 +371,7 @@ private struct HeroNumbers: View {
                     }
                     .frame(height: 39, alignment: .leading)
                     .lineLimit(1).help(Fmt.exact(total) + " Token")
-                    .animation(disabled || reduced ? nil : BoostStyle.shift, value: boosted)
+                    .interactionMotion(value: boosted)
                 }
                 .frame(width: min(217, bounds.size.width * 0.51), alignment: .leading)
                 Divider().frame(height: 31)
@@ -538,6 +559,7 @@ struct ReadoutCard: View {
                 }
             }
         }
+        .interactionMotion(value: expanded)
     }
 
     private func metric(_ title: String, _ amount: String, raw: Double, hint: String) -> some View {
@@ -645,7 +667,7 @@ struct RequestTailCard: View {
 
     var body: some View {
         GlassCard(spacing: 6) {
-            CardHeader(title: "请求流", subtitle: "最新的 API 响应", symbol: "text.line.last.and.arrowtriangle.forward", tag: "tail -f") {
+            CardHeader(title: "请求流", symbol: "text.line.last.and.arrowtriangle.forward", tag: "tail -f") {
                 Button("全部", action: more).buttonStyle(.plain).font(.mono(10)).foregroundStyle(Palette.accent)
                     .accessibilityLabel("查看全部请求")
             }
@@ -688,7 +710,7 @@ struct ContextCard: View {
     var body: some View {
         let t = snapshot.totals
         GlassCard(spacing: 8) {
-            CardHeader(title: "上下文", subtitle: "每次请求的提示长度（含缓存）", symbol: "text.alignleft", tag: "context")
+            CardHeader(title: "上下文", symbol: "text.alignleft", tag: "context")
             HStack(spacing: 0) {
                 stat("AVG", Fmt.tokens(t.avgPrompt))
                 stat("P50", Fmt.tokens(snapshot.p50Prompt))
@@ -740,7 +762,7 @@ struct CompactionCard: View {
 
     var body: some View {
         GlassCard(spacing: 7) {
-            CardHeader(title: "会话压缩", subtitle: "/compact 与自动压缩的用量（对账自 Claude Code 累计记录）",
+            CardHeader(title: "会话压缩",
                        symbol: "arrow.down.right.and.arrow.up.left", tag: "compact")
             if rows.isEmpty {
                 EmptyHint(text: "这个时间段没有压缩")
@@ -759,17 +781,13 @@ struct CompactionCard: View {
                             RollingNumber(r.preTokens > 0 ? Fmt.tokens(r.preTokens) + " → " + Fmt.tokens(r.postTokens) : "—")
                             HStack(spacing: 4) {
                                 RollingNumber(Fmt.tokens(r.tokens), value: Double(r.tokens)).fontWeight(.semibold)
-                                if r.estimated { TagLabel(text: "估算") }
+                                if r.estimated { TagLabel(text: "估算").help("等待 Claude Code 累计记录校准") }
                             }
                             RollingNumber(Fmt.coveredMoney(r.amount), value: r.amount.entirelyUnpriced ? nil : r.amount.value).gridColumnAlignment(.trailing)
                         }
                         .font(.mono(10.5))
                         .monospacedDigit()
                     }
-                }
-                if rows.contains(where: \.estimated) {
-                    Text("估算：按压缩前上下文（缓存读取）与摘要长度推算；Claude Code 写入下一条累计记录后自动换成准确值。")
-                        .font(.mono(9.5)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -834,7 +852,7 @@ struct BudgetRing: View {
                 }
             }
         }
-        .animation(.spring(response: 0.6, dampingFraction: 0.8), value: fraction)
+        .interactionMotion(value: fraction)
     }
 }
 
@@ -844,7 +862,7 @@ struct NoDataCard: View {
             VStack(spacing: 10) {
                 Image(systemName: "tray").font(.system(size: 30)).foregroundStyle(.secondary)
                 Text("还没有找到用量记录").font(.mono(15, weight: .semibold))
-                Text("Token Lens 读取 Claude Code（含 Cowork 任务）、Codex 与 DeepSeek Harness 的本地记录；连接 claude.ai 后还会统计网页和 App 里的对话。可以在「数据源」查看每个位置的扫描结果，或在设置里添加目录。")
+                Text("在「数据源」检查扫描位置，或在设置中添加记录目录。")
                     .font(.mono(11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)

@@ -162,6 +162,35 @@ struct QuotaPoolTests {
         #expect(log.history(direct: [identified]).map(\.used) == [40])
     }
 
+    @Test func equalTimeLogCollisionsSurviveReorderedScanAndTailHandoff() throws {
+        let root = "/unit"
+        func snapshot(_ primary: Int, _ secondary: Int, at time: Date) throws -> CodexQuota {
+            let fields: [String: Any] = ["account_id": "A", "limit_id": "codex",
+                "primary": ["window_minutes": 10080, "used_percent": primary],
+                "secondary": ["window_minutes": 300, "used_percent": secondary]]
+            return try #require(CodexQuota.parse(fields, at: time))
+        }
+        let a = try snapshot(9, 70, at: date), b = try snapshot(10, 60, at: date)
+        let direct = try CodexAccountLimits.decode(["accountId": "A", "rateLimits": [
+            "limitId": "codex", "primary": ["usedPercent": 8, "windowDurationMins": 10080]]], root: root, at: date)
+        for (indexed, live) in [(a, b), (b, a)] {
+            var log = CodexQuotaLog(root: root)
+            log.add(indexed)
+            var withTail = log
+            withTail.add(live, history: false)
+            #expect(withTail.reports(direct: nil).first?.snapshot == b)
+            log.add(live)
+            log.add(indexed)
+            #expect(log.reports(direct: nil).first?.snapshot == b)
+            #expect(log.history(direct: []).count == 4)
+            #expect(log.reports(direct: direct).first?.snapshot.windows.first?.usedPercent == 8)
+            #expect(log.reports(direct: direct).first?.direct == true)
+            let correction = try snapshot(7, 50, at: date.addingTimeInterval(0.001))
+            log.add(correction)
+            #expect(log.reports(direct: direct).first?.snapshot == correction)
+        }
+    }
+
     @Test func simultaneousAPIErrorsKeepBothSessionsAndDeduplicateIndexedCopies() {
         let older = ApiError(date: date, sessionId: "a", category: "限流")
         let another = ApiError(date: date, sessionId: "b", category: "限流")

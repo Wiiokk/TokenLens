@@ -215,5 +215,6 @@ struct ConsentScoreCard: View {
                 Button(all ? "收起" : "展开最近 \(min(64, ordered.count)) 段") { all.toggle() }.controlSize(.small)
             }
         }.fixedSize(horizontal: false, vertical: true)
+            .interactionMotion(value: all)
     }
 }

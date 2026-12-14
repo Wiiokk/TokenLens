@@ -109,6 +109,7 @@ struct CustomPeriodEditor: View {
                 Text("最近天数").tag(false)
                 Text("指定日期").tag(true)
             }.pickerStyle(.segmented).labelsHidden()
+                .interactionMotion(value: fixed)
             if fixed {
                 DayRangeFields(days: $days)
             } else {
@@ -131,6 +132,7 @@ struct CustomPeriodEditor: View {
                 }.keyboardShortcut(.defaultAction)
             }
         }.padding(14).frame(width: 340)
+            .interactionMotion(value: fixed)
     }
 }
 
@@ -214,6 +216,7 @@ struct PeriodComparisonSheet: View {
                 Text("用量变化").tag(false)
                 Text("费用瀑布图").tag(true)
             }.pickerStyle(.segmented).labelsHidden().frame(width: 215)
+                .interactionMotion(value: money)
             if let result, money {
                 CostWaterfallView(comparison: result)
             } else if let result {
@@ -237,6 +240,7 @@ struct PeriodComparisonSheet: View {
                     Picker("分组", selection: $byModel) {
                         Text("项目").tag(false); Text("模型").tag(true)
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 140)
+                        .interactionMotion(value: byModel)
                 }
                 let left = byModel ? result.first.models : result.first.projects
                 let right = byModel ? result.second.models : result.second.projects
@@ -269,6 +273,8 @@ struct PeriodComparisonSheet: View {
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .padding(20).frame(width: 716, height: 476)
+        .interactionMotion(value: byModel)
+        .interactionMotion(value: money)
         .task(id: Query(a: a, b: b, generation: store.analysisGeneration, pricing: settings.pricingRevision, vendor: store.vendorFilter)) {
             result = nil
             let fresh = await store.comparePeriods(a.interval(), b.interval())

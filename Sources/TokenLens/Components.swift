@@ -79,8 +79,6 @@ struct WindowAccessor: NSViewRepresentable {
 /// Window background: vibrancy, a static glow, a faint engineering grid and the user's tint. Nothing animates.
 struct WindowBackdrop: View {
     var boosted = false
-    @Environment(\.motionDisabled) private var disabled
-    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
 
@@ -91,7 +89,7 @@ struct WindowBackdrop: View {
                 ZStack {
                     RadialGradient(colors: [(boosted ? BoostStyle.amber : Palette.accent).opacity(scheme == .dark ? 0.22 : 0.12), .clear],
                                    center: .topTrailing, startRadius: 0, endRadius: 700)
-                        .animation(disabled || reduced ? nil : .smooth(duration: 0.38), value: boosted)
+                        .interactionMotion(value: boosted)
                     RadialGradient(colors: [Color(hex: 0xD97757).opacity(scheme == .dark ? 0.16 : 0.09), .clear],
                                    center: .bottomLeading, startRadius: 0, endRadius: 650)
                 }

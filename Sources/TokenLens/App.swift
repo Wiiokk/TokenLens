@@ -283,6 +283,7 @@ struct MenuBarPanel: View {
     var onSettings: (() -> Void)? = nil
     var onSession: ((ConsentSession) -> Void)? = nil
     @ViewState private var selectedQuotaPool = ""
+    @ViewState private var showQuotaDetails = false
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.openWindow) private var openWindow
@@ -291,6 +292,7 @@ struct MenuBarPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+                .transaction { $0.animation = nil; $0.disablesAnimations = true }
             if !store.activeAgents.isEmpty {
                 ConsentList(sessions: store.activeAgents) { destination in
                     if let onSession { onSession(destination) } else { openWindow(value: destination) }
@@ -311,7 +313,8 @@ struct MenuBarPanel: View {
                     }.font(.mono(11))
                 }
             }
-            liveBlock
+            liveBlock.environment(\.motionDisabled, true)
+                .transaction { $0.animation = nil; $0.disablesAnimations = true }
             weekBlock
             if store.pricingIsCurrent { monthBlock } else { Text("正在更新本月费用").font(.caption).foregroundStyle(.secondary) }
         }
@@ -468,16 +471,29 @@ struct MenuBarPanel: View {
                     }
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(report.snapshot.windows) { window in
-                            CodexQuotaOutlook(report: report, window: window, now: context.date)
+                            CodexQuotaOutlook(report: report, window: window, now: context.date,
+                                              expanded: showQuotaDetails, explainsForecast: false)
                         }
                     }
-                    Text((report.snapshot.windows.isEmpty ? "未返回有效窗口 · " : "") + report.note(at: context.date))
-                        .font(.mono(9.5)).foregroundStyle(.secondary)
+                    HStack {
+                        Text((report.snapshot.windows.isEmpty ? "未返回有效窗口 · " : "") + report.note(at: context.date))
+                            .font(.mono(9.5)).foregroundStyle(.secondary)
+                        Spacer(minLength: 6)
+                        if !report.snapshot.windows.isEmpty {
+                            Button { showQuotaDetails.toggle() } label: {
+                                Label(showQuotaDetails ? "收起" : "详情", systemImage: showQuotaDetails ? "chevron.up" : "chevron.down")
+                            }
+                            .buttonStyle(.plain).font(.mono(10))
+                            .accessibilityLabel(showQuotaDetails ? "收起额度详情" : "展开额度详情")
+                        }
+                    }
                 } else {
                     Text(settings.codexEnabled ? "暂无额度快照 · 使用 Codex 后自动更新" : "Codex 数据源已停用")
                         .font(.mono(10)).foregroundStyle(.secondary)
                 }
             }
+            .interactionMotion(value: showQuotaDetails)
+            .interactionMotion(value: selectedQuotaPool)
         }
     }
 
@@ -517,7 +533,10 @@ struct MenuBarPanel: View {
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("速率 · " + (store.scope.label)).font(.mono(10)).foregroundStyle(.secondary)
-                RollingNumber(Fmt.tokens(p.ratePerMinute) + "/min", value: Double(p.ratePerMinute)).font(.mono(12, weight: .semibold)).monospacedDigit()
+                HStack(spacing: 3) {
+                    RollingNumber(Fmt.tokens(p.ratePerMinute) + "/min", value: Double(p.ratePerMinute)).font(.mono(12, weight: .semibold)).monospacedDigit()
+                    RateDirectionMark(direction: p.rateDirection)
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
             Sparkline(values: p.perMinute).frame(height: 24)
@@ -589,8 +608,6 @@ struct MenuBarPanel: View {
                 let f = m.spent / budget
                 MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
             }
-            Text("今日、近 7 天与本月为全部来源的本机记录；金额为 API 等价估算，并非订阅账单。")
-                .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 

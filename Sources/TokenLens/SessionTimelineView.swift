@@ -107,19 +107,19 @@ struct SessionTimelineView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         chartTitle("请求上下文", note: "淡色区域为缓存读取")
                         contextChart.frame(height: prepared.hasClaudeCode ? 133 : 155)
+                            .help("拖选缩放，点击定位，左右键逐请求查看")
                         if prepared.hasClaudeCode { CacheReplayReadout(mark: hoveredCache, isEmpty: cacheMarks.isEmpty) }
-                        chartTitle("输出", note: "含思考 Token")
+                        chartTitle("输出")
                         outputChart.frame(height: 90)
-                        chartTitle("API 等价金额", note: "未定价请求保留缺口")
+                        chartTitle("API 等价金额")
                         costChart.frame(height: 90)
                         HStack {
-                            Text("拖选缩放 · 点击定位 · ← → 逐请求").font(.mono(10)).foregroundStyle(.secondary)
                             Spacer()
                             Button { zoomAroundSelection() } label: { Image(systemName: "plus.magnifyingglass") }
                                 .help("围绕所选请求放大（⌘+）").keyboardShortcut("+", modifiers: .command)
                                 .controlSize(.small)
                             if zoom != nil { Button("重置缩放") { zoom = nil }.controlSize(.small) }
-                        }
+                        }.interactionMotion(value: zoom != nil)
                         eventLegend
                     }.frame(maxWidth: .infinity)
                     selectionPanel.frame(width: 245)
@@ -205,6 +205,7 @@ struct SessionTimelineView: View {
                         Text("实测请求").tag(false)
                         Text("估算回复").tag(true)
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        .interactionMotion(value: showEstimates)
                 }
                 if let activitySession {
                     CodexThreadButton(destination: activitySession)
@@ -217,6 +218,7 @@ struct SessionTimelineView: View {
                         Text("当前筛选").tag(false)
                         Text("完整会话").tag(true)
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                        .interactionMotion(value: fullSession)
                 }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -235,8 +237,6 @@ struct SessionTimelineView: View {
     private var estimatedReplies: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Claude 对话 · 估算回复").font(.mono(13, weight: .semibold))
-            Text("Token 由对话内容长度估算。选择回复可查看明细。")
-                .font(.mono(11)).foregroundStyle(.secondary)
             List(prepared.estimated) { record in
                 Button { detail = record } label: {
                     HStack {
@@ -252,10 +252,10 @@ struct SessionTimelineView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func chartTitle(_ title: String, note: String) -> some View {
+    private func chartTitle(_ title: String, note: String? = nil) -> some View {
         HStack {
             Text(title).font(.mono(11, weight: .semibold))
-            Text(note).font(.mono(9)).foregroundStyle(.secondary)
+            if let note { Text(note).font(.mono(9)).foregroundStyle(.secondary) }
             Spacer()
         }
     }
@@ -403,8 +403,6 @@ struct SessionTimelineView: View {
                 stat("其中思考", Fmt.tokens(r.event.thinking), Double(r.event.thinking))
                 stat("API 等价", RequestsPage.money(r.charge), r.cost)
                 Button("查看请求详情") { detail = r }.buttonStyle(.glass).controlSize(.small)
-                Text("上下文来自每次请求的输入记录，不等同于模型上下文上限。")
-                    .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }.padding(12).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
@@ -475,7 +473,7 @@ struct CacheReplayReadout: View {
             } else if isEmpty {
                 Text("此范围暂无重建记录").help("在数据源中接入 Claude Code 状态栏，可记录此后的主会话缓存重建。")
             } else {
-                Text("缓存回放 · 悬停刻度查看重建")
+                Text("缓存重建").help("悬停刻度查看对应的重建记录")
             }
             Spacer(minLength: 0)
         }.font(.mono(9)).foregroundStyle(.secondary)

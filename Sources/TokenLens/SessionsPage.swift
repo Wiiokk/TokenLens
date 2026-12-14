@@ -86,8 +86,6 @@ struct SessionsPage: View {
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $filter.client)
                 Spacer()
-                Text("拖动表头调整列宽，右键表头可隐藏列")
-                    .font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
             }
             .pageArrival(.heading)
             GlassCard(padding: 8) {
@@ -331,7 +329,7 @@ struct SessionInspector: View {
                         Button("展开时间轴") { showTimeline = true }.controlSize(.small)
                     }
                     if timeline.estimatedReplies > 0 {
-                        Text("Claude 对话估算 \(timeline.estimatedReplies) 条 · " + Fmt.tokens(timeline.estimatedReplyTokens) + " tok，可展开查看明细。")
+                        Text("Claude 对话估算 \(timeline.estimatedReplies) 条 · " + Fmt.tokens(timeline.estimatedReplyTokens) + " tok")
                             .font(.mono(10)).foregroundStyle(.secondary)
                     }
                     if !requests.isEmpty {

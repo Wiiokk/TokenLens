@@ -72,19 +72,19 @@ struct ActivityPage: View {
                             ForEach(HeatMetric.allCases) { Text($0.label).tag($0) }
                         }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                        .interactionMotion(value: metric)
                     }
                     Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)") { elapsed in
                         HeatmapCanvas(cells: cells, metric: metric, peak: distribution.peak, hovered: $hovered, elapsed: elapsed)
                     }
                         .frame(height: 7 * HeatmapCanvas.cellH + 16)
+                        .help("悬停查看该时段用量")
                     HStack {
                         if let h = hovered {
                             let from = String(format: "%02d:%02d", h.hour, h.slot % 2 * 30)
                             let to = String(format: "%02d:%02d", (h.slot + 1) / 2, (h.slot + 1) % 2 * 30)
                             activityReadout("周\(weekdays[h.weekday]) \(from)–\(to)", tokens: h.tokens, requests: h.requests, amount: h.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
-                        } else {
-                            Text("把指针放在格子上查看详情").font(.mono(11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()
@@ -108,12 +108,11 @@ struct ActivityPage: View {
                         CalendarCanvas(days: days, metric: metric, peak: dayPeak, hovered: $hoveredDay, elapsed: elapsed) { replayDay = $0 }
                     }
                         .frame(height: 14 + 7 * CalendarCanvas.cell)
+                        .help("悬停查看用量，点击回放当天的项目与会话")
                     HStack {
                         if let d = hoveredDay {
                             activityReadout(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)), tokens: d.tokens, requests: d.requests, amount: d.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
-                        } else {
-                            Text("点击日期回放当天的项目与会话").font(.mono(11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()

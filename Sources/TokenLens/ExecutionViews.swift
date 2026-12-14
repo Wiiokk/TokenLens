@@ -112,6 +112,7 @@ private struct ExecutionWorkspace: View {
                         Picker("分析内容", selection: $section) {
                             ForEach(ExecutionSection.allCases) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
+                            .interactionMotion(value: section)
                     }
                 }.fixedSize(horizontal: false, vertical: true)
                 let waits = waitResult?.query == waitQuery ? waitResult?.rows ?? [] : []
@@ -168,11 +169,11 @@ private struct ExecutionTurnsCard: View {
                 ExecutionHealthCard(snapshot: snapshot, sessionID: selected.threadID, turnID: selected.id)
             }
             GlassCard(padding: 12, spacing: 8) {
-                CardHeader(title: "任务轮次", subtitle: "一轮可包含多个模型请求与并行工具", symbol: "list.bullet.rectangle", tag: "turns") {
+                CardHeader(title: "任务轮次", symbol: "list.bullet.rectangle", tag: "turns") {
                     pagination
                 }
                 if snapshot.coverage.unpriced > 0 {
-                    Text("“已计”金额只包含有价格的响应。").font(.mono(9)).foregroundStyle(Palette.warning)
+                    Text("部分响应未定价").font(.mono(9)).foregroundStyle(Palette.warning)
                 }
                 ForEach(Array(turns.dropFirst(page * pageSize).prefix(pageSize))) { turn in
                     turnRow(turn, selected: current?.id == turn.id)
@@ -233,9 +234,12 @@ struct ExecutionScoreCard: View {
             }
             readouts
             ExecutionScore(layout: ExecutionScoreLayout(turn), selectedID: $selectedActivityID)
+                .help("点击时间片段查看活动类型、耗时和状态")
             activityDetail
-            Text(turn.isPartial ? "此轮跨出筛选范围，用量只含范围内响应；完整耗时不进入汇总。时间片段保留记录的起止时间。" : "时间轨道允许并行重叠；空白仅代表未归因，不等同于模型思考。首 Token 等待是轮次级读数。")
-                .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if turn.isPartial {
+                Text("此轮部分响应在筛选范围外，完整耗时未计入汇总。")
+                    .font(.mono(9.5)).foregroundStyle(.secondary)
+            }
             if turn.totals.unpriced > 0 {
                 RollingNumber("\(turn.totals.unpriced) 条记录金额待核，已知分项已计入。")
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
@@ -273,9 +277,6 @@ struct ExecutionScoreCard: View {
                 Spacer()
                 Button("清除") { selectedActivityID = nil }.controlSize(.small)
             }.font(.mono(10)).foregroundStyle(.secondary)
-        } else {
-            Text("点击时间片段查看活动类型、耗时和结构化状态。")
-                .font(.mono(10)).foregroundStyle(.secondary)
         }
     }
 }
@@ -468,6 +469,7 @@ struct ExecutionHealthCard: View {
                         Text("窗口占用").tag(false)
                         Text("Token").tag(true)
                     }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 152)
+                        .interactionMotion(value: showTokens)
                 } else if !series.points.isEmpty {
                     TagLabel(text: "Token · 上限未知")
                 }
@@ -683,13 +685,13 @@ private struct ExecutionAgentsCard: View {
 
     var body: some View {
         GlassCard(padding: 12, spacing: 8) {
-            CardHeader(title: "代理协作树", subtitle: "父子关系来自记录；普通分叉单独标记", symbol: "point.3.connected.trianglepath.dotted", tag: "agents") {
+            CardHeader(title: "代理协作树", symbol: "point.3.connected.trianglepath.dotted", tag: "agents") {
                 Button(collapsed.isEmpty ? "折叠分支" : "展开全部") {
                     collapsed = collapsed.isEmpty ? Set(snapshot.agents.filter { !$0.childrenIDs.isEmpty }.map(\.id)) : []
                 }.controlSize(.small)
             }
             if snapshot.agents.contains(where: { $0.unpriced > 0 }) {
-                Text("部分响应未定价；带“部分定价”的金额仅含已定价记录。")
+                Text("部分响应未定价")
                     .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
             HStack {
@@ -703,8 +705,6 @@ private struct ExecutionAgentsCard: View {
                     Divider()
                 }
             }
-            Text("自身与含子级合计不能相加。合计按全局时间与来源计算；祖先节点可能包含未在此列出的其他分支。点击会话查看其自身执行记录。")
-                .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.fixedSize(horizontal: false, vertical: true)
     }
 
@@ -713,7 +713,11 @@ private struct ExecutionAgentsCard: View {
             Color.clear.frame(width: CGFloat(min(node.depth, 8) * 12), height: 1)
             Button {
                 if collapsed.contains(node.id) { collapsed.remove(node.id) } else { collapsed.insert(node.id) }
-            } label: { Image(systemName: collapsed.contains(node.id) ? "chevron.right" : "chevron.down").frame(width: 12) }
+            } label: {
+                Image(systemName: "chevron.right").frame(width: 12)
+                    .rotationEffect(.degrees(collapsed.contains(node.id) ? 0 : 90))
+                    .interactionMotion(value: collapsed.contains(node.id))
+            }
                 .buttonStyle(.plain).disabled(node.childrenIDs.isEmpty).opacity(node.childrenIDs.isEmpty ? 0.25 : 1)
                 .accessibilityLabel(collapsed.contains(node.id) ? "展开子代理" : "折叠子代理")
             Button { openSession(node.id) } label: {
@@ -750,15 +754,13 @@ private struct ExecutionToolsCard: View {
         VStack(spacing: 10) {
             ToolPartnersCard(snapshot: snapshot)
             GlassCard(padding: 12, spacing: 8) {
-                CardHeader(title: "工具活动谱", subtitle: "累计操作耗时允许重叠，不代表任务墙钟总时间", symbol: "wrench.and.screwdriver", tag: "tools")
+                CardHeader(title: "工具活动谱", symbol: "wrench.and.screwdriver", tag: "tools")
                 ForEach(snapshot.tools) { tool in toolRow(tool) }
                 RollingNumber("命令非零退出 \(nonzeroExits) 次 · 文件操作 \(fileChanges) 次")
                     .font(.mono(10, weight: .medium)).foregroundStyle(.secondary)
-                Text("命令非零退出单独计数，不等于任务失败；文件数是编辑活动，不代表最终产出。")
-                    .font(.mono(9.5)).foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
             GlassCard(padding: 12, spacing: 8) {
-                CardHeader(title: "耗时较长的操作", subtitle: "最多列出 12 项；不显示原始命令、参数或文件路径", symbol: "clock", tag: "slow")
+                CardHeader(title: "耗时较长的操作", symbol: "clock", tag: "slow")
                 if snapshot.slowestTools.isEmpty { EmptyHint(text: "当前范围没有已记录耗时的工具操作") }
                 ForEach(snapshot.slowestTools) { activity in
                     slowRow(activity)
@@ -848,10 +850,11 @@ private struct ExecutionMatrixCard: View {
 
     var body: some View {
         GlassCard(padding: 12, spacing: 10) {
-            CardHeader(title: "模型 × 思考强度", subtitle: "每格显示当前范围的指标与可用样本数", symbol: "square.grid.3x3", tag: "effort") {
+            CardHeader(title: "模型 × 思考强度", symbol: "square.grid.3x3", tag: "effort") {
                 Picker("矩阵指标", selection: $metric) {
                     ForEach(ExecutionMatrixMetric.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.menu).labelsHidden().frame(width: 155)
+                    .interactionMotion(value: metric)
             }
             if metric == .cost && snapshot.coverage.unpriced > 0 {
                 RollingNumber("\(snapshot.coverage.unpriced) 条响应金额待核。带 * 的金额仅含已核分项。")
@@ -863,9 +866,9 @@ private struct ExecutionMatrixCard: View {
                 ScrollView(.horizontal) { matrixGrid }
                     .frame(height: CGFloat(models.count * 55 + 24))
             }
-            if let selected { selectedDetail(selected) }
-            Text("颜色仅表示本指标大小；任务难度未控制，不能据此比较质量或推断因果。少样本照实标注，不生成评分。")
-                .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                if let selected { selectedDetail(selected) }
+            }.interactionMotion(value: selectedID)
         }.fixedSize(horizontal: false, vertical: true)
     }
 
@@ -955,10 +958,9 @@ struct ExecutionCoverageCard: View {
             if expanded {
                 RollingNumber("缺少总耗时 \(max(0, coverage.turns - coverage.timedTurns)) 轮；首 Token \(max(0, coverage.turns - coverage.firstTokenTurns)) 轮；未关联响应 \(max(0, coverage.responses - coverage.linkedResponses)) 条；未定价 \(max(0, coverage.unpriced)) 条。")
                     .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("计数来自结构化记录；没有数据与 0 不同。轮次跨出筛选区间时，不把完整耗时混入当前范围。")
-                    .font(.mono(9.5)).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
+            .interactionMotion(value: expanded)
     }
     private func coverageItem(_ label: String, _ numerator: Int, _ denominator: Int) -> some View {
         VStack(alignment: .leading, spacing: 3) {

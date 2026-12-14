@@ -38,6 +38,7 @@ struct HomeAllowanceCard: View {
                     details
                 }
             }.fixedSize(horizontal: false, vertical: true)
+                .interactionMotion(value: expanded)
         }
         .sheet(isPresented: $showHistory) { QuotaHistoryView(provider: settings.homeProvider) }
         .sheet(isPresented: $connecting) { ConnectClaudeSheet() }
@@ -208,8 +209,10 @@ struct HomeAllowanceCard: View {
             } else if store.plan.active {
                 claudeValue
             }
-            Text(coverageNote).font(.mono(10)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let coverageNote {
+                Text(coverageNote).font(.mono(10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             actions
         }
     }
@@ -260,25 +263,23 @@ struct HomeAllowanceCard: View {
         }.font(.mono(10)).buttonStyle(.plain).foregroundStyle(Palette.accent)
     }
 
-    private var coverageNote: String {
-        if isChatGPT {
-            return "额度随本机 Codex 记录更新，可手动核对账户。消耗趋势取同账户、同池、同一重置周期的观测；预测随实际节奏变化。"
-        }
+    private var coverageNote: String? {
+        guard !isChatGPT else { return nil }
         switch store.account.status {
         case .needsLogin:
-            return "claude.ai 登录已过期，当前使用本机估算，不含网页与 App 对话。连接后可重新核对官方额度。"
+            return "claude.ai 登录已过期 · 当前为本机估算"
         case .failed:
-            return "官方额度读取失败，当前使用本机估算，不含网页与 App 对话。可刷新或重新连接。"
+            return "官方额度读取失败 · 可刷新或重新连接"
         default: break
         }
         if store.plan.officialFromDesktop {
-            return "官方百分比来自 Claude 桌面快照，重置时间为估算；其余窗口保留各自来源。Token 与金额仅统计本机 Claude Code 记录。"
+            return "Claude 桌面额度快照 · 重置时间为估算"
         }
         if store.plan.officialAt != nil {
             let limits = [store.plan.opusWeek.map { "Opus 周限额 " + Fmt.percent($0, digits: 0) },
                           store.plan.sonnetWeek.map { "Sonnet 周限额 " + Fmt.percent($0, digits: 0) }].compactMap { $0 }
-            return "官方窗口含网页与 App 用量；其余窗口保留估算来源。Token 与金额仅统计本机 Claude Code 记录。" + limits.joined(separator: " · ")
+            return limits.isEmpty ? nil : limits.joined(separator: " · ")
         }
-        return "当前为本机估算，不含网页与 App 对话；连接 claude.ai 可核对官方额度，或按 /usage 手动校准。API 等价金额不是订阅账单。"
+        return "当前为本机估算 · 未覆盖网页与 App 对话"
     }
 }

@@ -14,8 +14,6 @@ struct ProjectManagerSheet: View {
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("同一 Git 仓库的工作树已自动汇总。可将旧目录或单独记录的项目归入现有项目。")
-                .foregroundStyle(.secondary)
             let groups = store.projectCatalog.groups
             if groups.count >= 2 {
                 HStack {
@@ -23,7 +21,8 @@ struct ProjectManagerSheet: View {
                     Image(systemName: "arrow.right").foregroundStyle(.secondary)
                     picker("归入项目", $target, groups)
                 }
-                ForEach([source, target].filter { !$0.isEmpty }, id: \.self) { id in
+                let selected = source == target ? [source] : [source, target]
+                ForEach(selected.filter { !$0.isEmpty }, id: \.self) { id in
                     if let path = store.projectCatalog.projects[id]?.directory {
                         Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(path)
                     }
@@ -59,6 +58,7 @@ struct ProjectManagerSheet: View {
             Text("选择项目").tag("")
             ForEach(options) { ref in Text(store.projectCatalog.label(ref.id)).tag(ref.id) }
         }.frame(maxWidth: .infinity)
+            .interactionMotion(value: binding.wrappedValue)
     }
 }
 

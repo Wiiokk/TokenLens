@@ -518,8 +518,6 @@ enum UsageLoader {
                     s.note = "部分日志读取失败，用量覆盖不完整"
                 } else if s.events == 0 {
                     s.note = s.files == 0 ? "未发现可计量日志；可采集 Antigravity CLI 的逐步用量" : "检测到日志，尚无带 Token 计数的已完成步骤"
-                } else {
-                    s.note = "仅统计带 Token 计数的已完成步骤；CLI 采集与原始转录按会话和步骤去重"
                 }
             }
             sources.append(s)

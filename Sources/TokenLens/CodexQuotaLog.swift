@@ -33,7 +33,7 @@ struct CodexQuotaLog: Sendable {
     mutating func add(_ quota: CodexQuota, history: Bool = true) {
         let account = quota.accountKey ?? ""
         let pool = quota.poolID
-        if accounts[account]?[pool].map({ $0.observedAt <= quota.observedAt }) ?? true {
+        if accounts[account]?[pool].map({ Self.prefer(quota, over: $0) }) ?? true {
             accounts[account, default: [:]][pool] = quota
         }
         if history {
@@ -42,6 +42,22 @@ struct CodexQuotaLog: Sendable {
                 if reading.date >= recentSince { recentWindows.append(reading) }
             }
         }
+    }
+
+    /// Two writers may record different snapshots in the same millisecond. Use a stable
+    /// whole snapshot for that tie so switching from the tail reader to the index cannot
+    /// change the display. History still retains both, and a direct read at this time wins.
+    private static func prefer(_ candidate: CodexQuota, over current: CodexQuota) -> Bool {
+        if candidate.observedAt != current.observedAt { return candidate.observedAt > current.observedAt }
+        if candidate.windows.count != current.windows.count { return candidate.windows.count > current.windows.count }
+        for (a, b) in zip(candidate.windows, current.windows) where a != b {
+            // Windows arrive in primary, secondary order. When both describe the same
+            // window, use the more conservative reported percentage in a log-only tie.
+            return (a.id, a.minutes ?? 0, a.usedPercent, a.resetsAt ?? .distantPast)
+                 > (b.id, b.minutes ?? 0, b.usedPercent, b.resetsAt ?? .distantPast)
+        }
+        return (candidate.planType ?? "", candidate.planType == nil ? 0 : 1, candidate.limitID ?? "")
+             > (current.planType ?? "", current.planType == nil ? 0 : 1, current.limitID ?? "")
     }
 
     /// Without a direct identity, prefer the most recent general pool in this directory.
@@ -107,7 +123,10 @@ struct CodexQuotaLog: Sendable {
         }
         rows = rows.filter { !directKeys.contains($0.identity) }
         rows.formUnion(directRows)
-        return rows.sorted { ($0.date, $0.windowKey, $0.used) < ($1.date, $1.windowKey, $1.used) }
+        return rows.sorted {
+            ($0.date, $0.windowKey, $0.used, $0.reset ?? .distantPast)
+                < ($1.date, $1.windowKey, $1.used, $1.reset ?? .distantPast)
+        }
     }
 }
 

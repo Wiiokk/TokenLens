@@ -52,8 +52,6 @@ struct RangePicker: View {
     @Environment(UsageStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pixelLength) private var pixel
-    @Environment(\.motionDisabled) private var disabled
-    @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var editing = false
     @ViewState private var hovered: TimeRange?
     @FocusState private var focused: TimeRange?
@@ -99,7 +97,7 @@ struct RangePicker: View {
                 .overlay(capsule.strokeBorder(Color.primary.opacity(0.08), lineWidth: pixel))
                 .frame(width: width, height: height)
                 .offset(x: CGFloat(index) * (width + gap))
-                .animation(disabled || reduced ? nil : .smooth(duration: 0.19), value: selected)
+                .interactionMotion(value: selected)
                 .allowsHitTesting(false)
         }
         .padding(4)
@@ -131,6 +129,7 @@ struct RootView: View {
     @Environment(\.motionDisabled) private var motionDisabled
     @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
     @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @ViewState private var pageCadence = MotionCadence<Page>()
     @ViewState private var refreshPulse = 0
     @ViewState private var showWeeklyReport = false
     @ViewState private var compactToolbar = true
@@ -146,6 +145,7 @@ struct RootView: View {
     private var suppressMotion: Bool { motionDisabled || reduceMotion || lowPower }
 
     var body: some View {
+        let visit = pageCadence.observe(page, at: CACurrentMediaTime())
         NavigationSplitView {
             Sidebar(page: $page)
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
@@ -173,6 +173,8 @@ struct RootView: View {
             await store.prepareAnalysis(for: page)
         }
         .toolbar { toolbar }
+        .transaction(value: page) { $0.animation = nil }
+        .environment(\.pageVisit, visit)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .frame(minWidth: 960, minHeight: 620)
         .background(WindowBackdrop(boosted: store.boost.enabled))
@@ -220,7 +222,7 @@ struct RootView: View {
                 requestQuery = RequestLogQuery()
                 recentRequestID = row.id
                 page = .requests
-            }.pageArrival()
+            }
         case .requests:
             if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
             else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser) }
@@ -368,6 +370,7 @@ private struct SidebarPageLabel: View {
     let selected: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
+    @Environment(\.pageVisit) private var visit
     @ViewState private var pulse = 0
 
     var body: some View {
@@ -378,7 +381,7 @@ private struct SidebarPageLabel: View {
                 .symbolEffect(.bounce.byLayer, options: .speed(1.8), value: pulse)
         }
         .onChange(of: selected) { _, selected in
-            if selected && !reduced && !disabled { pulse &+= 1 }
+            if selected && visit.animated && !reduced && !disabled { pulse &+= 1 }
         }
     }
 }

@@ -91,18 +91,16 @@ struct CostWaterfallView: View {
                                         column(step, maxHeight: maxHeight).frame(width: width)
                                     }.buttonStyle(.plain)
                                         .accessibilityLabel(step.name + "，" + label(step))
-                                        .help(step.name + " · " + label(step))
+                                        .help(step.name + " · " + label(step) + " · 点击查看费用分项")
                                 }
                             }
                         }
                     }
                 }.frame(height: 155)
-                HStack {
-                    Text("点击项目查看新输入、缓存、输出和搜索分项").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    if Set(comparison.first.charges.keys).union(comparison.second.charges.keys).count > 6 {
-                        Button(expanded ? "合并其他项目" : "展开其他项目") { expanded.toggle() }.controlSize(.small)
-                    }
+                if Set(comparison.first.charges.keys).union(comparison.second.charges.keys).count > 6 {
+                    Button(expanded ? "合并其他项目" : "展开其他项目") { expanded.toggle() }.controlSize(.small)
+                        .interactionMotion(value: expanded)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             Divider()
@@ -111,6 +109,7 @@ struct CostWaterfallView: View {
             Spacer(minLength: 0)
         }.padding(14)
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 11))
+            .interactionMotion(value: expanded)
             .sheet(item: $selected) { CostProjectDetail(comparison: comparison, step: $0) }
     }
 
@@ -203,6 +202,7 @@ private struct CostProjectDetail: View {
             HStack {
                 Picker("记录来源", selection: $showA) { Text("A 期").tag(true); Text("B 期").tag(false) }
                     .pickerStyle(.segmented).labelsHidden().frame(width: 104)
+                    .interactionMotion(value: showA)
                 Text((category?.label ?? "全部分项") + " · " + String(rows.count) + " 条").font(.caption)
                 if category != nil { Button("清除筛选") { category = nil; page = 0 }.controlSize(.small) }
                 Spacer()

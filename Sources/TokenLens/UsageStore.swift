@@ -254,6 +254,27 @@ struct Pulse: Sendable {
     var last: FeedItem?
 
     var ratePerMinute: Int { tokensLast15 / 15 }
+
+    enum RateDirection { case rising, steady, falling }
+
+    /// Compare the same 15-minute average at three points, three minutes apart.
+    /// One burst changes only one comparison. Both changes must clear the noise band.
+    var rateDirection: RateDirection {
+        let bins = perMinute.suffix(21)
+        guard bins.count == 21 else { return .steady }
+        func total(endingMinutesAgo lag: Int) -> Double {
+            bins.dropLast(lag).suffix(15).reduce(0) { $0 + Double($1) }
+        }
+        func direction(from earlier: Double, to later: Double) -> RateDirection {
+            let threshold = max(earlier, later) * 0.05
+            if later - earlier > threshold { return .rising }
+            if earlier - later > threshold { return .falling }
+            return .steady
+        }
+        let middle = total(endingMinutesAgo: 3)
+        let recent = direction(from: middle, to: total(endingMinutesAgo: 0))
+        return recent == direction(from: total(endingMinutesAgo: 6), to: middle) ? recent : .steady
+    }
 }
 
 private struct BuildOutput: Sendable {

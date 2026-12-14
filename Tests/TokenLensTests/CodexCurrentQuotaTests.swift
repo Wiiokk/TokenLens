@@ -55,6 +55,21 @@ struct CodexCurrentQuotaTests {
         #expect(fit(correction, work: activity, at: 21) == nil)
     }
 
+    @Test func shortConcurrentLogDipPreservesTheEstimateAfterRecovery() throws {
+        let last = point(20, 34).date
+        let work = training + [row(21, 60)]
+        let previous = try #require(fit(calibration, work: work, at: 22))
+        let lower = CodexQuotaForecast.Point(date: last.addingTimeInterval(63), used: 33)
+        let repeated = CodexQuotaForecast.Point(date: last.addingTimeInterval(64), used: 33)
+        let recovered = CodexQuotaForecast.Point(date: last.addingTimeInterval(66), used: 34)
+        let withDips = calibration + [lower, repeated]
+        let restored = try #require(fit(withDips + [recovered], work: work, at: 22))
+        #expect(abs(restored.remaining - previous.remaining) < 0.00001)
+        #expect(restored.anchor == previous.anchor && restored.intervals == previous.intervals)
+        #expect(fit(withDips + [.init(date: recovered.date, used: 34, direct: true)], work: work, at: 22) == nil)
+        #expect(fit(withDips + [.init(date: last.addingTimeInterval(70), used: 34)], work: work, at: 22) == nil)
+    }
+
     @Test func cacheOutputChangesAndUnconfirmedTrainingDoNotCreateSpuriousPrecision() {
         func mix(_ original: CodexQuotaWork, _ cached: Int, _ output: Int, provisional: Bool = false) -> CodexQuotaWork {
             var item = original

@@ -34,11 +34,13 @@ struct TrendsPage: View {
                                     Text(metric == .cost && mode == .kind ? "合计" : mode.label).tag(mode)
                                 }
                             }.pickerStyle(.menu).labelsHidden().fixedSize()
+                                .interactionMotion(value: stack)
                         }
                         Spacer()
                         Text(s.unit == .hour ? "按小时" : "按天")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    .interactionMotion(value: metric)
                     if s.totals.pricedRecords + s.totals.unpriced == 0 {
                         EmptyHint(text: "所选时段没有记录").frame(height: 190)
                     } else if metric == .cost && s.totals.amount.entirelyUnpriced {
@@ -69,7 +71,7 @@ struct TrendsPage: View {
                 .fixedSize(horizontal: false, vertical: true)
 
                 GlassCard(spacing: 8) {
-                    CardHeader(title: s.unit == .hour ? "每小时明细" : "每日明细", subtitle: "只列出有用量的时段",
+                    CardHeader(title: s.unit == .hour ? "每小时明细" : "每日明细",
                                symbol: "tablecells", tag: "detail")
                     BucketTable(buckets: s.buckets.filter { $0.totals.pricedRecords + $0.totals.unpriced > 0 }.reversed(), unit: s.unit)
                         .frame(height: 300)
@@ -217,7 +219,7 @@ struct ModelsPage: View {
 
                 HStack(alignment: .top, spacing: 10) {
                     GlassCard(spacing: 8) {
-                        CardHeader(title: "Token 占比", subtitle: "按 Token 排序", symbol: "cpu", tag: "tokens")
+                        CardHeader(title: "Token 占比", symbol: "cpu", tag: "tokens")
                         if s.models.isEmpty { EmptyHint() } else {
                             RankedBarList(rows: s.models.prefix(8).map { m in
                                 RankedRow(id: m.id, name: m.name, detail: m.vendor.label, color: m.color,
@@ -227,7 +229,7 @@ struct ModelsPage: View {
                         }
                     }
                     GlassCard(spacing: 8) {
-                        CardHeader(title: "费用占比", subtitle: s.totals.unpriced == 0 ? "按费用排序" : "按已计金额排序", symbol: "yensign.circle", tag: "cost") { OpenPriceSettingsButton() }
+                        CardHeader(title: "费用占比", subtitle: s.totals.unpriced == 0 ? nil : "仅含已计金额", symbol: "yensign.circle", tag: "cost") { OpenPriceSettingsButton() }
                         if byCost.isEmpty { EmptyHint() } else {
                             RankedBarList(rows: byCost.prefix(8).map { m in
                                 RankedRow(id: m.id, name: m.name, detail: m.vendor.label, color: m.color,
@@ -282,7 +284,7 @@ struct ProjectsPage: View {
                 SummaryStrip(items: summary(s)).pageArrival(.heading)
 
                 GlassCard(spacing: 8) {
-                    CardHeader(title: "项目排行", subtitle: "按项目归并，前 12 个", symbol: "folder") {
+                    CardHeader(title: "项目排行", subtitle: "前 12 个", symbol: "folder") {
                         Menu("项目里程碑") {
                             ForEach(store.projectCatalog.groups) { p in
                                 Button(store.projectCatalog.label(p.id)) { story = p }
@@ -299,7 +301,7 @@ struct ProjectsPage: View {
                                       secondary: Fmt.coveredMoney(p.totals), share: Double(p.tokens) / Double(total))
                         }, nameWidth: 230)
                     }
-                    Text("色块表示来源：单一来源用该来源的颜色，多个来源用蓝色。")
+                    Text("单一来源 · 来源色　多来源 · 蓝色")
                         .font(.mono(9.5)).foregroundStyle(.tertiary)
                 }
                 .pageArrival()

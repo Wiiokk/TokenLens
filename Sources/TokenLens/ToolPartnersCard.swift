@@ -31,6 +31,7 @@ struct ToolPartnersCard: View {
                     Text("同一轮次").tag(false)
                     Text("同时执行").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 174)
+                    .interactionMotion(value: parallel)
             }
             if partners.kinds.count < 2 {
                 EmptyHint(text: "当前范围的轮次缺少两种工具类别")
@@ -57,8 +58,8 @@ struct ToolPartnersCard: View {
                     }
                 }
                 RollingNumber(parallel
-                     ? "可比较起止时间的轮次 " + Fmt.exact(partners.timedTurns) + " · 只计有时间重叠的工具对"
-                     : "含工具的轮次 " + Fmt.exact(partners.toolTurns) + " · 每对工具每轮计一次，点数字查看轮次")
+                     ? "可比较起止时间的轮次 " + Fmt.exact(partners.timedTurns)
+                     : "含工具的轮次 " + Fmt.exact(partners.toolTurns))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

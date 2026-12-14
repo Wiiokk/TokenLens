@@ -27,7 +27,7 @@ struct PageMotionTests {
     }
 
     @Test func everyArrivalHasAnIdleAndAccessibleFallback() {
-        for region in ArrivalRegion.allCases {
+        for region in ArrivalRegion.allCases where region != .fixed {
             #expect(region.animation(active: true, reduced: false, disabled: false) != nil)
             #expect(region.animation(active: false, reduced: false, disabled: false) == nil)
             #expect(region.animation(active: true, reduced: true, disabled: false) == nil)
@@ -35,6 +35,36 @@ struct PageMotionTests {
             #expect((0.2...0.4).contains(region.duration))
             #expect((0.5..<1).contains(region.opacity))
         }
+    }
+
+    @Test func rapidReversalsStayQuietUntilAFullIntervalAfterTheLastChange() {
+        let gate = MotionCadence<Page>()
+        #expect(gate.observe(.overview, at: 0) == .initial)
+        let first = gate.observe(.requests, at: 1)
+        #expect(first.animated && first.sequence == 1)
+        #expect(!gate.observe(.overview, at: 1.10).animated)
+        let reversed = gate.observe(.requests, at: 1.50)
+        #expect(!reversed.animated && reversed.sequence == 3)
+        #expect(gate.observe(.requests, at: 1.90) == reversed)
+        #expect(!gate.observe(.overview, at: 2.149).animated)
+        let boundary = 2.149 + MotionVisit.quietPeriod
+        #expect(gate.observe(.requests, at: boundary).animated)
+    }
+
+    @Test func eachControlOwnsItsCooldownAndQuietVisitsNeverReplayOnRefresh() {
+        let first = MotionCadence(initial: false), other = MotionCadence(initial: false)
+        let opened = first.observe(true, at: 20)
+        #expect(opened.permitsArrival(at: 20.02))
+        #expect(!opened.permitsArrival(at: 20 + MotionVisit.quietPeriod))
+        let returned = first.observe(false, at: 20.1)
+        #expect(!returned.permitsArrival(at: 20.11))
+        #expect(first.observe(false, at: 900) == returned)
+        #expect(other.observe(true, at: 20.12).animated)
+        let optional = MotionCadence<String?>(initial: nil)
+        #expect(optional.observe(nil, at: 5) == .initial)
+        #expect(optional.observe("one", at: 5.1).animated)
+        #expect(!optional.observe(nil, at: 5.2).animated)
+        #expect(optional.observe(nil, at: 6).sequence == 2)
     }
 
     @Test func boostCountsFromVisibleValueThroughInterruptionsAndCorrections() {
@@ -128,7 +158,8 @@ struct PageMotionTests {
     }
 
     @Test func tablesAndFlowKeepHitTargetsAlignedWhileControlsMove() {
-        #expect(ArrivalRegion.fixed.offset == 0)
+        #expect(ArrivalRegion.fixed.offset == 0 && ArrivalRegion.fixed.opacity == 1)
+        #expect(ArrivalRegion.fixed.animation(active: true, reduced: false, disabled: false) == nil)
         #expect(ArrivalRegion.heading.offset > 0)
         #expect(ArrivalRegion.page.offset > 0)
         #expect(ArrivalRegion.footer.duration > ArrivalRegion.heading.duration)

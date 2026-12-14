@@ -7,74 +7,81 @@ struct CodexQuotaOutlook: View {
     let now: Date
     var compact = false
     var expanded = false
+    var explainsForecast = true
     @Environment(UsageStore.self) private var store
-    @ViewState private var prepared: (scope: Scope, window: CodexQuota.Window, observed: Date, direct: Bool, forecast: CodexQuotaForecast)?
+    @ViewState private var display: CodexQuotaDisplay?
+    @ViewState private var prepared: (reading: CodexQuotaDisplay.Reading, resetAnchor: Date?, forecast: CodexQuotaForecast)?
 
-    /// Keep the previous trend while a new observation of this cycle is being processed.
-    private struct Scope: Hashable {
-        let root: String
-        let account: String?
-        let pool: String
-        let window: String
-        let minutes: Int?
-        let reset: Date?
-    }
     private struct Revision: Equatable {
-        let scope: Scope
-        let observation: Date
-        let used: Double
-        let direct: Bool
+        let reading: CodexQuotaDisplay.Reading
         let history: Int
+        let holding: Bool
     }
 
-    @ViewBuilder var body: some View {
-        // A newly appended record can be newer than the enclosing minute timeline's last tick.
+    var body: some View {
+        let snapshot = report.snapshot
+        let direct = store.currentAccountLimits
+        let lastDirect = direct?.buckets.first(where: { $0.id == report.id })?.snapshot.observedAt
+        let input = CodexQuotaDisplay.Reading(root: store.quotaRoot, account: snapshot.accountKey, pool: report.id,
+                                              window: window, observed: snapshot.observedAt,
+                                              direct: report.direct, lastDirect: lastDirect)
+        let next = display?.receiving(input, at: .now) ?? CodexQuotaDisplay(input)
+        let visible = next.reading
         let localUsage = store.codexLocalUsageAt(for: report)
-        let activityDate = max(report.snapshot.observedAt, localUsage ?? .distantPast)
-        let asOf = max(now, min(Date.now, activityDate))
-        if !window.expired(at: asOf), window.resetsAt != nil {
-            let scope = Scope(root: store.quotaRoot, account: report.snapshot.accountKey, pool: report.id,
-                              window: window.id, minutes: window.minutes, reset: window.resetsAt)
-            let key = Revision(scope: scope, observation: report.snapshot.observedAt, used: window.usedPercent,
-                               direct: report.direct, history: store.codexQuotaRevision)
-            // A newly measured value (including an explicit refresh at the same percentage)
-            // immediately owns the main number. No old estimate crosses that calibration.
-            let previous = prepared.flatMap { entry in
-                entry.scope == scope && entry.observed == key.observation && entry.direct == key.direct && entry.window.usedPercent == key.used
-                    ? entry.forecast : nil
-            }
-            let forecast = previous ?? .empty
-            let estimate = forecast.estimate.flatMap { asOf < $0.validUntil ? $0 : nil }
-            let projection = forecast.projection(window: window, observed: key.observation, now: asOf,
-                                                 remainingEstimate: estimate?.remaining)
-            VStack(alignment: .leading, spacing: 4) {
-                CodexQuotaGauge(window: window, now: asOf, measuredAt: key.observation, estimate: estimate, compact: compact)
-                content(forecast, projection, at: asOf)
-                if expanded, let estimate {
-                    Text("参考 " + String(estimate.intervals) + " 段相近用量 · 已计 " + String(estimate.requests) + " 次本机请求")
-                        .font(.mono(9)).foregroundStyle(.secondary)
-                        .help("最近计入 " + estimate.lastWork.formatted(date: .abbreviated, time: .standard)
-                              + "。缓存、输出构成或其他设备的用量会影响估算。")
-                } else if expanded {
-                    Text("有相似的已校准请求和新用量后，这里会显示本地估余。")
-                        .font(.mono(9)).foregroundStyle(.secondary)
+        let asOf = max(now, min(Date.now, max(input.observed, localUsage ?? .distantPast)))
+        let key = Revision(reading: input, history: store.codexQuotaRevision, holding: next.pending != nil)
+        return Group {
+            if !visible.window.expired(at: asOf), visible.window.resetsAt != nil {
+                let forecast = prepared.flatMap {
+                    visible.allowsForecast(from: $0.reading, anchor: $0.resetAnchor) ? $0.forecast : nil
+                } ?? .empty
+                let estimate = forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf)
+                let projection = forecast.projection(window: visible.window, observed: visible.observed, now: asOf,
+                                                     remainingEstimate: estimate?.remaining)
+                VStack(alignment: .leading, spacing: compact ? 7 : 9) {
+                    CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
+                                    compact: compact, showDetails: expanded)
+                    content(forecast, projection, at: asOf)
+                    if expanded && explainsForecast {
+                        if let pending = next.pending {
+                            Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
+                                .font(.mono(9)).foregroundStyle(.secondary)
+                        } else if let estimate {
+                            Text("校准 " + String(estimate.intervals) + " 段 · 后续验证 " + String(estimate.validationIntervals) + " 段 · 新增 " + String(estimate.requests) + " 次请求")
+                                .font(.mono(9)).foregroundStyle(.secondary)
+                        }
+                    }
                 }
+            } else {
+                CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed,
+                                compact: compact, showDetails: expanded)
             }
-            .task(id: key) {
-                async let readings = store.codexQuotaReadings()
-                async let work = store.codexQuotaWork(for: report)
-                let input = await (readings, work)
-                guard !Task.isCancelled else { return }
-                let worker = Task.detached(priority: .utility) { [report, window] in
-                    CodexQuotaForecast.build(report: report, window: window, root: scope.root,
-                                             readings: input.0, work: input.1, at: .now)
-                }
-                let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-                guard !Task.isCancelled else { return }
-                prepared = (scope, window, key.observation, key.direct, result)
+        }
+        .onChange(of: next, initial: true) {
+            display = next
+            if let prior = prepared, !visible.allowsForecast(from: prior.reading, anchor: prior.resetAnchor) {
+                prepared = nil
             }
-        } else {
-            CodexQuotaGauge(window: window, now: asOf, measuredAt: report.snapshot.observedAt, compact: compact)
+        }
+        .task(id: next.pending?.until) {
+            guard let until = next.pending?.until else { return }
+            do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
+            guard let current = display, let pending = current.pending, pending.until == until else { return }
+            display = current.receiving(pending.reading, at: max(until, .now))
+        }
+        .task(id: key) {
+            guard !key.holding, !window.expired(at: asOf), window.resetsAt != nil else { return }
+            async let readings = store.codexQuotaReadings()
+            async let work = store.codexQuotaWork(for: report)
+            let data = await (readings, work)
+            guard !Task.isCancelled, store.codexQuotaRevision == key.history else { return }
+            let worker = Task.detached(priority: .utility) { [report, window] in
+                CodexQuotaForecast.build(report: report, window: window, root: input.root,
+                                         readings: data.0, work: data.1, at: .now)
+            }
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, store.codexQuotaRevision == key.history else { return }
+            prepared = (input, next.resetAnchor, result)
         }
     }
 
@@ -109,10 +116,10 @@ struct CodexQuotaOutlook: View {
                 Text(headline).font(.mono(9.5, weight: .medium))
                     .foregroundStyle(projection.outcome == nil ? .secondary : .primary)
             }
-            if expanded { Text(detail).font(.mono(9)).foregroundStyle(.secondary) }
+            if expanded && explainsForecast, let detail { Text(detail).font(.mono(9)).foregroundStyle(.secondary) }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .help(detail)
+        .help(detail ?? headline)
         .accessibilityElement(children: .combine)
     }
 
@@ -127,23 +134,13 @@ struct CodexQuotaOutlook: View {
     }
 
     private func explanation(_ forecast: CodexQuotaForecast, _ projection: CodexQuotaForecast.Projection,
-                             allowance: String?) -> String {
-        if case .exhausted = projection.outcome { return "已用比例来自最近一次额度观测，重置后等待新值。" }
-        guard projection.outcome != nil, let rate = forecast.pointsPerSecond else {
-            let note = forecast.sampleCount >= 3 ? "近期变化太小、观测跨度不足或读数已过期。" : "正在积累本周期的同账户观测。"
-            return note + "可用节奏按当前显示的剩余额度均摊至重置。"
-        }
+                             allowance: String?) -> String? {
+        guard projection.outcome != nil, let rate = forecast.pointsPerSecond else { return nil }
         let unit = projection.budgetUnit
         let speed = (rate * unit).formatted(.number.precision(.fractionLength(1)))
-        let pace = "近 " + Self.duration(forecast.duration) + " · " + String(forecast.sampleCount) + " 次有效观测 · 净耗 " +
+        let pace = "近 " + Self.duration(forecast.duration) + " · " + String(forecast.sampleCount) + " 次观测 · 净耗 " +
             speed + (unit >= 86_400 ? " 点/天" : " 点/小时")
-        let scenario: String
-        if case .beforeReset(let end) = projection.outcome {
-            scenario = "。保持近期速度，预计在 " + Fmt.quotaResetText(end) + " 用尽。"
-        } else {
-            scenario = "。按近期速度继续使用时推算。"
-        }
-        return pace + (allowance.map { " · " + $0 } ?? "") + scenario
+        return pace + (allowance.map { " · " + $0 } ?? "")
     }
 }
 

@@ -24,7 +24,7 @@ struct BudgetPage: View {
             VStack(spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     GlassCard(padding: 18) {
-                        CardHeader(title: "本月预算", subtitle: "所有来源合计，按 API 单价估算", symbol: "gauge.with.dots.needle.67percent")
+                        CardHeader(title: "本月预算", subtitle: "全部来源 · API 等价金额", symbol: "gauge.with.dots.needle.67percent")
                         HStack(spacing: 22) {
                             BudgetRing(fraction: fraction, hasBudget: budget > 0, incomplete: m.amount.unpriced > 0).frame(width: 118, height: 118)
                             VStack(alignment: .leading, spacing: 10) {
@@ -63,12 +63,11 @@ struct BudgetPage: View {
                                 Slider(value: $settings.budgetAlert, in: 0.5...1, step: 0.05)
                             }
                             Toggle("达到阈值时发送通知", isOn: $settings.budgetNotify)
+                                .interactionMotion(value: settings.budgetNotify)
                                 .onChange(of: settings.budgetNotify) { _, on in if on { settings.requestNotificationPermission() } }
                         }
                         .formStyle(.columns)
                         .font(.mono(12))
-                        Text("预算保留录入币种，切换显示币种时按设置汇率换算。")
-                            .font(.mono(10.5)).foregroundStyle(.secondary)
                     }
                     .frame(width: 300)
                 }
@@ -177,7 +176,7 @@ struct SourcesPage: View {
                 .fixedSize(horizontal: false, vertical: true)
 
                 GlassCard {
-                    CardHeader(title: "计价覆盖", subtitle: "当前筛选内的价格缺口与估算项", symbol: "tag") {
+                    CardHeader(title: "计价覆盖", symbol: "tag") {
                         OpenPriceSettingsButton()
                     }
                     if store.snapshot.models.isEmpty {
@@ -200,19 +199,6 @@ struct SourcesPage: View {
                     }
                 }
 
-                GlassCard {
-                    CardHeader(title: "说明", symbol: "info.circle")
-                    VStack(alignment: .leading, spacing: 5) {
-                        note("Claude Code：读取 ~/.claude/projects（以及 ~/.config/claude、CLAUDE_CONFIG_DIR、Cowork 任务和你添加的目录）下每条 API 响应的 usage，按消息 ID 去重。")
-                        note("Claude 对话：网页和 App 的对话不在本机留记录，服务器也不返回 token 数。连接 claude.ai 后，Token Lens 按文字长度估算每条回复（不含系统提示），标为「估算」，不计入套餐价值和额度估算；只保存数字和标题。")
-                        note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除，思考已包含在输出中。额度按账户返回的池与窗口分列，可在首页点刷新直读。单个 Codex 读数不足以判断与聊天的共用范围。普通 ChatGPT 网页对话不计入本机 Token。")
-                        note("Google Antigravity：按客户端归集，模型按实际标识归属厂商；只有带 Token 计数的步骤进入用量账本。")
-                        note("DeepSeek Harness 读取各会话最新一代日志。子代理用量归入父会话，分支继承的历史不重复计算。搜索模型请求单列次数，缺少 Token 读数时不估算。")
-                        note("Claude Code、Codex 和 Harness 中的 DeepSeek 请求按实际模型归类。已知型号按峰谷价换算 API 金额，未知型号标记为未定价。")
-                        note("压缩与后台：Claude Code 不把会话压缩、后台调用写成响应记录。Token Lens 用记录里的累计用量（cost-state）减去已记录的响应，把差额补回；还没有下一条累计时，按压缩前上下文估算，并标为「估算」。")
-                        note("费用按各家 API 官方单价估算（OpenAI 按型号和上下文长度计价，DeepSeek 区分高峰与闲时），订阅套餐不按此计费。")
-                    }
-                }
             }
             .padding(16)
         }
@@ -224,16 +210,11 @@ struct SourcesPage: View {
         return note
     }
 
-    private func note(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("•").foregroundStyle(.secondary)
-            Text(text).font(.mono(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
 }
 
 struct SourceCard: View {
     let source: SourceStatus
+    @ViewState private var showsCaptureSetup = false
     @Environment(AppSettings.self) private var settings
     @Environment(UsageStore.self) private var store
 
@@ -256,6 +237,7 @@ struct SourceCard: View {
         GlassCard {
             CardHeader(title: source.client.rawValue, subtitle: subtitle, symbol: source.client.symbol) {
                 Toggle("启用", isOn: enabled).toggleStyle(.switch).labelsHidden().controlSize(.small)
+                    .interactionMotion(value: enabled.wrappedValue)
             }
             HStack(spacing: 6) {
                 Circle().fill(statusColor).frame(width: 7, height: 7)
@@ -311,12 +293,12 @@ struct SourceCard: View {
                 }
             }
             if source.client == .antigravity && source.enabled {
-                DisclosureGroup("记录 Antigravity CLI 用量") {
+                DisclosureGroup("记录 Antigravity CLI 用量", isExpanded: $showsCaptureSetup) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("在终端运行命令，将示例任务替换为你的任务。原始输出继续显示在终端，Token Lens 只保存用量记录。")
+                        Text("将示例任务替换为你的任务，在终端运行。")
                         Text("agy -p '你的任务' --output-format stream-json | '/Applications/Token Lens.app/Contents/MacOS/TokenLens' --capture-antigravity")
                             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        Text("如需显示官方额度和待确认会话，可在 Antigravity CLI 的 statusLine 配置中使用以下命令。已有自定义状态栏时，可从自己的脚本将同一份 JSON 传给它。")
+                        Text("要接入额度和待确认会话，把下方命令加入 Antigravity CLI 的 statusLine。已有状态栏脚本可转发同一份 JSON。")
                         let command = "'/Applications/Token Lens.app/Contents/MacOS/TokenLens' --antigravity-statusline"
                         HStack(spacing: 7) {
                             Text(command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -330,6 +312,7 @@ struct SourceCard: View {
                         Link("Google CLI 文档", destination: URL(string: "https://antigravity.google/docs/cli/")!)
                     }.font(.caption).foregroundStyle(.secondary)
                 }.font(.mono(11))
+                    .interactionMotion(value: showsCaptureSetup)
             }
             if let note = source.note {
                 Label(note, systemImage: "info.circle").font(.mono(10.5)).foregroundStyle(.secondary)
@@ -428,8 +411,6 @@ struct ScanStatusCard: View {
                         }
                         .lineLimit(1)
                     }
-                    Text("可能来自临时对话、已删除的对话、其它设备上的 Claude Code，或其它不留记录的 Claude 产品。")
-                        .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -453,7 +434,7 @@ struct ReconcileCard: View {
         let ours = store.repricedCost
         let diff = reported > 0 ? (ours - reported) / reported : 0
         GlassCard {
-            CardHeader(title: "Claude Code 对账", subtitle: "与 Claude Code 自己记录的累计用量核对", symbol: "checklist")
+            CardHeader(title: "Claude Code 对账", symbol: "checklist")
             if r.sessions == 0 {
                 Text("记录里还没有 Claude Code 的累计用量（cost-state）。").font(.mono(11.5)).foregroundStyle(.secondary)
             } else {
@@ -473,8 +454,6 @@ struct ReconcileCard: View {
                         verdict((diff >= 0 ? "+" : "") + Fmt.percent(diff, digits: 2), value: diff, ok: abs(diff) < 0.01)
                     }
                 }
-                Text("token：响应记录加上补回的压缩与后台用量，与 Claude Code 自己的累计一致。费用：用同一批 token 按价格表重新计价，与 Claude Code 内置价格比较。续接或分叉的会话会复制历史，只算一次。")
-                    .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -497,7 +476,7 @@ struct DeepSeekCard: View {
 
     var body: some View {
         GlassCard {
-            CardHeader(title: "DeepSeek 余额", subtitle: "通过官方 /user/balance 接口查询", symbol: Vendor.deepseek.symbol) {
+            CardHeader(title: "DeepSeek 余额", symbol: Vendor.deepseek.symbol) {
                 if settings.hasDeepSeekKey {
                     Button {
                         Task { await settings.refreshDeepSeekBalance() }
@@ -530,7 +509,7 @@ struct DeepSeekCard: View {
             } else if settings.refreshingDeepSeekBalance {
                 ProgressView().controlSize(.small)
             } else if !settings.hasDeepSeekKey {
-                Text("在设置 › 数据源中填写 DeepSeek API Key 后可查看账户余额。Key 只保存在本机钥匙串。")
+                Text("在设置 › 数据源中添加 DeepSeek API Key 以查询余额。")
                     .font(.mono(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("填写 API Key…") {
                     UserDefaults.standard.set(SettingsTab.sources.rawValue, forKey: "settingsTab")
@@ -555,7 +534,7 @@ struct RateCard: View {
 
     var body: some View {
         GlassCard {
-            CardHeader(title: "汇率", subtitle: "用于美元价格与人民币互换", symbol: "arrow.left.arrow.right.circle") {
+            CardHeader(title: "汇率", symbol: "arrow.left.arrow.right.circle") {
                 Button {
                     Task { loading = true; await settings.refreshRate(); loading = false }
                 } label: {

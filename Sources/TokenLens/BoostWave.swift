@@ -17,11 +17,13 @@ struct BoostWave: NSViewRepresentable {
     static func dismantleNSView(_ view: Source, coordinator: ()) { view.clear() }
 
     final class Source: NSView {
+        private let cadence: MotionCadence<Bool>
         private var enabled: Bool
         private weak var wave: CAGradientLayer?
 
         init(initial: Bool) {
             enabled = initial
+            cadence = MotionCadence(initial: initial)
             super.init(frame: .zero)
             setAccessibilityElement(false)
         }
@@ -42,7 +44,9 @@ struct BoostWave: NSViewRepresentable {
             let changed = enabled != on
             enabled = on
             guard animated else { clear(); return }
-            guard changed, let root = window?.contentView, let host = root.layer,
+            guard changed else { return }
+            guard cadence.observe(on, at: CACurrentMediaTime()).animated, !ProcessInfo.processInfo.isLowPowerModeEnabled else { clear(); return }
+            guard let root = window?.contentView, let host = root.layer,
                   window?.occlusionState.contains(.visible) == true, !isHiddenOrHasHiddenAncestor else { return }
             let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: root)
             guard root.bounds.contains(point) else { return }

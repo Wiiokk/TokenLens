@@ -125,8 +125,7 @@ struct CodexPermissionSetupRow: View {
                     catch { issue = error.localizedDescription }
                 }.disabled(store.isDemo || !settings.codexEnabled)
             }
-            Text(installed ? "输入提醒已自动接入。请在 Codex 的「设置 → Hooks」或 /hooks 审阅回调。审批提示保留至工具回报或此轮结束，最长 30 分钟。"
-                           : "自动识别本地会话提问，未收到回复时最多保留 24 小时。权限审批可另外接入。")
+            Text(installed ? "审批回调已接入，可在 Codex 的 /hooks 中审阅。" : "本地输入提醒已接入")
                 .foregroundStyle(.secondary)
             if let issue { Text(issue).foregroundStyle(.secondary) }
         }.font(.mono(10.5)).controlSize(.small)

@@ -87,6 +87,78 @@ extension EnvironmentValues {
     }
 }
 
+/// A held selection or ledger refresh reuses the current decision. Each actual change
+/// extends the quiet window, so a burst stops immediately and never schedules a replay.
+struct MotionVisit: Equatable {
+    static let quietPeriod = 0.65
+    static let initial = Self(sequence: 0, animated: false, changedAt: 0)
+    let sequence: UInt
+    let animated: Bool
+    let changedAt: TimeInterval
+
+    func permitsArrival(at now: TimeInterval) -> Bool {
+        animated && now < changedAt + Self.quietPeriod
+    }
+}
+
+final class MotionCadence<Value: Equatable> {
+    private var current: Value?
+    private var visit = MotionVisit.initial
+
+    init() {}
+    init(initial: Value) { current = .some(initial) }
+
+    func observe(_ value: Value, at now: TimeInterval) -> MotionVisit {
+        if let current, current == value { return visit }
+        let firstSelection = current == nil
+        current = .some(value)
+        if firstSelection { return visit }
+        let play = visit.sequence == 0 || now >= visit.changedAt + MotionVisit.quietPeriod
+        visit = MotionVisit(sequence: visit.sequence &+ 1, animated: play, changedAt: now)
+        return visit
+    }
+}
+
+private struct PageVisitKey: EnvironmentKey {
+    static let defaultValue = MotionVisit.initial
+}
+
+extension EnvironmentValues {
+    var pageVisit: MotionVisit {
+        get { self[PageVisitKey.self] }
+        set { self[PageVisitKey.self] = newValue }
+    }
+}
+
+/// A short response to an explicit local selection, expansion or control state change.
+private struct InteractionMotion<Value: Equatable>: ViewModifier {
+    let value: Value
+    @ViewState private var cadence: MotionCadence<Value>
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+
+    init(value: Value) {
+        self.value = value
+        _cadence = ViewState(initialValue: MotionCadence(initial: value))
+    }
+
+    func body(content: Content) -> some View {
+        content.transaction(value: value) { transaction in
+            let visit = cadence.observe(value, at: CACurrentMediaTime())
+            let play = visit.animated && !disabled && !reduced && !transaction.disablesAnimations
+                && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            transaction.animation = play ? .smooth(duration: 0.19) : nil
+            if !play { transaction.disablesAnimations = true }
+        }
+    }
+}
+
+extension View {
+    func interactionMotion<Value: Equatable>(value: Value) -> some View {
+        modifier(InteractionMotion(value: value))
+    }
+}
+
 /// Never blend two pages or animate their native lists, toolbars or inspector layout.
 struct NavigationSurface<Selection: Hashable, Content: View>: View {
     let selection: Selection
@@ -114,7 +186,7 @@ enum ArrivalRegion: CaseIterable {
         }
     }
 
-    var opacity: Double { self == .fixed ? 0.50 : 0.60 }
+    var opacity: Double { self == .fixed ? 1 : 0.72 }
     var duration: Double {
         switch self {
         case .heading: 0.26
@@ -124,7 +196,7 @@ enum ArrivalRegion: CaseIterable {
     }
 
     func animation(active: Bool, reduced: Bool, disabled: Bool) -> Animation? {
-        guard active, !reduced, !disabled else { return nil }
+        guard self != .fixed, active, !reduced, !disabled else { return nil }
         return .timingCurve(0.2, 0.74, 0.23, 1, duration: duration)
     }
 }
@@ -134,24 +206,32 @@ private struct PageArrival: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
     @Environment(\.appearsActive) private var active
-    @ViewState private var entered = false
+    @Environment(\.pageVisit) private var visit
+    @ViewState private var entered: UInt?
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        let animation = region.animation(active: active, reduced: reduced, disabled: disabled)
-        let settled = entered || animation == nil
-        content
-            .animation(animation) { surface in
-                surface.offset(y: settled ? 0 : region.offset)
-                    .opacity(settled ? 1 : region.opacity)
-            }
-            .task {
-                guard !entered else { return }
-                // A yield alone can be coalesced into the initial layout, especially on Table.
-                // Only the incoming view waits one refresh interval, never the navigation action.
-                if animation != nil { try? await Task.sleep(for: .milliseconds(17)) }
-                guard !Task.isCancelled else { return }
-                entered = true
-            }
+        if region == .fixed {
+            content
+        } else {
+            let eligible = visit.permitsArrival(at: CACurrentMediaTime())
+            let animation = region.animation(active: active && eligible, reduced: reduced, disabled: disabled)
+            let settled = entered == visit.sequence || animation == nil
+            content
+                .animation(entered == visit.sequence ? animation : nil) { surface in
+                    surface.offset(y: settled ? 0 : region.offset)
+                        .opacity(settled ? 1 : region.opacity)
+                }
+                .task(id: visit) {
+                    guard entered != visit.sequence else { return }
+                    guard animation != nil else { entered = visit.sequence; return }
+                    // A separate transaction gives the incoming controls their starting frame.
+                    // The native table, title bar and outgoing page never take part.
+                    try? await Task.sleep(for: .milliseconds(17))
+                    guard !Task.isCancelled else { return }
+                    entered = visit.sequence
+                }
+        }
     }
 }
 
@@ -275,58 +355,65 @@ struct Entrance<Trigger: Hashable, Content: View>: View {
     var length = Motion.entranceLength
     @ViewBuilder let content: (Double) -> Content
 
-    @ViewState private var armed: Trigger?
+    @ViewState private var cadence = MotionCadence<Trigger>()
+    @ViewState private var started: UInt?
     @ViewState private var start = Date.now
     @ViewState private var running = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionDisabled) private var disabled
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running || reduceMotion || disabled)) { context in
-            content(elapsed(at: context.date))
+        let visit = cadence.observe(trigger, at: CACurrentMediaTime())
+        let play = visit.animated && !reduceMotion && !disabled && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running || !play)) { context in
+            let elapsed: TimeInterval = if !play { .infinity }
+                else if started != visit.sequence { 0 }
+                else { running ? context.date.timeIntervalSince(start) : .infinity }
+            content(elapsed)
         }
-        .task(id: trigger) {
-            let isChange = armed != nil && armed != trigger
-            armed = trigger
-            guard isChange, !reduceMotion, !disabled else { running = false; return }
+        .task(id: visit) {
+            guard started != visit.sequence else { return }
+            started = visit.sequence
+            guard play else { running = false; return }
             start = .now
             running = true
             try? await Task.sleep(for: .seconds(length))
             if !Task.isCancelled { running = false }
         }
-    }
-
-    private func elapsed(at date: Date) -> Double {
-        if reduceMotion || disabled { return .infinity }
-        // The new data is already here but the clock hasn't restarted: hold at the start, don't flash the end.
-        if let armed, armed != trigger { return 0 }
-        return running ? date.timeIntervalSince(start) : .infinity
+        .onDisappear { running = false }
     }
 }
 
 /// Lines and areas draw on from left to right, the way Stocks and Health reveal a trend.
 struct DrawOn<Trigger: Hashable>: ViewModifier {
     let trigger: Trigger
-    @ViewState private var progress = 1.0
-    @ViewState private var previous: Trigger?
+    @ViewState private var cadence = MotionCadence<Trigger>()
+    @ViewState private var drawn: UInt?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.motionDisabled) private var disabled
 
     func body(content: Content) -> some View {
+        let visit = cadence.observe(trigger, at: CACurrentMediaTime())
+        let play = visit.animated && !reduceMotion && !disabled && !ProcessInfo.processInfo.isLowPowerModeEnabled
         content
             .mask(alignment: .leading) {
-                GeometryReader { geo in
-                    Rectangle().frame(width: geo.size.width * (reduceMotion || disabled ? 1 : progress))
+                if play {
+                    GeometryReader { geo in
+                        Rectangle()
+                            .frame(width: drawn == visit.sequence ? geo.size.width : 0)
+                            .animation(Motion.chart, value: drawn)
+                    }
+                    .id(visit.sequence)
+                } else {
+                    // Replacing only the mask also finishes an in-flight reveal on a rapid reversal.
+                    Rectangle()
                 }
             }
-            .task(id: trigger) {
-                let changed = previous != nil && previous != trigger
-                previous = trigger
-                guard changed, !reduceMotion, !disabled else { progress = 1; return }
-                progress = 0
-                await Task.yield()
+            .task(id: visit) {
+                guard drawn != visit.sequence else { return }
+                if play { try? await Task.sleep(for: .milliseconds(17)) }
                 guard !Task.isCancelled else { return }
-                withAnimation(Motion.chart) { progress = 1 }
+                drawn = visit.sequence
             }
     }
 }

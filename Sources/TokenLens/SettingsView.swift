@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings tabs, so other pages can open settings on the right one.
-enum SettingsTab: String { case general, sources, prices, appearance }
+enum SettingsTab: String { case general, sources, prices, appearance, guide }
 
 struct SettingsView: View {
     @AppStorage("settingsTab", store: AppPreferences.defaults) private var tab: SettingsTab = .general
@@ -12,6 +12,7 @@ struct SettingsView: View {
             Tab("数据源", systemImage: "externaldrive.connected.to.line.below", value: .sources) { SourceSettings() }
             Tab("价格", systemImage: "tag", value: .prices) { PriceSettings() }
             Tab("外观", systemImage: "paintpalette", value: .appearance) { AppearanceSettings() }
+            Tab("使用说明", systemImage: "book", value: .guide) { UsageGuide() }
         }
         .frame(width: 720, height: 520)
     }
@@ -40,8 +41,6 @@ struct GeneralSettings: View {
                 Picker("主要显示", selection: $settings.homeProvider) {
                     ForEach(HomeProvider.allCases) { Text($0.label).tag($0) }
                 }
-                Text("选择首页默认服务。Antigravity 按客户端统计，包含它调用的不同厂商模型；其他选项按模型厂商统计。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Claude 套餐") {
                 Picker("套餐", selection: $settings.planOverride) {
@@ -56,8 +55,6 @@ struct GeneralSettings: View {
                     Text(autoBillingLabel).tag(0)
                     ForEach(1...31, id: \.self) { Text("每月 \($0) 日").tag($0) }
                 }
-                Text("自动检测读取 ~/.claude.json 里的套餐类型（当前：\(ClaudePlan.detect().label)）和订阅开始日期。「本期价值」按账单日到下个账单日计算；月费填 0 时按官方价（Pro $20、Max 5× $100、Max 20× $200），通过 App Store / Google Play 订阅时可填实际价格。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("货币与汇率") {
                 Picker("显示货币", selection: $settings.currency) {
@@ -174,36 +171,31 @@ struct SourceSettings: View {
                 PathRow(title: "projects 目录", path: $settings.claudePath,
                         defaultPath: AppSettings.home + "/.claude/projects")
                 ExtraPathsRow(paths: $settings.claudeExtraPaths)
-                Text("默认位置、~/.config/claude、CLAUDE_CONFIG_DIR 和 Cowork 任务会自动扫描，不用添加。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Claude 对话（网页和 App）") {
                 Toggle("统计 claude.ai 与 App 里的对话", isOn: $settings.chatEnabled)
-                Text("需要先连接 claude.ai。这些对话不在本机留记录，服务器也不提供 token 数，所以按文字长度估算，不含系统提示；只保存数字和标题，不保存对话内容。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Codex（ChatGPT）") {
                 Toggle("读取 Codex 记录", isOn: $settings.codexEnabled)
                 PathRow(title: ".codex 目录", path: $settings.codexPath, defaultPath: AppSettings.home + "/.codex")
                 Toggle("读取压缩会话（.zst / .zstd）", isOn: $settings.codexArchived)
-                Text(Zstd.binary.map { "使用 \($0) 读取会话与归档目录的压缩日志。" } ?? "未找到 zstd，可用 Homebrew 安装：brew install zstd")
-                    .font(.caption).foregroundStyle(.secondary)
+                if settings.codexArchived && Zstd.binary == nil {
+                    Text("读取压缩会话需要 zstd（brew install zstd）").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("Google Antigravity") {
                 Toggle("读取 Antigravity 记录", isOn: $settings.antigravityEnabled)
                 PathRow(title: "数据目录", path: $settings.antigravityPath, defaultPath: AppSettings.home + "/.gemini")
-                Text("扫描桌面端、IDE 和 CLI 的本地记录，仅将有明确 Token 读数的请求加入账本。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("DeepSeek Harness") {
                 Toggle("读取 DeepSeek Harness 记录", isOn: $settings.harnessEnabled)
                 PathRow(title: "Harness 数据目录", path: $settings.harnessPath, defaultPath: AppSettings.home + "/.dsh")
-                Text(Zstd.binary == nil ? "可读取明文 JSONL。要读取压缩会话，请先安装 zstd（brew install zstd）。"
-                                        : "支持明文及压缩 JSONL，可选择 Harness 根目录或 sessions 目录。默认路径会跟随 DSH_HOME。")
-                    .font(.caption).foregroundStyle(.secondary)
+                if Zstd.binary == nil && settings.harnessEnabled {
+                    Text("读取压缩会话需要 zstd（brew install zstd）").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("DeepSeek") {
-                LabeledContent("API Key") {
+                LabeledContent("余额查询 API Key") {
                     HStack {
                         SecureField(settings.hasDeepSeekKey ? "已保存（输入新 Key 以替换）" : "sk-…", text: $apiKey)
                             .frame(width: 260)
@@ -216,10 +208,7 @@ struct SourceSettings: View {
                         }
                     }
                 }
-                Text(savedNote ?? "只用于查询账户余额（GET https://api.deepseek.com/user/balance），保存在本机钥匙串，不会写入任何文件。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("本地用量无需 API Key。填写后可查看 DeepSeek 官方返回的账户状态及各币种余额。")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let savedNote { Text(savedNote).font(.caption).foregroundStyle(.secondary) }
             }
         }
         .formStyle(.grouped)
@@ -334,8 +323,6 @@ struct PriceSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 OnlinePriceList(query: query)
-                Text("美元 / 百万 Token。破折号表示官方未列价。更新后按当前标准 API 价格重算，本地自定义规则优先。")
-                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack {
                     Picker("厂商", selection: $vendor) {
@@ -349,7 +336,7 @@ struct PriceSettings: View {
                     Button("恢复默认") { confirmReset = true }.disabled(!settings.hasCustomRules)
                 }
                 HStack(spacing: 0) {
-                    header("模型 ID", width: nil)
+                    header("模型 ID · 每百万 Token", width: nil)
                     header("货币", width: 64)
                     header("输入", width: 64)
                     header("缓存读", width: 64)
@@ -363,10 +350,9 @@ struct PriceSettings: View {
                         }
                     }
                 }.listStyle(.inset).scrollContentBackground(.hidden)
-                Text("单价按每百万 Token 计算。OpenAI 长上下文门槛和价格按型号区分。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }.padding(16)
+        .interactionMotion(value: showOnline)
         .confirmationDialog("恢复默认价格表？", isPresented: $confirmReset) {
             Button("恢复默认", role: .destructive) { settings.resetRules() }
         } message: {
@@ -403,7 +389,7 @@ private struct OnlinePriceList: View {
         let rows = settings.onlinePrices.filter { query.isEmpty || $0.pattern.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("模型").frame(maxWidth: .infinity, alignment: .leading)
+                Text("模型 · USD / 百万 Token").frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(["输入", "缓存读", "输出"], id: \.self) { Text($0).frame(width: 64, alignment: .trailing) }
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10)
             if rows.isEmpty {
@@ -474,7 +460,6 @@ private struct OnlinePriceList: View {
                     GridRow { Text("长上下文"); rate(rule.longCacheWrite); rate(rule.longCacheWrite12h) }
                 }
             }
-            Text("时长未知且两档价格齐全时，请求详情显示金额范围。").font(.caption).foregroundStyle(.secondary)
         }.padding(14)
     }
 }
@@ -552,8 +537,6 @@ struct AppearanceSettings: View {
                     Text("Liquid Glass").tag(true)
                 }
                 Toggle("背景网格", isOn: $settings.gridBackdrop)
-                Text("Liquid Glass 面板每块都要实时模糊背后内容，滚动和缩放窗口时 GPU 占用更高。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("玻璃与透明") {
                 LabeledContent("窗口通透度") {
@@ -564,8 +547,6 @@ struct AppearanceSettings: View {
                     }
                 }
                 Toggle("背景光晕", isOn: $settings.aurora)
-                Text("窗口背景会模糊显示桌面；通透度越高，背后的内容越明显。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

@@ -7,7 +7,6 @@ struct ServiceCoverageCard: View {
 
     var body: some View {
         let google = provider == .antigravity
-        let source = store.sources.first { $0.client == (google ? .antigravity : .harness) }
         GlassCard(padding: 10, spacing: 7) {
             HStack(spacing: 8) {
                 Image(systemName: google ? Client.antigravity.symbol : Vendor.deepseek.symbol)
@@ -19,13 +18,9 @@ struct ServiceCoverageCard: View {
             }
             if google, let snapshot = store.antigravityQuota, !snapshot.buckets.isEmpty {
                 AntigravityQuotaRows(snapshot: snapshot)
-            } else if google {
-                Text(source?.enabled == false ? "本地扫描已关闭，可在数据源中启用。" :
-                    source?.events == 0 ? "尚未读到有 Token 计数的请求。可在数据源中查看扫描位置和 CLI 记录方法。" :
-                    "汇总此客户端调用的所有模型；下方金额为 API 等价估算。")
-                    .font(.mono(10.5)).foregroundStyle(.secondary)
-            } else {
-                Text("汇总 Harness、Claude Code 等客户端调用的 DeepSeek 模型。账户余额可在数据源中查询。")
+            } else if google, let source = store.sources.first(where: { $0.client == .antigravity }),
+                      !source.enabled || source.events == 0 {
+                Text(source.enabled ? "尚未读到含 Token 数的请求，可在数据源查看扫描位置。" : "本地扫描已关闭，可在数据源中启用。")
                     .font(.mono(10.5)).foregroundStyle(.secondary)
             }
         }

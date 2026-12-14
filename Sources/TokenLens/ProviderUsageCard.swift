@@ -29,6 +29,8 @@ struct CodexQuotaGauge: View {
     var measuredAt: Date?
     var estimate: CodexQuotaEstimate?
     var compact = false
+    var showDetails = false
+    @Environment(\.locale) private var locale
 
     private var expired: Bool { window.expired(at: now) }
     private var remaining: Double { estimate?.remaining ?? window.remainingPercent }
@@ -36,9 +38,21 @@ struct CodexQuotaGauge: View {
         expired ? .secondary : remaining <= 10 ? Palette.critical
             : remaining <= 30 ? Palette.warning : Vendor.openai.color
     }
-    private var amount: String {
-        guard !expired else { return "待更新" }
-        return (estimate == nil ? "" : "≈") + Fmt.percent(remaining / 100, digits: estimate == nil ? (remaining.rounded() == remaining ? 0 : 1) : 1)
+    private var measuredText: String {
+        let percent = window.remainingPercent
+        return Fmt.percent(percent / 100, digits: percent.rounded() == percent ? 0 : 1)
+    }
+
+    private var resetText: String {
+        guard let reset = window.resetsAt else { return "未返回重置时间" }
+        return expired ? "已重置 · 等待新读数" : "重置 " + Fmt.quotaResetText(reset)
+    }
+
+    private var readingHelp: String {
+        var lines = ["上次实测 " + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
+        if let estimate { lines.append("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard)) }
+        lines.append(resetText)
+        return lines.joined(separator: "\n")
     }
 
     var body: some View {
@@ -46,8 +60,14 @@ struct CodexQuotaGauge: View {
             if !compact { Text(window.label).font(.mono(10, weight: .semibold)) }
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if compact { Text(window.label).font(.mono(10.5, weight: .semibold)) }
-                RollingNumber(amount, value: expired ? nil : remaining)
-                    .font(.mono(compact ? 17 : 23, weight: .semibold)).monospacedDigit()
+                Group {
+                    if expired { Text("待更新") }
+                    else {
+                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale))
+                    }
+                }
+                .font(.mono(compact ? 17 : 23, weight: .semibold)).monospacedDigit()
+                .help(readingHelp)
                 if !expired {
                     Text(estimate == nil ? "实测剩余" : "估余")
                         .font(.mono(9.5, weight: .medium)).foregroundStyle(estimate == nil ? Color.secondary : color)
@@ -56,11 +76,10 @@ struct CodexQuotaGauge: View {
             MeterBar(fraction: expired ? 0 : remaining / 100, color: color, height: compact ? 3 : 4)
                 .frame(maxWidth: compact ? 192 : .infinity)
                 .opacity(expired ? 0.4 : 1).accessibilityHidden(true)
-            if let measuredAt {
+            if showDetails, let measuredAt {
                 let timestamp = measuredAt.formatted(.dateTime.hour().minute().second())
                 if let estimate {
-                    let actual = Fmt.percent(window.remainingPercent / 100, digits: window.remainingPercent.rounded() == window.remainingPercent ? 0 : 1)
-                    Text("上次实测 " + actual + " · " + timestamp)
+                    Text("上次实测 " + measuredText + " · " + timestamp)
                         .font(.mono(9)).foregroundStyle(.secondary)
                         .help("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard))
                     if abs(estimate.anchor.timeIntervalSince(measuredAt)) >= 1 {
@@ -72,14 +91,93 @@ struct CodexQuotaGauge: View {
                         .help(measuredAt.formatted(date: .abbreviated, time: .standard))
                 }
             }
-            if let reset = window.resetsAt {
-                Text(expired ? "已重置 · 等待新读数" : "重置 " + Fmt.quotaResetText(reset))
+            if showDetails {
+                Text(resetText)
                     .font(.mono(9)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("未返回重置时间").font(.mono(9)).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension CodexQuotaEstimate {
+    /// Sub-point precision needs comparable held-out readings and a useful work signal.
+    var showsFractionalRemaining: Bool { validationIntervals >= 3 && workWeight >= 0.6 }
+
+    /// Until later evidence can resolve a fraction, a sub-point movement cannot
+    /// distinguish the estimate from the last integer reading.
+    func displayable(against measured: Double, at now: Date) -> Self? {
+        guard now < validUntil, showsFractionalRemaining || measured - remaining >= 1 else { return nil }
+        return self
+    }
+}
+
+/// Quota is between 0 and 100. Index by decimal place so a carry, a new prefix,
+/// or switching to a fractional estimate never changes another digit's identity.
+struct QuotaNumberPlaces: Equatable {
+    let label: String
+    let estimated: Bool
+    let separator: String
+    private let whole: [Character]
+    let tenth: Character?
+    let displayedValue: Double
+
+    init(measured: Double, estimate: CodexQuotaEstimate?, locale: Locale) {
+        let remaining = estimate?.remaining ?? measured
+        let showsTenths = estimate?.showsFractionalRemaining ?? (measured.rounded() != measured)
+        let precision = showsTenths ? 1 : 0
+        let number = remaining.formatted(.number.grouping(.never).precision(.fractionLength(precision)).locale(locale))
+        let digits = number.filter(\.isNumber)
+        estimated = estimate != nil
+        separator = locale.decimalSeparator ?? "."
+        whole = Array(digits.dropLast(precision).reversed())
+        tenth = precision == 1 ? digits.last : nil
+        let magnitude = digits.reduce(0) { $0 * 10 + ($1.wholeNumberValue ?? 0) }
+        displayedValue = Double(magnitude) / (precision == 1 ? 10 : 1)
+        label = (estimated ? "≈" : "") + number + "%"
+    }
+
+    func digit(at place: Int) -> Character? {
+        if place == -1 { return tenth }
+        return whole.indices.contains(place) ? whole[place] : nil
+    }
+
+    var integerPlaces: Range<Int> { whole.indices }
+}
+
+private struct QuotaNumberReadout: View {
+    let places: QuotaNumberPlaces
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            // Anchor the units and decimal separator, including at 100% or below 10%.
+            Text(verbatim: places.estimated ? "≈100" : "100").hidden().overlay(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    if places.estimated { Text(verbatim: "≈") }
+                    ForEach(places.integerPlaces.reversed(), id: \.self) { place in
+                        if let glyph = places.digit(at: place) { rolling(glyph) }
+                    }
+                }
+            }
+            if let glyph = places.tenth {
+                Text(verbatim: places.separator)
+                rolling(glyph)
+            }
+            Text(verbatim: "%")
+        }
+        .fixedSize()
+        .transaction { $0.animation = nil }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: places.label))
+    }
+
+    private func rolling(_ glyph: Character) -> some View {
+        Text(verbatim: String(glyph))
+            // A carry rolls 9 → 0 upwards when the whole reading is increasing.
+            .contentTransition(reduced || disabled ? .identity : .numericText(value: places.displayedValue))
+            .animation(reduced || disabled ? nil : Motion.number, value: glyph)
     }
 }

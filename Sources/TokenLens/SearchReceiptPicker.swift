@@ -31,7 +31,7 @@ struct SearchReceiptPicker: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(reviewing ? "已关联的回执" : "关联一条回执").font(.headline)
                 Text(event.project + " · " + event.date.formatted(date: .abbreviated, time: .standard))
-                Text(reviewing ? "选择一条可解除关联。" : "请确认所选调用属于这条请求。仅列出官方独立接口已返回有效结果的调用。").font(.caption).foregroundStyle(.secondary)
+                Text(reviewing ? "选择要解除关联的调用" : "确认所选调用属于这条请求").font(.caption).foregroundStyle(.secondary)
                 List(options, selection: $selected) { option in
                     HStack {
                         Text(option.label)

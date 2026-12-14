@@ -76,9 +76,11 @@ struct ClaudeCacheSetupRow: View {
                         issue = nil
                     } catch { issue = error.localizedDescription }
                 }.controlSize(.small)
+                    .help("缓存重建需要 Claude Code 2.1.251 或更新版本，2.1.260 起支持重建原因")
             }.font(.mono(11))
-            Text(issue ?? "Claude Code 2.1.251+ · 主会话重建记录；2.1.260+ 可显示原因。保留现有状态栏。")
-                .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let issue {
+                Text(issue).font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }.onAppear {
             do { installed = try setup.installed() }
             catch { issue = error.localizedDescription }
