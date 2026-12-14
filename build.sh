@@ -3,7 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-swift build -c release
+# SwiftPM can stamp the deployment target as the linked SDK, opting out of native
+# control updates. Pass the active SDK and keep the minimum from Package.swift.
+SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+MIN_MACOS="$(swift package dump-package | /usr/bin/plutil -extract platforms.0.version raw -o - -)"
+swift build -c release --sdk "$SDK_PATH" \
+  -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$SDK_VERSION"
 BIN=".build/release/TokenLens"
 APP="build/Token Lens.app"
 
@@ -29,8 +35,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>local.tokenlens.app</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.19.2</string>
-    <key>CFBundleVersion</key><string>30</string>
+    <key>CFBundleShortVersionString</key><string>0.19.3</string>
+    <key>CFBundleVersion</key><string>31</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>

@@ -14,7 +14,7 @@ struct TrendsPage: View {
         let s = store.snapshot
         ScrollView {
             LazyVStack(spacing: 10) {
-                SummaryStrip(items: summary(s)).pageArrival(.heading)
+                SummaryStrip(items: summary(s))
 
                 GlassCard(spacing: 12) {
                     HStack {
@@ -27,7 +27,7 @@ struct TrendsPage: View {
                     HStack(spacing: 9) {
                         Picker("指标", selection: $metric) {
                             ForEach(TrendMetric.allCases) { Text($0.label).tag($0) }
-                        }.pickerStyle(.segmented).labelsHidden().frame(width: 225)
+                        }.pickerStyle(.segmented).labelsHidden().fixedSize()
                         if metric == .tokens || metric == .cost {
                             Picker("分组", selection: $stack) {
                                 ForEach(StackMode.allCases) { mode in
@@ -53,7 +53,6 @@ struct TrendsPage: View {
                         StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 190)
                     }
                 }
-                .pageArrival()
 
                 HStack(spacing: 10) {
                     CumulativeCard(title: "累计 Token", color: Palette.accent, snapshot: s, value: { Double($0.tokens) },
@@ -205,6 +204,7 @@ struct BucketTable: View {
 // MARK: - Models
 
 struct ModelsPage: View {
+    let tableCache: NativeTableCache<ModelTable.Coordinator>
     @Environment(UsageStore.self) private var store
 
     var body: some View {
@@ -215,8 +215,8 @@ struct ModelsPage: View {
         let byCost = s.models.sorted { $0.cost > $1.cost }
         let peakCost = max(0.000001, byCost.first?.cost ?? 1)
         ScrollView {
-            VStack(spacing: 10) {
-                SummaryStrip(items: summary(s)).pageArrival(.heading)
+            LazyVStack(spacing: 10) {
+                SummaryStrip(items: summary(s))
 
                 HStack(alignment: .top, spacing: 10) {
                     GlassCard(spacing: 8) {
@@ -241,13 +241,11 @@ struct ModelsPage: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .pageArrival()
 
                 GlassCard(padding: 8) {
-                    ModelTable(rows: s.models)
+                    ModelTable(rows: s.models, cache: tableCache)
                         .frame(height: CGFloat(min(12, max(3, s.models.count))) * 34 + 34)
                 }
-                .pageArrival(.fixed)
             }
             .padding(14)
         }
@@ -281,8 +279,8 @@ struct ProjectsPage: View {
         let total = max(1, s.totals.total)
         let peak = Double(max(1, s.projects.first?.tokens ?? 1))
         ScrollView {
-            VStack(spacing: 10) {
-                SummaryStrip(items: summary(s)).pageArrival(.heading)
+            LazyVStack(spacing: 10) {
+                SummaryStrip(items: summary(s))
 
                 GlassCard(spacing: 8) {
                     CardHeader(title: "项目排行", subtitle: "前 12 个", symbol: "folder") {
@@ -305,13 +303,11 @@ struct ProjectsPage: View {
                     Text("单一来源 · 来源色　多来源 · 蓝色")
                         .font(.mono(9.5)).foregroundStyle(.tertiary)
                 }
-                .pageArrival()
 
                 GlassCard(padding: 8) {
                     ProjectTable(rows: s.projects)
                         .frame(height: CGFloat(min(14, max(3, s.projects.count))) * 26 + 34)
                 }
-                .pageArrival(.fixed)
             }
             .padding(14)
         }
@@ -334,7 +330,9 @@ struct ProjectsPage: View {
 
 struct ProjectTable: View {
     let rows: [ProjectRow]
-    @ViewState private var sortOrder = [KeyPathComparator(\ProjectRow.tokens, order: .reverse)]
+    // UsageStore publishes projects in this order. Only user-selected sorts need another pass.
+    private static let rankedOrder = [KeyPathComparator(\ProjectRow.tokens, order: .reverse)]
+    @ViewState private var sortOrder = Self.rankedOrder
     @ViewState private var columns = ColumnStore<ProjectRow>(key: "projects").load()
 
     var body: some View {
@@ -364,7 +362,7 @@ struct ProjectTable: View {
             }
             .width(min: 80, ideal: 100).customizationID("last")
         } rows: {
-            ForEach(rows.sorted(using: sortOrder)) { TableRow($0) }
+            ForEach(sortOrder == Self.rankedOrder ? rows : rows.sorted(using: sortOrder)) { TableRow($0) }
         }
         .font(.mono(11))
         .monospacedDigit()

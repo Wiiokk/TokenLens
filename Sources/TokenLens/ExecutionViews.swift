@@ -115,7 +115,6 @@ private struct ExecutionWorkspace: View {
                             .interactionMotion(value: section)
                     }
                 }.fixedSize(horizontal: false, vertical: true)
-                .pageArrival(.heading)
                 let waits = waitResult?.query == waitQuery ? waitResult?.rows ?? [] : []
                 if !waits.isEmpty && section == .turns { ConsentScoreCard(spans: waits) }
                 if snapshot.turns.isEmpty && snapshot.activities.isEmpty {
@@ -440,7 +439,7 @@ struct ExecutionHealthCard: View {
 
     init(snapshot: ExecutionSnapshot, sessionID: String? = nil, turnID: String? = nil, staticPreview: Bool = false) {
         self.staticPreview = staticPreview
-        let series = ExecutionHealthSeries(snapshot: snapshot, sessionID: sessionID)
+        let series = snapshot.healthSeries(for: sessionID)
         self.series = series
         self.turnID = turnID
         self.turnPoint = turnID.flatMap { id in series.points.last { $0.turnID == id } }

@@ -54,15 +54,78 @@ struct PageMotionTests {
         }
     }
 
-    @Test func everyArrivalHasAnIdleAndAccessibleFallback() {
-        for region in ArrivalRegion.allCases where region != .fixed {
-            #expect(region.animation(active: true, reduced: false, disabled: false) != nil)
-            #expect(region.animation(active: false, reduced: false, disabled: false) == nil)
-            #expect(region.animation(active: true, reduced: true, disabled: false) == nil)
-            #expect(region.animation(active: true, reduced: false, disabled: true) == nil)
-            #expect((0.2...0.4).contains(region.duration))
-            #expect((0.5..<1).contains(region.opacity))
+    @MainActor @Test func requestAndSessionSearchStayInsideTheirSplitColumnAfterNavigation() throws {
+        _ = NSApplication.shared
+        let suite = "local.tokenlens.tests.navigation." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: prefs)
+        let store = UsageStore(settings: settings, demo: true)
+        let split = NSSplitView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+        split.isVertical = true
+        split.dividerStyle = .thin
+        let sidebar = NSView(frame: NSRect(x: 0, y: 0, width: 196, height: 640))
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        host.sizingOptions = []
+        split.addArrangedSubview(sidebar)
+        split.addArrangedSubview(host)
+        split.setPosition(196, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        let cache = NativeTableCache<RequestTable.Coordinator>()
+
+        func search(in view: NSView) -> NSSearchField? {
+            if let field = view as? NSSearchField, !field.isHiddenOrHasHiddenAncestor { return field }
+            return view.subviews.lazy.compactMap { search(in: $0) }.first
         }
+        // Exercise the actual page bodies in one remounted native detail column.
+        // An app shell attaches window delegates and scene commands to the test process.
+        for page in [Page.requests, .sessions, .requests] {
+            let content: AnyView
+            if page == .requests {
+                content = AnyView(RequestsPage(query: .constant(.init()), result: .constant(.init()),
+                    recentRequestID: .constant(nil), browser: .constant(.init()), tableCache: cache))
+            } else {
+                content = AnyView(SessionsPage(filter: .constant(.init()), browser: SessionBrowserState()))
+            }
+            host.rootView = AnyView(content.environment(store).environment(settings))
+            host.layoutSubtreeIfNeeded()
+            let field = try #require(search(in: host))
+            let prompt = page == .requests ? "搜索模型、项目或会话" : "搜索会话、项目、分支或模型"
+            #expect(field.placeholderString == prompt)
+            let bounds = field.convert(field.bounds, to: split)
+            #expect(!bounds.isEmpty && host.frame.contains(bounds))
+            #expect(bounds.minX >= 176 && bounds.maxX < split.bounds.maxX)
+        }
+    }
+
+    @MainActor @Test func pageEntranceHasVisibleTravelAndAnInstantFallback() {
+        typealias Surface = NavigationSurface<Page, EmptyView>
+        let active = KeyframeTimeline(initialValue: CGFloat.zero) { Surface.entrance(playing: true) }
+        let quiet = KeyframeTimeline(initialValue: CGFloat.zero) { Surface.entrance(playing: false) }
+        #expect(active.value(time: 0) == 1)
+        #expect((0.20...0.85).contains(active.value(time: 0.10)))
+        #expect(abs(active.value(time: 0.34)) < 0.001)
+        #expect(quiet.duration == 0 && quiet.value(time: 1) == 0)
+    }
+
+    @Test func animationAwaitsTheLedgerAndNeverReplaysTheSameVisit() {
+        let presentation = NavigationPresentation()
+        #expect(presentation.trigger(sequence: 0, ready: true) == 0)
+        #expect(presentation.trigger(sequence: 1, ready: false) == 0)
+        #expect(presentation.trigger(sequence: 2, ready: false) == 0)
+        #expect(presentation.trigger(sequence: 2, ready: true) == 2)
+        #expect(presentation.trigger(sequence: 2, ready: false) == 2)
+        #expect(presentation.trigger(sequence: 2, ready: true) == 2)
+    }
+
+    @Test func visitingANewDestinationDoesNotInheritAReversalsCooldown() {
+        let cadence = MotionCadence<Page>()
+        #expect(!cadence.observe(.overview, at: 1, distinctRoutes: true).animated)
+        #expect(cadence.observe(.requests, at: 2, distinctRoutes: true).animated)
+        #expect(cadence.observe(.models, at: 2.15, distinctRoutes: true).animated)
+        #expect(!cadence.observe(.requests, at: 2.30, distinctRoutes: true).animated)
+        #expect(!cadence.observe(.models, at: 2.48, distinctRoutes: true).animated)
+        #expect(cadence.observe(.overview, at: 2.60, distinctRoutes: true).animated)
     }
 
     @Test func rapidReversalsStayQuietUntilAFullIntervalAfterTheLastChange() {
@@ -82,10 +145,9 @@ struct PageMotionTests {
     @Test func eachControlOwnsItsCooldownAndQuietVisitsNeverReplayOnRefresh() {
         let first = MotionCadence(initial: false), other = MotionCadence(initial: false)
         let opened = first.observe(true, at: 20)
-        #expect(opened.permitsArrival(at: 20.02))
-        #expect(!opened.permitsArrival(at: 20 + MotionVisit.quietPeriod))
+        #expect(opened.animated && opened.changedAt == 20)
         let returned = first.observe(false, at: 20.1)
-        #expect(!returned.permitsArrival(at: 20.11))
+        #expect(!returned.animated && returned.changedAt == 20.1)
         #expect(first.observe(false, at: 900) == returned)
         #expect(other.observe(true, at: 20.12).animated)
         let optional = MotionCadence<String?>(initial: nil)
@@ -185,11 +247,5 @@ struct PageMotionTests {
         #expect(abs(centered * centered - CGFloat(480 * 480 + 310 * 310)) < 0.0001)
     }
 
-    @Test func tablesAndFlowKeepHitTargetsAlignedWhileControlsMove() {
-        #expect(ArrivalRegion.fixed.offset == 0 && ArrivalRegion.fixed.opacity == 1)
-        #expect(ArrivalRegion.fixed.animation(active: true, reduced: false, disabled: false) == nil)
-        #expect(ArrivalRegion.heading.offset > 0)
-        #expect(ArrivalRegion.page.offset > 0)
-        #expect(ArrivalRegion.footer.duration > ArrivalRegion.heading.duration)
-    }
+
 }

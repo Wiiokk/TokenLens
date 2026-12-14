@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import TokenLens
@@ -74,6 +75,37 @@ struct LedgerIndexTests {
         let next = UsageLoader.load(config: config, cache: first.cache, index: index)
         #expect(Set(next.events.map(\.recordID)) == ["dsh|new", "dsh|next"])
         #expect(next.events.map(\.output).reduce(0, +) == 15)
+    }
+
+    @Test func oldCodexResponsePricingIndexIsRebuiltEvenWhenSourceHasNotChanged() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "rollout-model.jsonl")
+        let input = """
+        {"type":"session_meta","payload":{"id":"session"}}
+        {"type":"turn_context","payload":{"model":"gpt-5.4"}}
+        {"type":"token_usage_record","timestamp":"2026-12-09T12:00:00Z","payload":{"response_id":"r","model":"gpt-5.4-mini","usage":{"input_tokens":100}}}
+        """ + "\n"
+        try Data(input.utf8).write(to: file)
+        let index = LedgerIndex(directory: root.appending(path: "index"))
+        let config = LoadConfig(claudeEnabled: false, claudePath: "", codexEnabled: true, codexPath: root.path,
+                                codexArchived: false, harnessEnabled: false, harnessPath: "", chatEnabled: false)
+        let first = UsageLoader.load(config: config, cache: [:], codexRoots: [root.path], index: index)
+        #expect(first.events.first?.model == "gpt-5.4-mini")
+        let sourcePath = try #require(first.cache.keys.first)
+        let entries = try FileManager.default.contentsOfDirectory(at: index.directory, includingPropertiesForKeys: nil)
+        let entry = try #require(entries.first { $0.pathExtension == "entry" })
+        var old = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: entry).dropFirst(32)) as? [String: Any])
+        old["billingSchema"] = 1
+        let previous = try JSONSerialization.data(withJSONObject: old)
+        try (Data(SHA256.hash(data: previous)) + previous).write(to: entry)
+        #expect(index.read(path: sourcePath, kind: .codex, identity: nil) == nil)
+        let refreshed = UsageLoader.load(config: config, cache: [:], codexRoots: [root.path], index: index)
+        #expect(refreshed.events.first?.model == "gpt-5.4-mini")
+        #expect(refreshed.cache.values.first?.fromIndex == false)
+        #expect(index.read(path: sourcePath, kind: .codex, identity: LedgerFileIdentity(file))?.fromIndex == true)
     }
 
     @Test func quotaHistoryDeduplicatesCopiesAndSeparatesSourcesAndAccounts() {

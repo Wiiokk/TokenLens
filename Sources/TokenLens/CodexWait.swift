@@ -21,6 +21,36 @@ struct CodexWaitState: Codable, Sendable {
     private static let output = Data(#""function_call_output""#.utf8)
     private static let reply = Data("<send_user_message_question_reply>".utf8)
     private static let resolution = Data(#"_response""#.utf8)
+    private static let contextMarkers = ["\"session_meta\"", "\"turn_context\"", "\"task_started\""].map { Data($0.utf8) }
+    private static let endMarkers = ["\"task_complete\"", "\"turn_aborted\""].map { Data($0.utf8) }
+
+    /// The live reader needs only thread/turn ownership and explicit question events.
+    /// Scanning a burst never constructs usage, tool details or an execution ledger.
+    static func scan(_ data: Data, state: inout CodexState) {
+        let (fractional, plain) = UsageLoader.makeISO()
+        var waits = state.waits ?? Self()
+        for line in data.jsonLines() {
+            let pending = !waits.pending.isEmpty
+            guard contextMarkers.contains(where: line.has) || (pending && endMarkers.contains(where: line.has)) ||
+                  needsParsing(line, pending: pending),
+                  let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let type = row["type"] as? String, let p = row["payload"] as? [String: Any],
+                  let stamp = row["timestamp"] as? String, let date = fractional.date(from: stamp) ?? plain.date(from: stamp)
+            else { continue }
+            if type == "session_meta", state.sessionId == nil {
+                state.sessionId = p["id"] as? String ?? p["session_id"] as? String
+                state.cwd = p["cwd"] as? String
+                waits.ownerStart = date
+            } else if type == "turn_context" || (type == "event_msg" && p["type"] as? String == "task_started") {
+                state.currentTurnID = p["turn_id"] as? String ?? state.currentTurnID
+                if type == "turn_context", let cwd = p["cwd"] as? String { state.cwd = cwd }
+            } else if let id = state.sessionId, isRelevant(type: type, payload: p, pending: pending) {
+                waits.consume(type: type, payload: p, date: date, turn: state.currentTurnID,
+                              session: id, project: UsageLoader.projectName(cwd: state.cwd))
+            }
+        }
+        state.waits = waits
+    }
 
     static func needsParsing(_ line: Data.SubSequence, pending: Bool) -> Bool {
         if pending && (line.has(output) || line.has(reply) || line.has(resolution)) { return true }
@@ -93,10 +123,12 @@ struct CodexWaitState: Codable, Sendable {
             case "turn_aborted", "task_complete":
                 // Detached questions survive a normal turn end and accept a late structured reply.
                 let before = pending.count
-                if let turnID {
-                    pending = pending.filter { _, call in
-                        call.turn != turnID || date < call.since || (kind == "task_complete" && call.unanswered != nil)
-                    }
+                pending = pending.filter { _, call in
+                    // A bounded cold tail can start inside the active turn, after
+                    // its ID was logged. Its next terminal event closes that turn.
+                    let matches = call.turn == turnID || (call.turn == nil && turn == nil)
+                    return !matches || date < call.since ||
+                        (kind == "task_complete" && call.unanswered != nil)
                 }
                 changed = before != pending.count
             default: break

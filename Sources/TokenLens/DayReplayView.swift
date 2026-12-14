@@ -116,6 +116,7 @@ struct DayReplayView: View {
                 seek(replay.interval.start.addingTimeInterval($0), in: replay)
             }), in: 0...max(1, replay.interval.duration - 0.001))
                 .accessibilityLabel("当天回放位置")
+                .accessibilityValue(cursor.formatted(.dateTime.hour().minute().second()))
         }.controlSize(.small)
     }
 

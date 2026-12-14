@@ -277,7 +277,7 @@ struct BoostTests {
                             scope: .vendor(.openai), since: .distantPast, book: book).rows
         }
         let text = """
-        {"type":"token_usage_record","timestamp":"2026-12-09T09:15:12Z","payload":{"response_id":"test","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":20,"reasoning_output_tokens":10}}}
+        {"type":"token_usage_record","timestamp":"2026-12-09T09:15:12Z","payload":{"response_id":"test","model":"gpt-5.4-mini","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":20,"reasoning_output_tokens":10}}}
         """
         try stream.write(contentsOf: Data(text.utf8))
         let incomplete = await read()
@@ -285,6 +285,7 @@ struct BoostTests {
         try stream.write(contentsOf: Data("\n".utf8))
         let rows = await read()
         #expect(rows.count == 1 && rows[0].tokens == 120 && rows[0].id == "cx|test" && rows[0].cost.known != nil)
+        #expect(rows.first?.model == "gpt-5.4-mini")
         let repeated = await read()
         #expect(repeated.isEmpty)
         let duplicate = #"{"type":"event_msg","timestamp":"2026-12-09T09:15:12Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120},"last_token_usage":{"input_tokens":100,"output_tokens":20}}}}"#

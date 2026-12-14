@@ -289,10 +289,20 @@ struct MeterBar: View {
 /// Minimal line sparkline drawn in a Canvas, for the per-minute pulse.
 struct Sparkline: View {
     @Environment(\.pixelLength) private var pixel
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
     let values: [Int]
     var color: Color = Palette.accent
 
     var body: some View {
+        ZStack {
+            plot.id(values).transition(.opacity)
+        }
+        .clipped()
+        .animation(disabled || reduced ? nil : .easeOut(duration: 0.2), value: values)
+    }
+
+    private var plot: some View {
         Canvas { ctx, size in
             guard values.count > 1, let peak = values.max(), peak > 0 else {
                 ctx.fill(Path(CGRect(x: 0, y: size.height - pixel, width: size.width, height: pixel)), with: .color(color.opacity(0.3)))
@@ -313,7 +323,7 @@ struct Sparkline: View {
             ctx.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.25), color.opacity(0.02)]),
                                                  startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
             ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-        }.clipped()
+        }
     }
 }
 

@@ -88,6 +88,54 @@ struct CodexCurrentQuotaTests {
         #expect(fit(calibration, work: provisional, at: 40) == nil)
     }
 
+    @Test func weeklyTenthsStartFromOneMeasuredPointAndStrengthenAfterTwo() throws {
+        let cycle = start.addingTimeInterval(604_800)
+        let first = [point(0, 30), point(10, 31)]
+        let work = [row(2), row(5), row(9)]
+        func fraction(_ points: [CodexQuotaForecast.Point], _ work: [CodexQuotaWork], _ minute: Int) throws -> CodexQuotaEstimate {
+            let cutoff = point(minute, 0).date
+            let fit = try #require(CodexQuotaEstimate.fit(points: points, work: work, reset: cycle, now: cutoff, weekly: true))
+            return try #require(fit.displayable(against: 100 - points.last!.used, at: cutoff))
+        }
+        let later = [row(11, 60), row(12, 60), row(13, 120)]
+        let displayed = try (11...13).map { minute in
+            let result = try fraction(first, work + later, minute)
+            #expect(result.intervals == 1 && result.weeklyCalibrationPoints == 1 && result.validationIntervals == 0)
+            return QuotaNumberPlaces(measured: 69, estimate: result, locale: Locale(identifier: "en_US")).label
+        }
+        #expect(displayed == ["≈68.9%", "≈68.8%", "≈68.7%"])
+        let two = first + [point(20, 32)]
+        let secondBlock = [row(12), row(15), row(19)]
+        let stronger = try fraction(two, work + secondBlock + [row(21, 60)], 21)
+        #expect(stronger.weeklyCalibrationPoints == 2)
+        #expect(68 - stronger.remaining > 0.1 && 68 - stronger.remaining < 0.2)
+
+        let repeated = first + [point(14, 31)]
+        let constrained = try fraction(repeated, work + later, 14)
+        #expect(69 - constrained.remaining > 0.1 && 69 - constrained.remaining < 0.4)
+        #expect(try fraction(repeated, work + later, 15).remaining == constrained.remaining)
+        #expect(CodexQuotaEstimate.fit(points: first + [point(14, 31, direct: true)], work: work + later,
+                                       reset: cycle, now: point(14, 31).date, weekly: true) == nil)
+    }
+
+    @Test func earlyWeeklyTenthsRequireComparableLocalWorkAcrossTheCalibration() {
+        let reset = start.addingTimeInterval(604_800)
+        let points = [point(0, 30), point(10, 31)]
+        func early(_ work: [CodexQuotaWork], _ at: Int = 11, _ observations: [CodexQuotaForecast.Point]? = nil) -> CodexQuotaEstimate? {
+            .fit(points: observations ?? points, work: work, reset: reset, now: point(at, 0).date, weekly: true)
+        }
+        #expect(early([row(2), row(9), row(11)]) == nil)
+        #expect(early([row(7), row(8), row(9), row(11)]) == nil)
+        let calibrated = [row(2), row(5), row(9)]
+        #expect(early(calibrated + [row(11, 50, model: "unseen")]) == nil)
+        var provisional = row(11)
+        provisional.provisional = true
+        #expect(early(calibrated + [provisional]) == nil)
+        #expect(early(calibrated + [row(11, 1000)], 11, points + [point(11, 31)]) == nil)
+        #expect(early(calibrated + [row(12)], 12, points + [point(11, 27, direct: true)]) == nil)
+        #expect(early(calibrated + [row(420)], 420, points + [point(419, 31)]) == nil)
+    }
+
     @Test func repeatedIntegerLogsLeaveBoundedFractionalResolutionAndUnknownWorkIsNotCharged() throws {
         let plateaus = calibration + [point(22, 34), point(24, 34)]
         let active = training + [row(21, 60), row(23, 200), row(25, 40)]

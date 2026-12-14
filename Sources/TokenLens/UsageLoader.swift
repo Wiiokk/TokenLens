@@ -1158,6 +1158,18 @@ enum CodexParser {
     private static let userMark = Data(#""role":"user""#.utf8)
     private static let executionMarks = ["task_started", "task_complete", "turn_aborted", "item_completed", "compacted"].map { Data($0.utf8) }
 
+    /// The measured response can use a different model from its surrounding turn.
+    /// Older writers place the same field beside the counters or omit it entirely.
+    static func responseModel(_ record: [String: Any], usage: [String: Any]) -> String? {
+        for value in [record["model"], usage["model"]] {
+            if let raw = value as? String {
+                let model = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !model.isEmpty { return model }
+            }
+        }
+        return nil
+    }
+
     static func parse(_ data: Data, into out: inout FileParse) {
         let (isoFrac, iso) = UsageLoader.makeISO()
         var st = out.codex ?? CodexState()
@@ -1166,7 +1178,7 @@ enum CodexParser {
         var owner = st.quotaOwner ?? CodexQuotaOwner()
         defer { st.quotaOwner = owner; st.waits = waits; out.codex = st }
 
-        func usageEvent(_ u: [String: Any], date: Date, sid: String) -> UsageEvent? {
+        func usageEvent(_ u: [String: Any], date: Date, sid: String, model: String) -> UsageEvent? {
             let input = max(0, u["input_tokens"] as? Int ?? 0)
             let details = u["input_tokens_details"] as? [String: Any]
             let cached = min(input, max(0, (details?["cached_tokens"] ?? u["cached_input_tokens"]) as? Int ?? 0))
@@ -1174,8 +1186,8 @@ enum CodexParser {
             let output = max(0, u["output_tokens"] as? Int ?? 0)
             guard input > 0 || output > 0, input <= Int.max / 4, output <= Int.max / 4 else { return nil }
             var e = UsageEvent(
-                date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: st.model,
-                vendor: Vendor.detect(model: st.model, hint: st.providerHint), client: .codex,
+                date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: model,
+                vendor: Vendor.detect(model: model, hint: st.providerHint), client: .codex,
                 input: input - cached - writes.total, output: output, write5m: 0, write1h: 0,
                 cacheRead: cached, fast: false
             )
@@ -1254,7 +1266,7 @@ enum CodexParser {
                       // session_id may identify the root conversation while thread_id owns
                       // this response. Match execution activities and context to that owner.
                       let sid = payload["thread_id"] as? String ?? payload["session_id"] as? String ?? st.sessionId,
-                      var event = usageEvent(u, date: date, sid: sid)
+                      var event = usageEvent(u, date: date, sid: sid, model: owner.responseModel(payload, usage: u, unscoped: st.model) ?? "unknown")
                 else { continue }
                 event.turnID = payload["turn_id"] as? String
                 event.rootTurnID = payload["root_turn_id"] as? String
@@ -1266,7 +1278,7 @@ enum CodexParser {
                       let last = info["last_token_usage"] as? [String: Any],
                       let total = info["total_token_usage"] as? [String: Any],
                       let sid = st.sessionId,
-                      let event = usageEvent(last, date: date, sid: sid) {
+                      let event = usageEvent(last, date: date, sid: sid, model: owner.responseModel(payload, usage: last, unscoped: st.model) ?? "unknown") {
                 // Older Codex builds only log running totals; key on the total so repeats collapse.
                 out.fallback.append(("cxt|\(sid)|\(total["total_tokens"] as? Int ?? 0)", event))
             } else if type == "response_item", let sid = st.sessionId, out.prompts[sid] == nil,

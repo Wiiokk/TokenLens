@@ -14,6 +14,13 @@ struct CodexQuotaOwner: Sendable, Codable {
     private var reviewThread: Bool?
     private var contextTurn: String?
     private var contextModel: String?
+    private struct TurnModel: Codable, Sendable {
+        let id: String
+        let model: String
+    }
+    // Late legacy responses often land just after another turn's context. Bound
+    // this append checkpoint regardless of how many turns the transcript contains.
+    private var recentModels: [TurnModel]?
     private var generalPoolAt: Date?
     private struct Pending: Codable, Sendable {
         let work: CodexQuotaWork
@@ -41,7 +48,22 @@ struct CodexQuotaOwner: Sendable, Codable {
 
     mutating func context(_ object: [String: Any]) {
         contextTurn = object["turn_id"] as? String
-        contextModel = object["model"] as? String
+        contextModel = (object["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let turn = contextTurn, !turn.isEmpty, let model = contextModel, !model.isEmpty else { return }
+        var recent = recentModels ?? []
+        if recent.last?.id == turn && recent.last?.model == model { return }
+        recent.removeAll { $0.id == turn }
+        recent.append(TurnModel(id: turn, model: model))
+        if recent.count > 8 { recent.removeFirst() }
+        recentModels = recent
+    }
+
+    func responseModel(_ record: [String: Any], usage: [String: Any], unscoped: String? = nil) -> String? {
+        if let reported = CodexParser.responseModel(record, usage: usage) { return reported }
+        guard let turn = record["turn_id"] as? String, !turn.isEmpty else { return unscoped }
+        if contextTurn == turn, let model = contextModel, !model.isEmpty { return model }
+        if let known = recentModels?.last(where: { $0.id == turn }) { return known.model }
+        return contextTurn == nil && recentModels == nil ? unscoped : nil
     }
 
     /// Only positive, measured responses contribute. A matching turn may supply a
@@ -55,9 +77,7 @@ struct CodexQuotaOwner: Sendable, Codable {
               let input = counts["input_tokens"] as? Int, input >= 0,
               let output = counts["output_tokens"] as? Int, output >= 0, input < Int.max / 4, output < Int.max / 4,
               input + output > 0 else { return changes }
-        let explicit = (record["model"] ?? counts["model"]) as? String
-        let turn = record["turn_id"] as? String
-        let raw = explicit ?? (turn != nil && turn == contextTurn ? contextModel : nil) ?? ""
+        let raw = responseModel(record, usage: counts) ?? ""
         guard !raw.lowercased().contains("review"), raw.isEmpty || Vendor.detect(model: raw, hint: .openai) == .openai else { return changes }
         let model = Vendor.detect(model: raw) == .openai && raw != "codex" && !raw.contains("unknown") ? raw : ""
         lastUsage = max(lastUsage ?? .distantPast, date)
@@ -114,6 +134,7 @@ struct CodexQuotaOwner: Sendable, Codable {
         generalPoolAt = nil
         contextTurn = nil
         contextModel = nil
+        recentModels = nil
     }
 }
 

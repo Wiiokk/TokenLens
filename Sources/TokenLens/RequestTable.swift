@@ -7,21 +7,27 @@ struct RequestTable: NSViewRepresentable {
     @Binding var selection: String?
     @Binding var sortOrder: [KeyPathComparator<FeedItem>]
     let fileForSession: (String) -> String?
+    let cache: NativeTableCache<Coordinator>
     @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
 
     init(rows: [FeedItem], selection: Binding<String?>, sortOrder: Binding<[KeyPathComparator<FeedItem>]>,
-         fileForSession: @escaping (String) -> String?) {
+         cache: NativeTableCache<Coordinator>, fileForSession: @escaping (String) -> String?) {
+        self.cache = cache
         self.rows = rows
         self._selection = selection
         self._sortOrder = sortOrder
         self.fileForSession = fileForSession
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(defaults: settings.defaults) }
+    func makeCoordinator() -> Coordinator { cache.coordinator { Coordinator(defaults: settings.defaults) } }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> NSView {
+        cache.mount { Self.makeScroll(coordinator: context.coordinator) }
+    }
+
+    static func makeScroll(coordinator: Coordinator) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -35,20 +41,29 @@ struct RequestTable: NSViewRepresentable {
         table.intercellSpacing = NSSize(width: 2, height: 1)
         table.allowsEmptySelection = true
         table.setAccessibilityLabel("请求明细")
-        context.coordinator.install(table)
+        coordinator.install(table)
         scroll.documentView = table
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let table = scroll.documentView as? RowsView else { return }
+    func updateNSView(_ container: NSView, context: Context) {
+        guard let scroll = container.subviews.first as? NSScrollView, let table = scroll.documentView as? RowsView else { return }
         let coordinator = context.coordinator
-        coordinator.setSelection = { selection = $0 }
-        coordinator.setOrder = { sortOrder = $0 }
+        coordinator.setSelection = { [_selection] in _selection.wrappedValue = $0 }
+        coordinator.setOrder = { [_sortOrder] in _sortOrder.wrappedValue = $0 }
         coordinator.fileForSession = fileForSession
         coordinator.update(table, rows: rows, selected: selection, order: sortOrder,
                            style: .init(mono: settings.codeFont, units: settings.units, currency: settings.displayBook.display),
                            animate: !reduced && !disabled)
+    }
+
+    static func dismantleNSView(_ container: NSView, coordinator: Coordinator) {
+        // A replacement may already have claimed the cached table. Keep its bindings in that case.
+        guard let scroll = container.subviews.first as? NSScrollView else { return }
+        coordinator.setSelection = nil
+        coordinator.setOrder = nil
+        coordinator.fileForSession = nil
+        scroll.removeFromSuperview()
     }
 
     struct Style: Equatable {

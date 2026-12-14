@@ -26,7 +26,7 @@ struct OverviewPage: View {
                         dashboardRows(s, wide: wide, side: side)
                             .environment(\.boostCounting, store.boost.enabled)
                     } header: {
-                        if store.hasLoaded && (store.eventCount > 0 || store.boost.enabled) {
+                        if store.eventCount > 0 || store.boost.enabled || !store.waitingAgents.isEmpty {
                             LiveStrip(goToBudget: { page = .budget }, openRecentRequest: openRecentRequest)
                                 .padding(.vertical, 5).padding(.horizontal, 14)
                                 .background { if liveStripPinned { Rectangle().fill(.regularMaterial) } }
@@ -50,7 +50,7 @@ struct OverviewPage: View {
                 HomeAllowanceCard { page = .sources }
             }
             if store.hasLoaded && store.eventCount == 0 {
-                NoDataCard().pageArrival()
+                NoDataCard()
             } else {
                 pair(wide: wide, side: side) {
                     HeroCard(snapshot: s) { insight in
@@ -60,7 +60,6 @@ struct OverviewPage: View {
                 } right: {
                     ReadoutCard(snapshot: s)
                 }
-                .pageArrival()
 
                 pair(wide: wide, side: side) {
                     OverviewTrendCard(snapshot: s)
@@ -161,8 +160,39 @@ struct LiveReading {
     }
 }
 
-struct RateDirectionMark: View {
+struct RateArrowSample: Equatable {
     let direction: Pulse.RateDirection
+    let rate: Int
+}
+
+struct RateArrowCue {
+    private var anchorRate: Int?
+    private var lastPass = -Double.infinity
+    private(set) var sequence: UInt = 0
+
+    /// Measure from the last visible pass so small, consistent changes accumulate.
+    mutating func update(from old: RateArrowSample, to new: RateArrowSample, at now: TimeInterval, animated: Bool) {
+        guard old != new else { return }
+        guard animated, new.direction != .steady else {
+            anchorRate = new.rate
+            return
+        }
+        if anchorRate == nil { anchorRate = old.rate }
+        let baseline = Double(anchorRate ?? old.rate)
+        let change = (Double(new.rate) - baseline) * (new.direction == .rising ? 1 : -1)
+        let threshold = max(1, max(baseline, Double(new.rate)) * 0.05)
+        guard old.direction != new.direction || (change >= threshold && now - lastPass >= 0.5) else { return }
+        anchorRate = new.rate
+        lastPass = now
+        sequence &+= 1
+    }
+}
+
+struct RateDirectionMark: View {
+    let sample: RateArrowSample
+    @ViewState private var cue = RateArrowCue()
+
+    private var direction: Pulse.RateDirection { sample.direction }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
 
@@ -174,38 +204,58 @@ struct RateDirectionMark: View {
         }
     }
 
+    // A full arrow scrolls into the same slot as the outgoing arrow, like a reel.
+    static let pitch: CGFloat = 17
+
     static func bounce(for direction: Pulse.RateDirection) -> some Keyframes<CGFloat> {
         KeyframeTrack(\CGFloat.self) {
             MoveKeyframe(CGFloat.zero)
             if direction == .steady {
                 MoveKeyframe(CGFloat.zero)
             } else {
-                CubicKeyframe(CGFloat(direction == .rising ? -3 : 3), duration: 0.11, endVelocity: 0)
-                SpringKeyframe(0, duration: 0.34, spring: .bouncy(duration: 0.32, extraBounce: 0.13))
-                MoveKeyframe(0)
+                CubicKeyframe(pitch + 2.5, duration: 0.24, startVelocity: 0, endVelocity: 0)
+                SpringKeyframe(pitch, duration: 0.26, spring: .bouncy(duration: 0.25))
+                MoveKeyframe(pitch)
             }
         }
     }
 
-    var body: some View {
+    /// Both glyphs share one clipping rect. At either end of a pass only the centered arrow is visible.
+    func glyphs(at travel: CGFloat) -> some View {
         let glyph = Image(systemName: display.symbol)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(display.color)
             .contentTransition(.identity)
-        Group {
-            if disabled || reduced || ProcessInfo.processInfo.isLowPowerModeEnabled {
+        let sign: CGFloat = direction == .rising ? -1 : 1
+        return ZStack {
+            if direction == .steady {
                 glyph
             } else {
-                // Only the direction is a trigger. A new rate with the same trend stays still.
-                glyph.keyframeAnimator(initialValue: CGFloat.zero, trigger: direction) { image, travel in
-                    image.offset(y: direction == .steady ? 0 : min(3, max(-3, travel)))
+                glyph.offset(y: sign * travel)
+                glyph.offset(y: sign * (travel - Self.pitch))
+            }
+        }
+        .frame(width: 14, height: 18)
+        .clipped()
+    }
+
+    var body: some View {
+        let animated = !disabled && !reduced && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        Group {
+            if !animated {
+                glyphs(at: 0)
+            } else {
+                KeyframeAnimator(initialValue: CGFloat.zero, trigger: cue.sequence) { travel in
+                    glyphs(at: travel)
                 } keyframes: { _ in
                     Self.bounce(for: direction)
                 }
             }
         }
-        .frame(width: 14, height: 18)
-        .clipped()
+        .accessibilityElement(children: .ignore)
+        .onChange(of: sample) { old, new in
+            cue.update(from: old, to: new, at: ProcessInfo.processInfo.systemUptime, animated: animated)
+        }
         .accessibilityLabel(display.label)
         .help(display.label)
     }
@@ -231,7 +281,7 @@ struct LiveStrip: View {
                     // Keep the status lamp, menu hit regions and pinned header at a constant height.
                     ZStack(alignment: .leading) {
                         if on {
-                            BoostStrip().environment(\.motionDisabled, true).transition(.identity)
+                            BoostStrip().transition(.identity)
                         } else {
                             ViewThatFits(in: .horizontal) {
                                 metrics(chartWidth: 76, showToday: true)
@@ -255,7 +305,7 @@ struct LiveStrip: View {
                 .opacity(on ? 1 : 0)
                 .allowsHitTesting(false)
         }
-        .transaction { $0.animation = nil }
+        .transaction(value: on) { $0.animation = nil }
     }
 
     private func status(width statusWidth: CGFloat) -> some View {
@@ -298,7 +348,7 @@ struct LiveStrip: View {
         let p = store.pulse
         return HStack(spacing: 0) {
             segment("速率 · 15 分钟均值", Fmt.tokens(p.ratePerMinute) + "/min", raw: Double(p.ratePerMinute),
-                    counting: { Fmt.tokens(Int($0.rounded())) + "/min" }, direction: p.rateDirection) {
+                    counting: { Fmt.tokens(Int($0.rounded())) + "/min" }, trend: RateArrowSample(direction: p.rateDirection, rate: p.ratePerMinute)) {
                 Sparkline(values: p.perMinute, color: Palette.accent).frame(width: chartWidth, height: 22)
                     .accessibilityHidden(true).help("近 60 分钟每分钟 Token")
             }
@@ -335,15 +385,15 @@ struct LiveStrip: View {
     }
 
     private func segment<Extra: View>(_ label: String, _ value: String, raw: Double? = nil,
-                                      counting: ((Double) -> String)? = nil, direction: Pulse.RateDirection? = nil,
+                                      counting: ((Double) -> String)? = nil, trend: RateArrowSample? = nil,
                                       @ViewBuilder extra: () -> Extra) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 HStack(spacing: 3) {
-                    RollingNumber(value, value: raw, counting: counting).environment(\.motionDisabled, true)
+                    RollingNumber(value, value: raw, counting: counting)
                         .font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
-                    if let direction { RateDirectionMark(direction: direction) }
+                    if let trend { RateDirectionMark(sample: trend) }
                 }
             }
             extra()

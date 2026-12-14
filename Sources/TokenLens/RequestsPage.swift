@@ -118,6 +118,7 @@ struct RequestsPage: View {
     @Binding var result: RequestLogResult
     @Binding var recentRequestID: String?
     @Binding var browser: RequestBrowserState
+    let tableCache: NativeTableCache<RequestTable.Coordinator>
 
     var body: some View {
         let isDefault = query == RequestLogQuery()
@@ -126,7 +127,6 @@ struct RequestsPage: View {
         let sameScope = visible.query == query && visible.scope == store.exploration.newestRequests.scope
         let currentPage = min(browser.page, visible.pageCount - 1)
         let rows = sameScope ? visible.page(currentPage) : []
-        let selected = browser.selection.flatMap { id in rows.first { $0.id == id } }
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $query.client)
@@ -135,14 +135,12 @@ struct RequestsPage: View {
                     .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
                     .help(ready ? summary(visible) : "正在筛选…")
             }
-            .pageArrival(.heading)
 
             GlassCard(padding: 8) {
                 // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
                 RequestTable(rows: rows, selection: $browser.selection, sortOrder: $query.sort,
-                             fileForSession: { store.filePath(for: $0) })
+                             cache: tableCache, fileForSession: { [store] in store.filePath(for: $0) })
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-                    .pageArrival(.fixed)
             }
 
             HStack(spacing: 10) {
@@ -156,7 +154,6 @@ struct RequestsPage: View {
                     .disabled(!ready || currentPage + 1 >= visible.pageCount).accessibilityLabel("下一页")
             }
             .controlSize(.small)
-            .pageArrival(.footer)
         }
         .padding(14)
         .onChange(of: query) { old, new in
@@ -189,17 +186,7 @@ struct RequestsPage: View {
             if target != nil && ready { reconcile(visible) }
         }
         .onChange(of: browser.selection) { _, new in if new != nil { browser.showInspector = true } }
-        .inspector(isPresented: $browser.showInspector) {
-            Group {
-                if let r = selected {
-                    RequestInspector(item: r, sessionTitle: store.sessionTitle(r.sessionId), file: store.filePath(for: r.sessionId))
-                } else {
-                    ContentUnavailableView("选择一条请求", systemImage: "sidebar.right",
-                                           description: Text("选中后可查看这次响应调用了哪些工具、为何停止、费用如何构成。"))
-                }
-            }
-            .inspectorColumnWidth(min: 240, ideal: 290, max: 460)
-        }
+
     }
 
     private func reconcile(_ result: RequestLogResult) {

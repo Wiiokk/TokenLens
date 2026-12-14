@@ -102,8 +102,11 @@ struct CodexQuotaGauge: View {
 }
 
 extension CodexQuotaEstimate {
-    /// Sub-point precision needs comparable held-out readings and a useful work signal.
-    var showsFractionalRemaining: Bool { validationIntervals >= 3 && workWeight >= 0.6 }
+    /// Weekly windows can start with a conservatively scaled response to measured work.
+    /// Held-out evidence takes precedence when it favors retaining the measured reading.
+    var showsFractionalRemaining: Bool {
+        workWeight >= 0.6 && (weeklyCalibrationPoints >= 1 || validationIntervals >= 3)
+    }
 
     /// Until later evidence can resolve a fraction, a sub-point movement cannot
     /// distinguish the estimate from the last integer reading.

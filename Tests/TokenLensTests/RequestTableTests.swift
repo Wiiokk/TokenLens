@@ -6,6 +6,33 @@ import Testing
 struct RequestTableTests {
     private let layoutKey = "requests.table.layout.v1"
 
+    @MainActor @Test func dismantlingOldMountKeepsCurrentBindingsUntilPageCloses() throws {
+        _ = NSApplication.shared
+        let suite = "local.tokenlens.tests.request-mount." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = NativeTableCache<RequestTable.Coordinator>()
+        let coordinator = cache.coordinator { RequestTable.Coordinator(defaults: defaults) }
+        let first = cache.mount { RequestTable.makeScroll(coordinator: coordinator) }
+        let current = cache.mount { RequestTable.makeScroll(coordinator: coordinator) }
+        let scroll = try #require(current.subviews.first as? NSScrollView)
+        var selection: String?
+        var sort: [KeyPathComparator<FeedItem>] = []
+        coordinator.setSelection = { selection = $0 }
+        coordinator.setOrder = { sort = $0 }
+        coordinator.fileForSession = { "/tmp/\($0).jsonl" }
+
+        RequestTable.dismantleNSView(first, coordinator: coordinator)
+        coordinator.setSelection?("new-request")
+        coordinator.setOrder?(RequestLogQuery.newestOrder)
+        #expect(scroll.superview === current && selection == "new-request")
+        #expect(sort == RequestLogQuery.newestOrder && coordinator.fileForSession?("new") == "/tmp/new.jsonl")
+
+        RequestTable.dismantleNSView(current, coordinator: coordinator)
+        #expect(scroll.superview == nil && coordinator.fileForSession == nil)
+        #expect(coordinator.setOrder == nil && coordinator.setSelection == nil)
+    }
+
     @MainActor @Test func savedColumnsRestoreFirstOccurrenceAndAppendNewFieldsOnce() throws {
         _ = NSApplication.shared
         let suite = "local.tokenlens.tests.request-columns." + UUID().uuidString

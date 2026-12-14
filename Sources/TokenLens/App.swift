@@ -92,7 +92,7 @@ struct Entry {
         TokenLensApp.main()
     }
 
-    /// With --demo, export every section using synthetic records and isolated preferences.
+    /// With --demo, export the menu using synthetic records and isolated preferences.
     @MainActor static func renderPanel(to url: URL) {
         let demo = AppPreferences.isDemo
         let settings = AppSettings(defaults: AppPreferences.defaults)
@@ -101,17 +101,14 @@ struct Entry {
         while !store.hasLoaded && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
         RunLoop.main.run(until: Date().addingTimeInterval(1))
         for scheme in [ColorScheme.dark, .light] {
-            for section in demo ? MenuPanelSection.allCases : [.quota] {
-                let panel = MenuBarPanel(section: section)
-                    .environment(store).environment(settings)
-                    .environment(\.colorScheme, scheme).environment(\.motionDisabled, true)
-                guard let png = MenuBarDiagnostics.capture(panel, scheme: scheme) else { continue }
-                let base = url.deletingPathExtension()
-                let name = section == .quota ? base : base.appendingPathExtension(section.rawValue)
-                let out = name.appendingPathExtension(scheme == .dark ? "dark.png" : "light.png")
-                try? png.write(to: out)
-                print("wrote \(out.path)")
-            }
+            let panel = MenuBarPanel()
+                .environment(store).environment(settings)
+                .environment(\.colorScheme, scheme).environment(\.motionDisabled, true)
+            guard let png = MenuBarDiagnostics.capture(panel, scheme: scheme) else { continue }
+            let base = url.deletingPathExtension()
+            let out = base.appendingPathExtension(scheme == .dark ? "dark.png" : "light.png")
+            try? png.write(to: out)
+            print("wrote \(out.path)")
         }
     }
 

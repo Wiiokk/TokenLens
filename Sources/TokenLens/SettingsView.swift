@@ -543,6 +543,8 @@ struct AppearanceSettings: View {
                     HStack {
                         Slider(value: Binding(get: { 0.6 - settings.tint }, set: { settings.tint = 0.6 - $0 }), in: 0...0.6)
                             .frame(width: 220)
+                            .accessibilityLabel("窗口通透度")
+                            .accessibilityValue(Fmt.percent(1 - settings.tint / 0.6, digits: 0))
                         RollingNumber(Fmt.percent(1 - settings.tint / 0.6, digits: 0), value: 1 - settings.tint / 0.6).monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
                 }

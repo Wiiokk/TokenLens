@@ -44,7 +44,7 @@ struct FlowPage: View {
         let request = query
         let snapshot = store.exploration
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 GlassCard(padding: 14, spacing: 10) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 12) {
@@ -57,7 +57,6 @@ struct FlowPage: View {
                             controls
                         }
                     }
-                    .pageArrival(.heading)
                     Divider()
                     if metric == .cost && graph.unpriced > 0 {
                         Label("\(graph.unpriced) 条记录金额待核，流向显示已核分项", systemImage: "info.circle")
@@ -106,7 +105,6 @@ struct FlowPage: View {
                         .frame(maxWidth: .infinity)
                 }
             }.padding(16)
-            .pageArrival(.fixed)
         }
         .onChange(of: store.flowsGeneration) { _, _ in offset = 0 }
         .onChange(of: metric) { _, next in

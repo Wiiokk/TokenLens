@@ -236,9 +236,18 @@ final class ConsentMonitor {
     func apply(_ ledger: ConsentLedger, at now: Date = .now) {
         callbackLedger = ledger
         var combined = ledger
-        for row in codexRows + permissionRows where now < row.validThrough {
-            if let previous = combined.sessions[row.id], previous.phase == .waiting && previous.since < row.since { continue }
-            combined.sessions[row.id] = row
+        for row in codexRows + permissionRows where row.observed <= now && now < row.validThrough {
+            if let previous = combined.sessions[row.id], previous.phase == .waiting,
+               previous.observed <= now, now < previous.validThrough {
+                // One session can have both a question and an independent permission
+                // prompt. Keep the oldest wait duration and the newest prompt watermark.
+                combined.sessions[row.id] = AgentSignal(client: row.client, session: row.session,
+                    project: row.project.isEmpty ? previous.project : row.project, phase: .waiting,
+                    agents: max(previous.agents, row.agents), observed: max(previous.observed, row.observed),
+                    since: min(previous.since, row.since), expires: min(previous.validThrough, row.validThrough))
+            } else {
+                combined.sessions[row.id] = row
+            }
         }
         let next = combined.live(at: now)
         if sessions != next { sessions = next }

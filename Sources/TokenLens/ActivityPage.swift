@@ -90,7 +90,6 @@ struct ActivityPage: View {
                         HeatLegend()
                     }
                 }
-                .pageArrival()
 
                 GlassCard {
                     let days = store.snapshot.calendar

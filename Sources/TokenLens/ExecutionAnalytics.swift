@@ -226,7 +226,7 @@ struct ExecutionCoverage: Sendable {
 }
 
 struct ExecutionSnapshot: Sendable {
-    var interval = DateInterval()
+    var interval = DateInterval() { didSet { initialHealthSeries = nil } }
     var turns: [ExecutionTurn] = []
     var activities: [ExecutionActivity] = []
     var agents: [ExecutionAgent] = []
@@ -234,9 +234,16 @@ struct ExecutionSnapshot: Sendable {
     var tools: [ExecutionToolSummary] = []
     var slowestTools: [ExecutionActivity] = []
     var partners = ToolPartners()
-    var compactions: [ExecutionCompaction] = []
-    var health: [ExecutionHealthPoint] = []
+    var compactions: [ExecutionCompaction] = [] { didSet { initialHealthSeries = nil } }
+    var health: [ExecutionHealthPoint] = [] { didSet { initialHealthSeries = nil } }
     var coverage = ExecutionCoverage()
+    private(set) var initialHealthSeries: ExecutionHealthSeries?
+
+    func healthSeries(for sessionID: String?) -> ExecutionHealthSeries {
+        let threadID = sessionID ?? health.last?.threadID
+        if let initialHealthSeries, initialHealthSeries.threadID == threadID { return initialHealthSeries }
+        return ExecutionHealthSeries(snapshot: self, sessionID: sessionID)
+    }
 
     func scoped(to sessionID: String) -> ExecutionSnapshot {
         var copy = self
@@ -254,6 +261,11 @@ struct ExecutionSnapshot: Sendable {
         copy.matrix = Self.matrix(copy.turns)
         (copy.tools, copy.slowestTools) = Self.tools(copy.activities)
         copy.partners = ToolPartners(turns: copy.turns)
+        // Scoping retains precisely this session's requests and compression marks.
+        if let threadID = copy.turns.first?.threadID {
+            copy.initialHealthSeries = initialHealthSeries?.threadID == threadID
+                ? initialHealthSeries : copy.healthSeries(for: threadID)
+        }
         return copy
     }
 
@@ -366,6 +378,10 @@ struct ExecutionSnapshot: Sendable {
         guard !Task.isCancelled else { return result }
         result.partners = ToolPartners(turns: result.turns)
         result.agents = agents(ledger.threads, direct: direct, active: allowedThreads)
+        // Compute the first visible chart alongside the snapshot, before publication on the main actor.
+        if !Task.isCancelled, let thread = result.turns.first?.threadID {
+            result.initialHealthSeries = ExecutionHealthSeries(snapshot: result, sessionID: thread)
+        }
         return result
     }
 

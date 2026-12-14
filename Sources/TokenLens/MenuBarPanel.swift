@@ -1,61 +1,15 @@
 import SwiftUI
 import Charts
 
-enum MenuPanelSection: String, CaseIterable {
-    case quota = "额度"
-    case sources = "来源"
-    case trends = "趋势"
-    case sessions = "会话"
-}
-
-/// SwiftUI's segmented picker fits its titles on macOS. Let AppKit distribute the entire
-/// popover width equally while preserving its arrow-key navigation and accessibility roles.
-private struct MenuSectionPicker: NSViewRepresentable {
-    @Binding var selection: MenuPanelSection
-
-    final class Coordinator: NSObject {
-        var selection: Binding<MenuPanelSection>
-        init(_ selection: Binding<MenuPanelSection>) { self.selection = selection }
-
-        @objc func selectSegment(_ sender: NSSegmentedControl) {
-            let options = MenuPanelSection.allCases
-            guard options.indices.contains(sender.selectedSegment) else { return }
-            selection.wrappedValue = options[sender.selectedSegment]
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator($selection) }
-
-    func makeNSView(context: Context) -> NSSegmentedControl {
-        let view = NSSegmentedControl(labels: MenuPanelSection.allCases.map(\.rawValue), trackingMode: .selectOne,
-                                      target: context.coordinator, action: #selector(Coordinator.selectSegment(_:)))
-        view.segmentDistribution = .fillEqually
-        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        view.setAccessibilityLabel("面板视图")
-        return view
-    }
-
-    func updateNSView(_ view: NSSegmentedControl, context: Context) {
-        context.coordinator.selection = $selection
-        if let index = MenuPanelSection.allCases.firstIndex(of: selection), view.selectedSegment != index {
-            view.selectedSegment = index
-        }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width, height: nsView.intrinsicContentSize.height)
-    }
-}
-
-/// Keep the day's total and the live rate in the same place while browsing the panel.
+/// A single native popover exposes the ledger, every quota pool and all active sessions.
 struct MenuBarPanel: View {
     var onOpen: (() -> Void)? = nil
     var onSettings: (() -> Void)? = nil
     var onSession: ((ConsentSession) -> Void)? = nil
-    @ViewState var section: MenuPanelSection = .quota
+    var screen: () -> NSScreen? = { NSScreen.main }
+    @ViewState private var height = preferredHeight
+    static let preferredHeight: CGFloat = 510
     @ViewState private var presentedAt = Date.now
-    @ViewState private var selectedQuotaPool = ""
-    @ViewState private var showQuotaDetails = false
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -64,60 +18,60 @@ struct MenuBarPanel: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-                .onAppear { presentedAt = .now }
+        ScrollViewReader { scroll in
+            VStack(alignment: .leading, spacing: 8) {
+                header {
+                    scroll.scrollTo("menu-sessions", anchor: .top)
+                }
                 .transaction { $0.animation = nil; $0.disablesAnimations = true }
-            todayBlock
-            liveBlock
-            Divider()
-            MenuSectionPicker(selection: $section)
-                .frame(maxWidth: .infinity)
-                .frame(height: 24)
-            sectionBody
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .frame(height: 148, alignment: .topLeading)
-                .clipped()
-                .interactionMotion(value: section)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        todayBlock
+                        vendorBar
+                        Divider()
+                        liveBlock
+                        Divider()
+                        quotaBlock
+                        Divider()
+                        trendSummary
+                        Divider()
+                        sessionsBlock.id("menu-sessions")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 1)
+                }
+                .scrollContentBackground(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+            }
         }
-        .padding(14)
+        .padding(13)
         .environment(\.boostCounting, store.boost.enabled)
         .environment(\.motionDisabled, motionDisabled || lowPower)
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
             .receive(on: RunLoop.main)) { _ in
                 lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
             }
+        .onAppear {
+            presentedAt = .now
+            height = Self.height(on: screen()?.visibleFrame.height)
+        }
         .tint(store.boost.enabled ? BoostStyle.accent : nil)
-        .frame(width: 354)
-        .background(Color(nsColor: .windowBackgroundColor))
+        // The popover owns one adaptive material across its arrow and its body, including
+        // the native accessibility fallback. Give its one scrolling column a finite viewport.
+        .frame(width: 370, height: height)
     }
 
-    private var sectionBody: some View {
-        // Scrolling stays inside the current section even for long lists or expanded readings.
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                switch section {
-                case .quota: quotaBlock
-                case .sources: vendorBar
-                case .trends:
-                    weekBlock
-                    Divider()
-                    if store.pricingIsCurrent { monthBlock }
-                    else { Text("正在更新本月费用").font(.caption).foregroundStyle(.secondary) }
-                case .sessions:
-                    if store.activeAgents.isEmpty {
-                        emptyState("暂无运行中的会话", symbol: "terminal")
-                    } else {
-                        ConsentList(sessions: store.activeAgents, openSession: openSession, scrollsInternally: false)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 1)
+    static func height(on screenHeight: CGFloat?) -> CGFloat {
+        min(preferredHeight, max(120, (screenHeight ?? 640) - 32))
+    }
+
+    @ViewBuilder private var sessionsBlock: some View {
+        let sessions = store.activeAgents
+        if sessions.isEmpty {
+            Label("暂无运行中的会话", systemImage: "terminal").font(.mono(10)).foregroundStyle(.secondary)
+        } else {
+            ConsentList(openSession: openSession, scrollsInternally: false)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .id(section)
-        .transition(.opacity)
     }
 
     @ViewBuilder
@@ -147,12 +101,8 @@ struct MenuBarPanel: View {
     }
 
     private func emptyState(_ message: String, symbol: String) -> some View {
-        VStack(spacing: 7) {
-            Image(systemName: symbol).font(.system(size: 19)).accessibilityHidden(true)
-            Text(message).font(.mono(11))
-        }
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, minHeight: 120)
+        Label(message, systemImage: symbol)
+            .font(.mono(10.5)).foregroundStyle(.secondary)
     }
 
     private func openSession(_ destination: ConsentSession) {
@@ -161,7 +111,7 @@ struct MenuBarPanel: View {
 
     // MARK: Header
 
-    private var header: some View {
+    private func header(showSessions: @escaping () -> Void) -> some View {
         let last = LiveReading(last: store.pulse.last, boost: store.boost).date
         let waiting = store.waitingAgents
         return HStack(spacing: 7) {
@@ -178,7 +128,7 @@ struct MenuBarPanel: View {
             if let first = waiting.first {
                 Button {
                     if waiting.count == 1 { openSession(first.destination) }
-                    else { section = .sessions }
+                    else { showSessions() }
                 } label: {
                     Label(waiting.count == 1 ? "等你确认" : "\(waiting.count) 个待确认",
                           systemImage: "hand.raised.fill")
@@ -267,45 +217,51 @@ struct MenuBarPanel: View {
         }
     }
 
-    /// Draw the segments without minimum widths so even a very small share cannot overflow the bar.
+    private var todaySources: [(Vendor, Int)] {
+        let tokens = store.lastWeek.last?.tokensByVendor ?? [:]
+        return Vendor.allCases.compactMap { vendor -> (Vendor, Int)? in
+            guard let value = tokens[vendor], value > 0 else { return nil }
+            return (vendor, value)
+        }.sorted { $0.1 == $1.1 ? $0.0.rawValue < $1.0.rawValue : $0.1 > $1.1 }
+    }
+
+    private func sourceMeter(_ parts: [(Vendor, Int)], total: Int) -> some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                ForEach(parts, id: \.0) { vendor, tokens in
+                    vendor.color.frame(width: geo.size.width * CGFloat(tokens) / CGFloat(max(1, total)))
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 4)
+        .accessibilityHidden(true)
+    }
+
     private var vendorBar: some View {
         let today = store.lastWeek.last
-        let parts = Vendor.allCases.compactMap { v -> (Vendor, Int)? in
-            let n = today?.tokensByVendor[v] ?? 0
-            return n > 0 ? (v, n) : nil
-        }
-        let total = max(1, parts.reduce(0) { $0 + $1.1 })
-        return VStack(alignment: .leading, spacing: 9) {
-            sectionTitle("今日来源", trailing: parts.isEmpty ? nil : "Token · API 等价")
+        let parts = todaySources
+        let total = parts.reduce(0) { $0 + $1.1 }
+        return VStack(alignment: .leading, spacing: 4) {
             if parts.isEmpty {
-                emptyState("今天还没有用量记录", symbol: "chart.bar")
+                emptyState("今天还没有来源记录", symbol: "chart.bar")
             } else {
-                GeometryReader { geo in
-                    HStack(spacing: 0) {
-                        ForEach(parts, id: \.0) { v, n in
-                            v.color.frame(width: geo.size.width * CGFloat(n) / CGFloat(total))
+                sourceMeter(parts, total: total)
+                ForEach(parts, id: \.0) { vendor, tokens in
+                    HStack(spacing: 5) {
+                        Swatch(color: vendor.color, size: 6)
+                        Text(vendor.label)
+                        Text(Fmt.percent(Double(tokens) / Double(total), digits: 0)).foregroundStyle(.secondary)
+                        Spacer(minLength: 6)
+                        RollingNumber(Fmt.tokens(tokens), value: Double(tokens)).fontWeight(.medium)
+                        if let amount = today?.costByVendor[vendor] {
+                            RollingNumber(Fmt.coveredMoney(amount), value: amount.entirelyUnpriced ? nil : amount.value)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .clipShape(Capsule())
-                }
-                .frame(height: 5)
-                .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                ForEach(parts, id: \.0) { v, n in
-                    HStack(spacing: 4) {
-                        Swatch(color: v.color, size: 6)
-                        Text(v.label).foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        RollingNumber(Fmt.tokens(n), value: Double(n)).fontWeight(.medium)
-                        if let amount = today?.costByVendor[v] {
-                            RollingNumber(Fmt.coveredMoney(amount), value: amount.entirelyUnpriced ? nil : amount.value).foregroundStyle(.secondary)
-                        }
-                    }
-                    .lineLimit(1)
+                    .font(.mono(10).monospacedDigit()).lineLimit(1)
                 }
             }
-            .font(.mono(10).monospacedDigit())
         }
     }
 
@@ -313,45 +269,30 @@ struct MenuBarPanel: View {
 
     private var codexPlanBlock: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            VStack(alignment: .leading, spacing: 7) {
-                let reports = store.reportedQuotas
-                if settings.codexEnabled, let report = reports.first(where: { $0.id == selectedQuotaPool }) ?? reports.first {
-                    if reports.count > 1 {
-                        HStack {
-                            Picker("额度池", selection: Binding(get: { report.id }, set: { selectedQuotaPool = $0 })) {
-                                ForEach(reports) { Text($0.title).tag($0.id) }
-                            }.labelsHidden().controlSize(.small).fixedSize()
-                            Spacer()
-                            Text(report.snapshot.planLabel).font(.mono(10)).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        sectionTitle(report.title, trailing: report.snapshot.planLabel)
-                    }
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(report.snapshot.windows) { window in
-                            CodexQuotaOutlook(report: report, window: window, now: context.date,
-                                              expanded: showQuotaDetails, explainsForecast: false)
-                        }
-                    }
-                    HStack {
-                        Text((report.snapshot.windows.isEmpty ? "未返回有效窗口 · " : "") + report.note(at: context.date))
-                            .font(.mono(9.5)).foregroundStyle(.secondary)
-                        Spacer(minLength: 6)
-                        if !report.snapshot.windows.isEmpty {
-                            Button { showQuotaDetails.toggle() } label: {
-                                Label(showQuotaDetails ? "收起" : "详情", systemImage: showQuotaDetails ? "chevron.up" : "chevron.down")
+            let reports = store.reportedQuotas
+            if settings.codexEnabled && !reports.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(reports) { report in
+                        VStack(alignment: .leading, spacing: 5) {
+                            sectionTitle(report.title, trailing: [report.snapshot.planLabel, report.note(at: context.date)]
+                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                            if report.snapshot.windows.isEmpty {
+                                Text("未返回有效窗口").font(.mono(10)).foregroundStyle(.secondary)
+                            } else {
+                                HStack(alignment: .top, spacing: 10) {
+                                    ForEach(report.snapshot.windows) { window in
+                                        CodexQuotaOutlook(report: report, window: window, now: context.date,
+                                                          compact: true, expanded: true, explainsForecast: false)
+                                    }
+                                }
                             }
-                            .buttonStyle(.plain).font(.mono(10))
-                            .accessibilityLabel(showQuotaDetails ? "收起额度详情" : "展开额度详情")
                         }
                     }
-                } else {
-                    emptyState(settings.codexEnabled ? "暂无 Codex 额度快照" : "Codex 数据源已停用",
-                               symbol: "gauge.with.dots.needle.50percent")
                 }
+            } else {
+                emptyState(settings.codexEnabled ? "暂无 Codex 额度快照" : "Codex 数据源已停用",
+                           symbol: "gauge.with.dots.needle.50percent")
             }
-            .interactionMotion(value: showQuotaDetails)
-            .interactionMotion(value: selectedQuotaPool)
         }
     }
 
@@ -392,8 +333,10 @@ struct MenuBarPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("速率 · " + (store.scope.label)).font(.mono(10)).foregroundStyle(.secondary)
                 HStack(spacing: 3) {
-                    Text(Fmt.tokens(p.ratePerMinute) + "/min").font(.mono(12, weight: .semibold)).monospacedDigit()
-                    RateDirectionMark(direction: p.rateDirection)
+                    RollingNumber(Fmt.tokens(p.ratePerMinute) + "/min", value: Double(p.ratePerMinute),
+                                  counting: { Fmt.tokens(Int($0.rounded())) + "/min" })
+                        .font(.mono(12, weight: .semibold)).monospacedDigit()
+                    RateDirectionMark(sample: RateArrowSample(direction: p.rateDirection, rate: p.ratePerMinute))
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -409,11 +352,15 @@ struct MenuBarPanel: View {
             }
             .frame(width: 126, alignment: .trailing)
         }
-        .padding(9)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     // MARK: Week & month
+
+    @ViewBuilder private var trendSummary: some View {
+        weekBlock
+        if store.pricingIsCurrent { monthBlock }
+        else { Text("正在更新本月费用").font(.caption).foregroundStyle(.secondary) }
+    }
 
     private var weekBlock: some View {
         let start = store.lastWeek.first?.date ?? Calendar.current.startOfDay(for: .now)
@@ -441,7 +388,7 @@ struct MenuBarPanel: View {
                     AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true).font(.mono(9))
                 }
             }
-            .frame(height: 58)
+            .frame(height: 48)
         }
     }
 

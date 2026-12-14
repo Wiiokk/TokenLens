@@ -1,5 +1,31 @@
 import SwiftUI
 
+/// A SwiftUI mount owns its container; the window keeps only the passive AppKit table.
+@MainActor final class NativeTableCache<Delegate: AnyObject> {
+    private var delegate: Delegate?
+    private var scroll: NSScrollView?
+
+    func coordinator(_ make: () -> Delegate) -> Delegate {
+        if let delegate { return delegate }
+        let result = make()
+        delegate = result
+        return result
+    }
+
+    func mount(_ make: () -> NSScrollView) -> NSView {
+        let view = scroll ?? make()
+        // Preserve the last viewport until SwiftUI supplies the new size. An intermediate
+        // zero-sized clip view can reset the scroll offset and rebuild visible cells.
+        let container = NSView(frame: CGRect(origin: .zero, size: view.frame.size))
+        scroll = view
+        view.removeFromSuperview()
+        view.frame = container.bounds
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
+        return container
+    }
+}
+
 protocol NativeTableField {
     var id: String { get }
     var title: String { get }

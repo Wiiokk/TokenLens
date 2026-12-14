@@ -82,13 +82,38 @@ extension UsageStore {
         (client == .codex && settings.codexEnabled) || (client == .antigravity && settings.antigravityEnabled) || (client == .claudeCode && settings.claudeEnabled)
     }
 
-    var activeAgents: [AgentSignal] { consent.sessions.filter { acceptsActivity($0.client) } }
+    private func waitKey(_ signal: AgentSignal) -> String {
+        LedgerIndex.key(SourceLocator.resolved(settings.codexPath) + "|" + signal.id)
+    }
+
+    var activeAgents: [AgentSignal] {
+        let handled = handledCodexWaits
+        return consent.sessions.filter { signal in
+            guard acceptsActivity(signal.client) else { return false }
+            guard !handled.isEmpty, signal.client == .codex, signal.phase == .waiting,
+                  let cutoff = handled[waitKey(signal)] else { return true }
+            return signal.observed.timeIntervalSince1970 > cutoff
+        }
+    }
+
+    /// Acknowledges only the displayed batch in Token Lens. A later prompt in the
+    /// same thread must become visible even while an older answer is still missing.
+    func acknowledgeCodexWait(_ signal: AgentSignal) {
+        guard signal.client == .codex, signal.phase == .waiting else { return }
+        let key = waitKey(signal)
+        var markers = handledCodexWaits.filter { $0.value > Date.now.timeIntervalSince1970 - CodexWaitState.unansweredLifetime }
+        markers[key] = max(markers[key] ?? 0, signal.observed.timeIntervalSince1970)
+        handledCodexWaits = markers
+        settings.defaults.set(markers, forKey: "handledCodexWaits")
+    }
+
     var waitingAgents: [AgentSignal] { activeAgents.filter { $0.phase == .waiting } }
 }
 
 /// One list serves both the status item and the pinned LIVE strip. The list is bounded when many sessions run.
 struct ConsentList: View {
-    let sessions: [AgentSignal]
+    @Environment(UsageStore.self) private var store
+    private var sessions: [AgentSignal] { store.activeAgents }
     let openSession: (ConsentSession) -> Void
     var scrollsInternally = true
 
@@ -118,6 +143,12 @@ struct ConsentList: View {
                     }
                     .accessibilityHint("打开此会话的记录")
                     if agent.client == .codex {
+                        if agent.phase == .waiting {
+                            Button("已处理") { store.acknowledgeCodexWait(agent) }
+                                .controlSize(.small)
+                                .accessibilityLabel("在 Token Lens 收起这次提醒")
+                                .help("收起这次提醒。该会话的新问题会再次显示。")
+                        }
                         CodexThreadButton(destination: agent.destination, compact: true)
                     }
                 }
@@ -167,7 +198,7 @@ struct ConsentLiveButton: View {
                 Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
             }.frame(width: width, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).popover(isPresented: $open) {
-            ConsentList(sessions: sessions) { destination in
+            ConsentList { destination in
                 open = false
                 openWindow(value: destination)
             }.padding(12).frame(width: 305)

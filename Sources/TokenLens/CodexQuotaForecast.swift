@@ -71,7 +71,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
             points.removeAll(keepingCapacity: true)
         }
         points.append(Point(date: snapshot.observedAt, used: window.usedPercent, direct: report.direct))
-        let estimate = report.id == "codex" ? CodexQuotaEstimate.fit(points: points, work: work, reset: reset, now: now) : nil
+        let estimate = report.id == "codex" ? CodexQuotaEstimate.fit(points: points, work: work, reset: reset, now: now, weekly: minutes == 10_080) : nil
         let cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
         let index = points.partitioningIndex { $0.date >= cutoff }
         points = paceObservations(points[index...])

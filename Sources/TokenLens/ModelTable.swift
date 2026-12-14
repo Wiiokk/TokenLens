@@ -4,13 +4,18 @@ import SwiftUI
 /// Use the native table's reusable labels. Only changing visible amounts and Token counts need a SwiftUI digit transition.
 struct ModelTable: NSViewRepresentable {
     let rows: [ModelRow]
+    let cache: NativeTableCache<Coordinator>
     @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
 
-    func makeCoordinator() -> Coordinator { Coordinator(defaults: settings.defaults) }
+    func makeCoordinator() -> Coordinator { cache.coordinator { Coordinator(defaults: settings.defaults) } }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> NSView {
+        cache.mount { Self.makeScroll(coordinator: context.coordinator) }
+    }
+
+    static func makeScroll(coordinator: Coordinator) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -24,13 +29,13 @@ struct ModelTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.allowsEmptySelection = true
         table.setAccessibilityLabel("模型明细")
-        context.coordinator.install(table)
+        coordinator.install(table)
         scroll.documentView = table
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let table = scroll.documentView as? NSTableView else { return }
+    func updateNSView(_ container: NSView, context: Context) {
+        guard let scroll = container.subviews.first as? NSScrollView, let table = scroll.documentView as? NSTableView else { return }
         context.coordinator.update(table, rows: rows, style: Style(mono: settings.codeFont, units: settings.units,
                                                                   currency: settings.displayBook.display),
                                    motion: !reduced && !disabled)

@@ -93,6 +93,136 @@ struct CodexWaitTests {
         #expect(await cold.changed([path.path], cache: [path.path: checkpoint], now: now).sessions.isEmpty)
     }
 
+    @Test func launchFindsResumedGigabyteFileAndFollowsQuestionThroughAnswer() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "sessions/2020/01/01/resumed.jsonl")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try meta().write(to: url)
+        let writer = try FileHandle(forWritingTo: url)
+        defer { try? writer.close() }
+        // A sparse file exercises the production size boundary without allocating a GiB.
+        try writer.seek(toOffset: 1 << 30)
+        try writer.write(contentsOf: Data([10]) + ask("live") + output("live", #"{"accepted":true}"#, at: 3))
+        let now = base.addingTimeInterval(30)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        let feed = CodexWaitFeed(root: root.path)
+        let paths = await feed.recentPaths(now: now)
+        #expect(paths.count == 1)
+        let open = await feed.changed(paths, cache: [:], now: now)
+        #expect(open.sessions.map(\.session) == [sid] && open.sessions.first?.project == "Atlas")
+        try writer.write(contentsOf: answer(0, id: "live", at: 4))
+        #expect(await feed.changed(paths, cache: [:], now: now).sessions.count == 1)
+        try writer.write(contentsOf: answer(1, id: "live", at: 5))
+        let closed = await feed.changed(paths, cache: [:], now: now)
+        #expect(closed.sessions.isEmpty && closed.spans.last?.end == base.addingTimeInterval(5))
+    }
+
+    @Test func diskCheckpointKeepsOldQuestionAcrossAppendAndRetiresItOnCompletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "sessions/resumed.jsonl")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let bytes = try meta() + ask("old", async: false) + Data(repeating: 32, count: 2_100_000) + Data([10])
+        try bytes.write(to: url)
+        let index = LedgerIndex(directory: root.appending(path: "cache"))
+        var file = FileParse(modified: base, size: bytes.count)
+        UsageLoader.consume(bytes, into: &file, kind: .codex)
+        let identity = try #require(LedgerFileIdentity(url))
+        index.write(file, path: url.path, kind: .codex, identity: identity)
+        let legacy = try #require(index.read(path: url.path, kind: .codex, identity: nil))
+        let now = base.addingTimeInterval(30)
+        let feed = CodexWaitFeed(root: root.path)
+        #expect(await feed.checkpoints([url.path: legacy], now: now).sessions.count == 1)
+        file.appendWitness = try #require(UsageLoader.appendWitness(url: url, through: file.offset))
+        index.write(file, path: url.path, kind: .codex, identity: identity)
+        #expect(index.read(path: url.path, kind: .codex, identity: identity)?.appendWitness == file.appendWitness)
+        let writer = try FileHandle(forWritingTo: url)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        try writer.write(contentsOf: line("event_msg", ["type": "token_count"], 4))
+        #expect(await feed.changed([url.path], cache: [url.path: legacy], now: now).sessions.count == 1)
+        // The full scan raced an append. Its validated prefix can supply a question
+        // older than the live reader's tail, even without a stable EOF identity.
+        let second = CodexWaitFeed(root: root.path)
+        #expect(await second.checkpoints([url.path: file], now: now).sessions.count == 1)
+        try writer.write(contentsOf: line("event_msg", ["type": "task_complete", "turn_id": "t1"], 5))
+        #expect(await feed.changed([url.path], cache: [url.path: legacy], now: now).sessions.isEmpty)
+    }
+
+    @Test func resumedCopyWithNewerAnswerWinsOverOlderPendingFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = folder.appending(path: "old.jsonl"), resumed = folder.appending(path: "new.jsonl")
+        let open = try meta() + ask("prompt", async: false)
+        try open.write(to: old)
+        try (open + output("prompt", #"{"answers":{}}"#, at: 4)).write(to: resumed)
+        let feed = CodexWaitFeed(root: root.path), now = base.addingTimeInterval(10)
+        #expect(await feed.changed([old.path], cache: [:], now: now).sessions.count == 1)
+        #expect(await feed.changed([resumed.path], cache: [:], now: now).sessions.isEmpty)
+        #expect(await feed.changed([old.path], cache: [:], now: now).sessions.isEmpty)
+    }
+
+    @Test func oversizedUnterminatedAppendKeepsKnownWaitAndFindsNextCompleteReply() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "sessions/current.jsonl")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (meta() + ask("open", async: false)).write(to: url)
+        let feed = CodexWaitFeed(root: root.path), now = base.addingTimeInterval(12)
+        #expect(await feed.changed([url.path], cache: [:], now: now).sessions.count == 1)
+        let writer = try FileHandle(forWritingTo: url)
+        defer { try? writer.close() }
+        try writer.seek(toOffset: 48 * 1024 * 1024)
+        try writer.write(contentsOf: Data([32]))
+        #expect(await feed.changed([url.path], cache: [:], now: now).sessions.count == 1)
+        let reply = try output("open", #"{"answers":{}}"#, at: 5)
+        try writer.write(contentsOf: Data([10]) + reply.dropLast())
+        #expect(await feed.changed([url.path], cache: [:], now: now).sessions.count == 1)
+        try writer.write(contentsOf: Data([10]))
+        let closed = await feed.changed([url.path], cache: [:], now: now)
+        #expect(closed.sessions.isEmpty && closed.spans.last?.end == base.addingTimeInterval(5))
+    }
+
+    @Test func partialTailCannotRetireAnEarlierUnrelatedQuestion() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let first = folder.appending(path: "origin.jsonl"), copy = folder.appending(path: "resume.jsonl")
+        try (meta() + ask("early", async: false)).write(to: first)
+        let later = try ask("later", async: false, at: 4) + output("later", #"{"answers":{}}"#, at: 5)
+        try (meta() + Data(repeating: 32, count: 2_100_000) + Data([10]) + later).write(to: copy)
+        let now = base.addingTimeInterval(12), feed = CodexWaitFeed(root: root.path)
+        let report = await feed.changed([first.path, copy.path], cache: [:], now: now)
+        #expect(report.sessions.count == 1 && report.sessions.first?.since == base.addingTimeInterval(2))
+        #expect(report.spans.count == 1 && report.spans.first?.signal.since == base.addingTimeInterval(4))
+    }
+
+    @Test @MainActor func overlappingWaitSourcesExposeOneSessionAndTheNewestPrompt() throws {
+        let now = Date.now
+        func wait(_ age: Double, validFor: Double) -> AgentSignal {
+            AgentSignal(client: .codex, session: sid, project: "Atlas", phase: .waiting,
+                        agents: 0, observed: now.addingTimeInterval(-age), since: now.addingTimeInterval(-age),
+                        expires: now.addingTimeInterval(validFor))
+        }
+        let first = wait(60, validFor: 15), second = wait(10, validFor: 90)
+        let monitor = ConsentMonitor()
+        var callback = ConsentLedger()
+        callback.sessions[first.id] = first
+        monitor.replaceCodex(sessions: [second], spans: [])
+        monitor.apply(callback, at: now)
+        #expect(monitor.sessions.count == 1 && monitor.sessions.first?.since == first.since)
+        #expect(monitor.sessions.first?.observed == second.observed)
+        monitor.apply(callback, at: now.addingTimeInterval(20))
+        #expect(monitor.sessions == [second])
+        monitor.replaceCodex(sessions: [], spans: [])
+        monitor.apply(callback, at: now.addingTimeInterval(20))
+        #expect(monitor.sessions.isEmpty)
+    }
+
     @Test @MainActor func storeFeedsDashboardAndMenuFromAppendWithoutWaitingForUsageReload() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

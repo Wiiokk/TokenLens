@@ -15,6 +15,42 @@ struct ModelTableTests {
         #expect(Fmt.compactModelName("experimental-Q7-special") == "experimental-Q7-special")
     }
 
+    @MainActor @Test func windowRetainsNativeTableAndViewportAcrossPageVisits() throws {
+        _ = NSApplication.shared
+        let suite = "local.tokenlens.tests.navigation." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = NativeTableCache<ModelTable.Coordinator>()
+        let coordinator = cache.coordinator { ModelTable.Coordinator(defaults: defaults) }
+        let first = cache.mount { ModelTable.makeScroll(coordinator: coordinator) }
+        first.frame.size = CGSize(width: 450, height: 200)
+        let scroll = try #require(first.subviews.first as? NSScrollView)
+        let table = try #require(scroll.documentView as? NSTableView)
+        let rows = (1...100).map { index in
+            var totals = Totals()
+            totals.input = 101 - index
+            return ModelRow(model: "m-\(index)", name: "M\(index)", vendor: .openai,
+                            colorIndex: 0, totals: totals, priceNote: nil)
+        }
+        coordinator.update(table, rows: rows, style: .init(mono: true, units: .chinese, currency: .cny), motion: false)
+        table.sortDescriptors = [NSSortDescriptor(key: "tokens", ascending: true)]
+        table.selectRowIndexes(IndexSet(integer: 35), byExtendingSelection: false)
+        table.scrollRowToVisible(35)
+        let origin = scroll.documentVisibleRect.origin
+        #expect(origin.y > 0)
+        let next = cache.mount {
+            Issue.record("Rebuilt an installed native table while revisiting the same window")
+            return NSScrollView()
+        }
+        #expect(cache.coordinator { ModelTable.Coordinator(defaults: defaults) } === coordinator)
+        #expect(first.subviews.isEmpty && next.subviews.first === scroll)
+        #expect(scroll.documentView === table && scroll.documentVisibleRect.origin == origin)
+        #expect(table.selectedRow == 35 && table.sortDescriptors.first?.ascending == true)
+        #expect(table.numberOfColumns == 15)
+        let separate = NativeTableCache<ModelTable.Coordinator>()
+        #expect(separate.coordinator { ModelTable.Coordinator(defaults: defaults) } !== coordinator)
+    }
+
     @MainActor @Test func nativeModelTablePreservesValuesSortAndColumnPreferences() throws {
         let _ = NSApplication.shared
         let key = "local.tokenlens.tests.model-table." + UUID().uuidString

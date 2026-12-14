@@ -542,6 +542,7 @@ enum Pricing {
     /// "claude-opus-5-5" -> "Opus 5.5", "gpt-6.1-sol" -> "GPT-6.1 Sol", "deepseek-v4-pro" -> "DeepSeek V4 Pro".
     static func displayName(_ model: String) -> String {
         let m = model.lowercased()
+        if m == "unknown" { return "未记录模型" }
         if m == "antigravity-unknown" { return "未记录模型（Antigravity）" }
         if m == "deepseek-unknown" { return "未记录模型（DeepSeek）" }
         if m.contains("gemini"), let name = GooglePricing.displayName(model) { return name }

@@ -95,25 +95,24 @@ struct MotionVisit: Equatable {
     let sequence: UInt
     let animated: Bool
     let changedAt: TimeInterval
-
-    func permitsArrival(at now: TimeInterval) -> Bool {
-        animated && now < changedAt + Self.quietPeriod
-    }
 }
 
 final class MotionCadence<Value: Equatable> {
     private var current: Value?
+    private var previous: Value?
     private var visit = MotionVisit.initial
 
     init() {}
     init(initial: Value) { current = .some(initial) }
 
-    func observe(_ value: Value, at now: TimeInterval) -> MotionVisit {
+    func observe(_ value: Value, at now: TimeInterval, distinctRoutes: Bool = false) -> MotionVisit {
         if let current, current == value { return visit }
         let firstSelection = current == nil
+        let reversal = previous == .some(value)
+        previous = current
         current = .some(value)
         if firstSelection { return visit }
-        let play = visit.sequence == 0 || now >= visit.changedAt + MotionVisit.quietPeriod
+        let play = visit.sequence == 0 || now >= visit.changedAt + MotionVisit.quietPeriod || (distinctRoutes && !reversal)
         visit = MotionVisit(sequence: visit.sequence &+ 1, animated: play, changedAt: now)
         return visit
     }
@@ -159,88 +158,64 @@ extension View {
     }
 }
 
-/// Never blend two pages or animate their native lists, toolbars or inspector layout.
+/// Hold the visit until its destination has real content. Filters and later ledger
+/// refreshes within the same visit must not replay navigation.
+final class NavigationPresentation {
+    private var presented: UInt = 0
+
+    func trigger(sequence: UInt, ready: Bool) -> UInt {
+        if ready { presented = sequence }
+        return presented
+    }
+}
+
+/// The animator belongs to the persistent viewport. Replacing its child or completing
+/// an asynchronous load never starts a second entrance or retains the outgoing page.
 struct NavigationSurface<Selection: Hashable, Content: View>: View {
     let selection: Selection
+    var visit: MotionVisit? = nil
+    var ready = true
     @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        ZStack {
-            content().transition(.identity)
-        }
-        // Adopt the available detail or card bounds even when the incoming
-        // destination consists only of an intrinsically sized progress indicator.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .transaction(value: selection) { $0.animation = nil }
-    }
-}
-
-/// Enter the new view once, after layout. The previous destination is removed immediately.
-/// Native tables, inspectors and the Sankey stay put while their controls rise around them.
-enum ArrivalRegion: CaseIterable {
-    case page, heading, fixed, footer
-
-    var offset: CGFloat {
-        switch self {
-        case .page: 10
-        case .heading: 7
-        case .fixed: 0
-        case .footer: 6
-        }
-    }
-
-    var opacity: Double { self == .fixed ? 1 : 0.84 }
-    var duration: Double {
-        switch self {
-        case .heading: 0.26
-        case .page, .fixed: 0.32
-        case .footer: 0.36
-        }
-    }
-
-    func animation(active: Bool, reduced: Bool, disabled: Bool) -> Animation? {
-        guard self != .fixed, active, !reduced, !disabled else { return nil }
-        return .smooth(duration: duration)
-    }
-}
-
-private struct PageArrival: ViewModifier {
-    let region: ArrivalRegion
+    @ViewState private var local = MotionCadence<Selection>()
+    @ViewState private var presentation = NavigationPresentation()
+    @ViewState private var started: UInt = 0
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
-    @Environment(\.appearsActive) private var active
-    @Environment(\.pageVisit) private var visit
-    @ViewState private var entered: UInt?
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if region == .fixed {
-            content
-        } else {
-            let eligible = visit.permitsArrival(at: CACurrentMediaTime())
-            let animation = region.animation(active: active && eligible, reduced: reduced, disabled: disabled)
-            let settled = entered == visit.sequence || animation == nil
-            content
-                .animation(entered == visit.sequence ? animation : nil) { surface in
-                    surface.offset(y: settled ? 0 : region.offset)
-                        .opacity(settled ? 1 : region.opacity)
-                }
-                .task(id: visit) {
-                    guard entered != visit.sequence else { return }
-                    guard animation != nil else { entered = visit.sequence; return }
-                    // A separate transaction gives the incoming controls their starting frame.
-                    // The native table, title bar and outgoing page never take part.
-                    try? await Task.sleep(for: .milliseconds(17))
-                    guard !Task.isCancelled else { return }
-                    entered = visit.sequence
-                }
-        }
+    var body: some View {
+        let route = visit ?? local.observe(selection, at: CACurrentMediaTime(), distinctRoutes: true)
+        let trigger = presentation.trigger(sequence: route.sequence, ready: ready)
+        let play = ready && route.animated && !disabled && !reduced && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let awaitingLayout = started != route.sequence
+        ZStack { content().transition(.identity) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .keyframeAnimator(initialValue: CGFloat.zero, trigger: started) { surface, progress in
+                let remaining = play ? (awaitingLayout ? 1 : progress) : 0
+                surface
+                    .offset(x: 26 * remaining)
+                    .opacity(1 - 0.28 * Double(remaining))
+            } keyframes: { _ in
+                Self.entrance(playing: play)
+            }
+            .clipped()
+            .task(id: trigger) {
+                guard started != trigger else { return }
+                // Mount native content at its final size before the first animated frame.
+                if play { try? await Task.sleep(for: .milliseconds(16)) }
+                if !Task.isCancelled { started = trigger }
+            }
+            .transaction(value: selection) { $0.animation = nil }
     }
-}
 
-extension View {
-    func pageArrival(_ region: ArrivalRegion = .page) -> some View {
-        modifier(PageArrival(region: region))
+    static func entrance(playing: Bool) -> some Keyframes<CGFloat> {
+        KeyframeTrack(\CGFloat.self) {
+            if playing {
+                MoveKeyframe(CGFloat(1))
+                CubicKeyframe(0, duration: 0.34, startVelocity: -4, endVelocity: 0)
+            } else {
+                MoveKeyframe(CGFloat.zero)
+            }
+        }
     }
 }
 

@@ -2,15 +2,15 @@ import Foundation
 
 /// A session's requests are already time-ordered by ExecutionSnapshot. Keep them
 /// all for selection and totals, independently of the bounded drawing samples.
-struct ExecutionHealthSeries {
-    struct Sample: Identifiable {
+struct ExecutionHealthSeries: Sendable {
+    struct Sample: Identifiable, Sendable {
         let id: Int
         let date: Date
         let value: Double
         let segment: Int
     }
 
-    struct Plot {
+    struct Plot: Sendable {
         let samples: [Sample]
         let count: Int
         let peak: Double
@@ -66,7 +66,9 @@ struct ExecutionHealthSeries {
 
     init(snapshot: ExecutionSnapshot, sessionID: String?) {
         let thread = sessionID ?? snapshot.health.last?.threadID
-        let points = snapshot.health.filter { $0.threadID == thread }
+        // Reuse the ledger buffer when the range contains just one conversation.
+        let points = snapshot.health.allSatisfy { $0.threadID == thread }
+            ? snapshot.health : snapshot.health.filter { $0.threadID == thread }
         let marks = snapshot.compactions.filter { $0.threadID == thread }
         self.threadID = thread
         self.points = points

@@ -11,6 +11,30 @@ import Testing
         return AgentSignal(client: client, session: id, project: "Project", phase: phase, agents: 0, observed: now, since: now)
     }
 
+    @MainActor @Test func acknowledgingOneMissingReceiptDoesNotHideAnotherThreadOrItsNextPrompt() throws {
+        let suite = "local.tokenlens.tests.wait-receipt." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: prefs)
+        let store = UsageStore(settings: settings, demo: true)
+        let now = Date.now
+        func prompt(_ id: String, _ offset: Double) -> AgentSignal {
+            AgentSignal(client: .codex, session: id, project: "fixture", phase: .waiting,
+                        agents: 0, observed: now.addingTimeInterval(offset), since: now.addingTimeInterval(-9))
+        }
+        let first = prompt("one", -5), second = prompt("two", -2), later = prompt("one", -1)
+        store.consent.replaceCodex(sessions: [first, second], spans: [])
+        store.acknowledgeCodexWait(first)
+        #expect(store.waitingAgents.map(\.session) == ["two"])
+        let restored = UsageStore(settings: AppSettings(defaults: prefs), demo: true)
+        restored.consent.replaceCodex(sessions: [first, second], spans: [])
+        #expect(restored.waitingAgents.map(\.session) == ["two"])
+        restored.consent.replaceCodex(sessions: [later, second], spans: [])
+        restored.acknowledgeCodexWait(first)
+        #expect(Set(restored.waitingAgents.map(\.session)) == ["one", "two"])
+        #expect(restored.consent.spans.isEmpty)
+    }
+
     @Test func decodeOnlyExplicitStatusAndRetainProjectBasename() throws {
         let agy = Data(#"{"conversation_id":"a-1","workspace":{"current_dir":"/private/work/nested","project_dir":"/secret/Project"},"agent_state":"tool_use","tool_confirmation_pending":true,"subagents":[{"name":"private","status":"running"},{"status":"completed"}]}"#.utf8)
         let value = try #require(AgentSignal.decode(agy, client: .antigravity, now: start))

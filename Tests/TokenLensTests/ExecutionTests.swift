@@ -77,6 +77,24 @@ struct ExecutionTests {
         #expect(empty.tokens.samples.isEmpty && empty.marks.isEmpty)
     }
 
+    @Test func initialHealthChartReusesBackgroundSamplesAndRemainsSessionScoped() throws {
+        let events = [event("a", thread: "older", turn: "ta", at: 1), event("b", thread: "newer", turn: "tb", at: 2)]
+        let snapshot = ExecutionSnapshot.build(ledger: ExecutionLedger(), events: events, costs: [], interval: interval, vendor: nil)
+        let ready = try #require(snapshot.initialHealthSeries)
+        #expect(ready.threadID == "newer" && ready.points.map(\.id) == ["b"])
+        let first = snapshot.healthSeries(for: "newer")
+        #expect(ready.tokens.samples.withUnsafeBufferPointer { lhs in
+            first.tokens.samples.withUnsafeBufferPointer { $0.baseAddress == lhs.baseAddress }
+        })
+        let other = snapshot.scoped(to: "older")
+        #expect(other.initialHealthSeries?.points.map(\.id) == ["a"])
+        #expect(other.healthSeries(for: "newer").points.isEmpty)
+        #expect(snapshot.scoped(to: "absent").initialHealthSeries == nil)
+        var edited = snapshot
+        edited.health.removeAll()
+        #expect(edited.initialHealthSeries == nil && edited.healthSeries(for: "newer").points.isEmpty)
+    }
+
     @Test func contextPreservesBothExtremesAndUnsampledRequestsAcrossLongSessions() {
         var snapshot = ExecutionSnapshot()
         for i in 0..<4_001 {

@@ -61,6 +61,8 @@ struct BudgetPage: View {
                                     RollingNumber(Fmt.percent(settings.budgetAlert, digits: 0), value: settings.budgetAlert).monospacedDigit().foregroundStyle(.secondary)
                                 }
                                 Slider(value: $settings.budgetAlert, in: 0.5...1, step: 0.05)
+                                    .accessibilityLabel("预算提醒阈值")
+                                    .accessibilityValue(Fmt.percent(settings.budgetAlert, digits: 0))
                             }
                             Toggle("达到阈值时发送通知", isOn: $settings.budgetNotify)
                                 .interactionMotion(value: settings.budgetNotify)
@@ -72,7 +74,6 @@ struct BudgetPage: View {
                     .frame(width: 300)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .pageArrival()
 
                 GlassCard {
                     CardHeader(title: "累计花费", subtitle: budget > 0 ? "蓝线为已计金额，灰线为预算均匀消耗节奏" : "蓝线为已计金额",
@@ -161,7 +162,7 @@ struct SourcesPage: View {
         let flagged = store.snapshot.models.filter { $0.totals.unpriced > 0 || estimateNote($0) != nil }
         ScrollView {
             VStack(spacing: 12) {
-                ScanStatusCard().pageArrival(.heading)
+                ScanStatusCard()
                 if store.executionGeneration >= 0 {
                     ExecutionCoverageCard(snapshot: store.execution)
                 }

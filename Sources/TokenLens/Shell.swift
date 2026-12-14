@@ -45,72 +45,103 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     static let manage: [Page] = [.budget, .sources]
 }
 
-/// The circular ends of the track and the outermost segments share a center.
-/// Hover follows the pointer independently of the applied date range.
 struct RangePicker: View {
     let compact: Bool
     @Environment(UsageStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.pixelLength) private var pixel
     @ViewState private var editing = false
-    @ViewState private var hovered: TimeRange?
-    @FocusState private var focused: TimeRange?
-
-    private var width: CGFloat { compact ? 48 : 58 }
-    private let gap: CGFloat = 2
-    private let height: CGFloat = 28
-    private let capsule = Capsule(style: .circular)
 
     var body: some View {
-        let selected = store.range
-        let index = TimeRange.allCases.firstIndex(of: selected) ?? 0
-        HStack(spacing: gap) {
-            ForEach(TimeRange.allCases) { range in
-                Button {
-                    if range == .custom { editing = true }
-                    else { store.select(range) }
-                } label: {
-                    Text(range.label)
-                        .font(.system(size: compact ? 12 : 13, weight: range == selected ? .semibold : .medium))
-                        .foregroundStyle(Color.primary.opacity(range == selected || range == hovered ? 1 : 0.77))
-                        .lineLimit(1)
-                        .frame(width: width, height: height)
-                        .background {
-                            if hovered == range && selected != range {
-                                capsule.fill(Color.primary.opacity(scheme == .dark ? 0.11 : 0.08))
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focused($focused, equals: range)
-                .onHover { inside in
-                    if inside { hovered = range }
-                    else if hovered == range { hovered = nil }
-                }
-                .accessibilityAddTraits(range == selected ? .isSelected : [])
-                .help(range == .custom ? "选择或修改日期范围" : range.longLabel)
-            }
+        RangeSegments(range: store.range, compact: compact) { range in
+            if range == .custom { editing = true }
+            else { store.select(range) }
         }
-        .background(alignment: .leading) {
-            capsule.fill(Color.white.opacity(scheme == .dark ? 0.20 : 0.86))
-                .overlay(capsule.strokeBorder(Color.primary.opacity(0.08), lineWidth: pixel))
-                .frame(width: width, height: height)
-                .offset(x: CGFloat(index) * (width + gap))
-                .interactionMotion(value: selected)
-                .allowsHitTesting(false)
-        }
-        .padding(4)
         .fixedSize()
-        .glassEffect(.regular, in: capsule)
-        .onMoveCommand { direction in
-            guard let focused, let next = focused.neighbor(direction) else { return }
-            self.focused = next
-            if next != .custom { store.select(next) }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("时间范围")
         .popover(isPresented: $editing, arrowEdge: .bottom) { CustomPeriodEditor(period: store.customPeriod) }
+    }
+}
+
+/// A target/action control also reports clicks on the already-selected custom range.
+private struct RangeSegments: NSViewRepresentable {
+    let range: TimeRange
+    let compact: Bool
+    let activate: (TimeRange) -> Void
+
+    func makeNSView(context: Context) -> NativeRangeSegments {
+        NativeRangeSegments.make()
+    }
+
+    func updateNSView(_ control: NativeRangeSegments, context: Context) {
+        control.apply(range, compact: compact, activate: activate)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NativeRangeSegments, context: Context) -> CGSize? {
+        nsView.intrinsicContentSize
+    }
+}
+
+final class NativeRangeSegments: NSSegmentedControl {
+    private var applied: TimeRange = .month
+    private var keyboardRange: TimeRange?
+    private var activate: ((TimeRange) -> Void)?
+
+    static func make() -> NativeRangeSegments {
+        let control = NativeRangeSegments(labels: TimeRange.allCases.map(\.label), trackingMode: .selectOne,
+                                          target: nil, action: nil)
+        control.target = control
+        control.action = #selector(pressed)
+        control.segmentStyle = .automatic
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { control.role = .valueSelection }
+        #endif
+        control.setAccessibilityLabel("时间范围")
+        for (index, range) in TimeRange.allCases.enumerated() {
+            control.setToolTip(range == .custom ? "选择或修改日期范围" : range.longLabel, forSegment: index)
+        }
+        return control
+    }
+
+    func apply(_ range: TimeRange, compact: Bool, activate: @escaping (TimeRange) -> Void) {
+        self.activate = activate
+        if applied != range { keyboardRange = nil }
+        applied = range
+        controlSize = compact ? .regular : .large
+        if let index = TimeRange.allCases.firstIndex(of: range), selectedSegment != index { selectedSegment = index }
+    }
+
+    @objc private func pressed() {
+        let options = TimeRange.allCases
+        guard options.indices.contains(selectedSegment) else { return }
+        let choice = options[selectedSegment]
+        keyboardRange = nil
+        // The custom editor commits only on Apply. Cancelling preserves the applied selection.
+        if choice == .custom, let index = options.firstIndex(of: applied) { selectedSegment = index }
+        activate?(choice)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let current = keyboardRange ?? applied
+        let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        guard plain else { super.keyDown(with: event); return }
+        let direction: MoveCommandDirection
+        switch event.specialKey {
+        case .leftArrow: direction = .left
+        case .rightArrow: direction = .right
+        default:
+            if [" ", "\r"].contains(event.characters) { activate?(current) }
+            else { super.keyDown(with: event) }
+            return
+        }
+        guard let next = current.neighbor(direction) else { return }
+        keyboardRange = next
+        let segments = cell as? NSSegmentedCell
+        if direction == .right { segments?.makeNextSegmentKey() }
+        else { segments?.makePreviousSegmentKey() }
+        if next != .custom { activate?(next) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        keyboardRange = nil
+        return super.resignFirstResponder()
     }
 }
 
@@ -119,6 +150,30 @@ extension TimeRange {
         guard direction == .left || direction == .right, let index = Self.allCases.firstIndex(of: self) else { return nil }
         let next = index + (direction == .right ? 1 : -1)
         return Self.allCases.indices.contains(next) ? Self.allCases[next] : nil
+    }
+}
+
+/// The request list and flow graph use the same record index. A sidebar round
+/// trip between them must not cancel a large index that is already being built.
+struct NavigationAnalysisLoad {
+    struct Detail: Equatable {
+        let page: Page
+        let generation: Int
+    }
+
+    let records: Int?
+    let detail: Detail?
+
+    init(page: Page, generation: Int, recordsGeneration: Int) {
+        records = page == .requests || page == .flow ? generation : nil
+        switch page {
+        case .flow where recordsGeneration == generation:
+            detail = Detail(page: .flow, generation: generation)
+        case .execution, .sources:
+            detail = Detail(page: .execution, generation: generation)
+        default:
+            detail = nil
+        }
     }
 }
 
@@ -137,28 +192,25 @@ struct RootView: View {
     @ViewState private var requestQuery = RequestLogQuery()
     @ViewState private var requestResult = RequestLogResult()
     @ViewState private var requestBrowser = RequestBrowserState()
+    @ViewState private var requestTable = NativeTableCache<RequestTable.Coordinator>()
+    @ViewState private var modelTable = NativeTableCache<ModelTable.Coordinator>()
     @ViewState private var sessionFilter = SessionLogFilter()
     @ViewState private var sessionBrowser = SessionBrowserState()
-
-    private struct AnalysisLoad: Equatable { let page: Page; let generation: Int }
 
     private var suppressMotion: Bool { motionDisabled || reduceMotion || lowPower }
 
     var body: some View {
-        let visit = pageCadence.observe(page, at: CACurrentMediaTime())
+        let visit = pageCadence.observe(page, at: CACurrentMediaTime(), distinctRoutes: true)
+        let load = NavigationAnalysisLoad(page: page, generation: store.analysisGeneration,
+                                          recordsGeneration: page == .flow ? store.recordsGeneration : -1)
         NavigationSplitView {
             Sidebar(page: $page)
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
         } detail: {
             // The split view owns the viewport; a wide table or segmented picker must not resize the window.
-            GeometryReader { _ in
-                NavigationSurface(selection: page) {
-                    if page == .requests || page == .sessions {
-                        detail
-                    } else {
-                        detail.clipped()
-                    }
-                }
+            GeometryReader { bounds in
+                NavigationSurface(selection: page, visit: visit, ready: destinationReady) { detail }
+                    .frame(width: bounds.size.width, height: bounds.size.height, alignment: .topLeading)
             }
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
@@ -168,8 +220,14 @@ struct RootView: View {
                 proxy.size.width < 900
             } action: { compactToolbar = $0 }
         }
-        .task(id: AnalysisLoad(page: page, generation: store.analysisGeneration)) {
-            await store.prepareAnalysis(for: page)
+        // AppKit sizes the inspector alongside the split view. Its host must never
+        // become a child of the translated page or inherit the table's intrinsic width.
+        .inspector(isPresented: inspectorPresented) { inspectorContent }
+        .task(id: load.records) {
+            if load.records != nil { await store.prepareAnalysis(for: .requests) }
+        }
+        .task(id: load.detail) {
+            if let detail = load.detail { await store.prepareAnalysis(for: detail.page) }
         }
         .toolbar { toolbar }
         .transaction(value: page) { $0.animation = nil }
@@ -199,9 +257,70 @@ struct RootView: View {
         }
     }
 
+    private var inspectorPresented: Binding<Bool> {
+        Binding(get: {
+            switch page {
+            case .requests: requestBrowser.showInspector
+            case .sessions: sessionBrowser.showInspector
+            default: false
+            }
+        }, set: { shown in
+            switch page {
+            case .requests: requestBrowser.showInspector = shown
+            case .sessions: sessionBrowser.showInspector = shown
+            default: break
+            }
+        })
+    }
+
+    @ViewBuilder private var inspectorContent: some View {
+        if page == .requests {
+            let visible = requestQuery == RequestLogQuery() ? store.exploration.newestRequests : requestResult
+            let currentScope = visible.query == requestQuery && visible.scope == store.exploration.newestRequests.scope
+            Group {
+                if currentScope, let id = requestBrowser.selection,
+                   let row = visible.page(requestBrowser.page).first(where: { $0.id == id }) {
+                    RequestInspector(item: row, sessionTitle: store.sessionTitle(row.sessionId),
+                                     file: store.filePath(for: row.sessionId))
+                } else {
+                    ContentUnavailableView("选择一条请求", systemImage: "sidebar.right",
+                                           description: Text("选中后可查看这次响应调用了哪些工具、为何停止、费用如何构成。"))
+                }
+            }
+            .inspectorColumnWidth(min: 240, ideal: 290, max: 460)
+        } else if page == .sessions {
+            let scope = SessionListQuery(filter: sessionFilter, interval: store.snapshot.interval,
+                                         vendor: store.snapshot.vendor, client: store.snapshot.client,
+                                         currency: settings.displayBook.display, generation: store.analysisGeneration)
+            Group {
+                if sessionBrowser.applied?.sharesScope(with: scope) == true, let id = sessionBrowser.selection,
+                   let index = sessionBrowser.result.indices[id] {
+                    SessionInspector(row: sessionBrowser.result.rows[index]).id(id)
+                } else {
+                    ContentUnavailableView("选择一个会话", systemImage: "sidebar.right",
+                                           description: Text("在列表中选中会话即可查看请求明细。"))
+                }
+            }
+            .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
+        }
+    }
+
+    private var destinationReady: Bool {
+        guard store.hasLoaded || page == .sources else { return false }
+        switch page {
+        case .requests: return store.recordsGeneration >= 0
+        case .flow: return store.flowsGeneration >= 0
+        case .execution: return store.executionGeneration >= 0
+        default: return true
+        }
+    }
+
     @ViewBuilder private var detail: some View {
         if !store.hasLoaded && page != .sources {
             VStack(alignment: .center, spacing: 10) {
+                if page == .overview, !store.waitingAgents.isEmpty {
+                    ConsentLiveButton(sessions: store.activeAgents, width: 180)
+                }
                 ProgressView().controlSize(.small)
                 Text("正在读取本机用量").font(.headline)
                 Text("首次读取压缩会话可能需要一些时间。").font(.caption).foregroundStyle(.secondary)
@@ -224,7 +343,7 @@ struct RootView: View {
             }
         case .requests:
             if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
-            else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser) }
+            else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser, tableCache: requestTable) }
         case .trends: TrendsPage()
         case .flow:
             if store.flowsGeneration < 0 { ProgressView("正在整理用量流向…") }
@@ -232,7 +351,7 @@ struct RootView: View {
         case .execution:
             if store.executionGeneration < 0 { ProgressView("正在整理执行记录…") }
             else { ExecutionPage() }
-        case .models: ModelsPage()
+        case .models: ModelsPage(tableCache: modelTable)
         case .projects: ProjectsPage()
         case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
         case .activity: ActivityPage()
@@ -258,7 +377,6 @@ struct RootView: View {
         ToolbarItem(id: "tokenlens.range", placement: .principal) {
             RangePicker(compact: compactToolbar)
         }
-        .sharedBackgroundVisibility(.hidden)
 
         ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
             Menu {

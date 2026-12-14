@@ -58,7 +58,8 @@ struct SessionListQuery: Equatable {
     let generation: Int
 
     func sharesScope(with other: Self) -> Bool {
-        filter == other.filter && interval == other.interval && vendor == other.vendor && currency == other.currency
+        filter == other.filter && interval == other.interval && vendor == other.vendor
+            && client == other.client && currency == other.currency
     }
 }
 
@@ -82,12 +83,11 @@ struct SessionsPage: View {
         let result = browser.result
         let rows = loaded ? result.rows : []
         VStack(spacing: 10) {
-            SummaryStrip(items: summary(loaded ? result : nil)).pageArrival(.heading)
+            SummaryStrip(items: summary(loaded ? result : nil))
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $filter.client)
                 Spacer()
             }
-            .pageArrival(.heading)
             GlassCard(padding: 8) {
                 SessionTable(rows: rows, selection: $browser.selection, sortOrder: $filter.sort)
                     .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
@@ -105,13 +105,11 @@ struct SessionsPage: View {
                         if let id = ids.first { browser.selection = id; browser.showInspector = true }
                     }
             }
-            .pageArrival(.fixed)
             HStack {
                 PageSearchField(text: $filter.query, prompt: "搜索会话、项目、分支或模型")
                     .frame(minWidth: 100, idealWidth: 205, maxWidth: 240)
                 Spacer()
             }
-            .pageArrival(.footer)
         }
         .padding(14)
         .task(id: key) {
@@ -130,16 +128,7 @@ struct SessionsPage: View {
             }
         }
         .onChange(of: browser.selection) { _, new in if new != nil { browser.showInspector = true } }
-        .inspector(isPresented: $browser.showInspector) {
-            Group {
-                if loaded, let id = browser.selection, let index = result.indices[id] {
-                    SessionInspector(row: rows[index]).id(id)
-                } else {
-                    ContentUnavailableView("选择一个会话", systemImage: "sidebar.right", description: Text("在列表中选中会话即可查看请求明细。"))
-                }
-            }
-            .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
-        }
+
     }
 
     private func summary(_ result: SessionListResult?) -> [SummaryStrip.Item] {

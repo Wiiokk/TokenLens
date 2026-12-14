@@ -12,6 +12,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     var validationIntervals = 0
     var recentWeight = 0.0
     var workWeight = 1.0
+    var weeklyCalibrationPoints = 0.0
 
     private struct Volume {
         var byModel: [String: Double] = [:]
@@ -22,12 +23,15 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         var output = 0.0, outputCoverage = 0.0
         var provisionalUntil: Date?
         var latestConfirmation: Date?
+        var firstRequest: Date?, lastRequest: Date?
 
         mutating func add(_ item: CodexQuotaWork) {
             guard item.tokens > 0, !item.model.isEmpty, item.model != "codex", item.model != "unknown" else {
                 unknown = true
                 return
             }
+            if firstRequest == nil { firstRequest = item.date }
+            lastRequest = item.date
             let amount = Double(item.tokens)
             if let known = item.confirmedAt { latestConfirmation = max(latestConfirmation ?? known, known) }
             if item.provisional {
@@ -68,17 +72,38 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     private struct Calibration {
         let volume: Volume
         let points: Double
+        let duration: TimeInterval
+        let end: Date
         var rate: Double { points / volume.total }
+
+        // One integer transition alone is weak evidence. Require confirmed work spread
+        // through that interval, rather than attributing an external change to a brief burst.
+        func supportsWeeklyStart(at date: Date?, since correction: Date?) -> Bool {
+            guard let date, correction.map({ end.addingTimeInterval(-duration) >= $0 }) ?? true,
+                  (0...21_600).contains(date.timeIntervalSince(end)), (1...2).contains(points),
+                  (60...21_600).contains(duration), volume.requests >= 3,
+                  let first = volume.firstRequest, let last = volume.lastRequest else { return false }
+            return last.timeIntervalSince(first) >= duration * 0.5
+        }
     }
 
     /// Fit two rates to the same comparable, robust intervals. Their relative weight is
     /// learned only from later observations. Bounded history keeps replay cost linear.
     private struct Rates {
         let long: Double, recent: Double, conservative: Double
-        let intervals: Int, largestChange: Double
+        let intervals: Int, largestChange: Double, weeklyPoints: Double
 
-        init?(history: [Calibration], matching work: Volume) {
+        init?(history: [Calibration], matching work: Volume, weekly: Bool = false, since correction: Date? = nil) {
             let matches = Array(history.reversed().lazy.filter { work.matches($0.volume) }.prefix(12))
+            if matches.count == 1, weekly, let sample = matches.first, sample.supportsWeeklyStart(at: work.firstRequest, since: correction) {
+                long = sample.rate
+                recent = long
+                conservative = long
+                intervals = 1
+                largestChange = sample.points
+                weeklyPoints = sample.points
+                return
+            }
             guard matches.count >= 2 else { return nil }
             let sorted = matches.map(\.rate).sorted()
             let median = sorted[sorted.count / 2]
@@ -93,6 +118,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             recent = max(long / 1.5, min(long * 1.5, rate(usable.prefix(3))))
             intervals = usable.count
             largestChange = usable.map(\.points).max() ?? 0
+            weeklyPoints = weekly ? usable.filter { $0.supportsWeeklyStart(at: work.firstRequest, since: correction) }.reduce(0) { $0 + $1.points } : 0
         }
     }
 
@@ -180,12 +206,13 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     }
 
     static func fit(points: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
-                    reset: Date, now: Date) -> Self? {
-        guard points.count >= 3, let first = points.first, let latest = points.last, latest.used < 100,
+                    reset: Date, now: Date, weekly: Bool = false) -> Self? {
+        guard points.count >= (weekly ? 2 : 3), let first = points.first, let latest = points.last, latest.used < 100,
               latest.date <= now, now < reset, now.timeIntervalSince(latest.date) <= 7_200, !work.isEmpty else { return nil }
         var hist: [Calibration] = []
         var start: CodexQuotaForecast.Point? = first
         var highWater = first.used
+        var lastCorrection: Date?
         var previous = first
         var volume = Volume()
         var cursor = work.partitioningIndex { $0.date > first.date }
@@ -230,6 +257,9 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                 // earlier high into a calibration interval. A direct read establishes a new baseline.
                 start = nil
                 volume = Volume()
+                if weekly && !point.isIntegerLogDip(after: previous) {
+                    lastCorrection = point.date
+                }
                 if point.direct { highWater = point.used }
             }
             previous = point
@@ -248,12 +278,12 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             if !volume.unknown, volume.provisionalUntil == nil, volume.requests >= 2, change <= 10,
                volume.latestConfirmation.map({ $0 <= point.date }) ?? true {
                 if hist.count == 64 { hist.removeFirst() }
-                hist.append(Calibration(volume: volume, points: change))
+                hist.append(Calibration(volume: volume, points: change, duration: point.date.timeIntervalSince(baseline.date), end: point.date))
             }
             start = point
             volume = Volume()
         }
-        guard hist.count >= 2 else { return nil }
+        guard hist.count >= (weekly ? 1 : 2) else { return nil }
 
         var pending = Volume(), beforeLatest = Volume()
         var lastWork = anchor.date
@@ -267,7 +297,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             lastWork = item.date
         }
         guard !pending.unknown, pending.requests > 0 else { return nil }
-        guard let rates = Rates(history: hist, matching: pending) else { return nil }
+        guard let rates = Rates(history: hist, matching: pending, weekly: weekly, since: lastCorrection) else { return nil }
         let weights = validation.weights(for: pending)
         guard weights.work >= 0.2 else { return nil }
         let rate = weights.count < 3 ? rates.conservative
@@ -275,18 +305,37 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         // Repeated, whole-number log readings do not resolve fractional use. Keep any estimate
         // through the last such reading within half a point as a local uncertainty guard.
         // A direct account read, a changed value, or a fractional reading reanchors immediately.
-        let confirmedBand = min(0.49, beforeLatest.total * rate)
+        let weeklyPoints = pending.provisionalUntil == nil ? rates.weeklyPoints : 0
+        if rates.intervals == 1 && weeklyPoints == 0 { return nil }
+        // A difference of two integer reads has about a point of quantization uncertainty.
+        // Shrink a one-point calibration by half, a two-point one by a third. Later
+        // forward validation takes over once it can judge this model and activity mix.
+        let gain = weights.count < 3 && weeklyPoints > 0 ? weeklyPoints / (weeklyPoints + 1) : 1
+        let modelled = beforeLatest.total * rate
         let extrapolated = (pending.total - beforeLatest.total) * rate
-        // Until several held-out spans distinguish a predictor, trust the conservative
-        // rate only near the measured anchor, even when early fits agree by chance.
-        let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
         guard extrapolated <= min(5, 2 * rates.largestChange) else { return nil }
-        let spent = confirmedBand + after
+        // The center of a quantization band follows small amounts of visible work.
+        // Near its edge, additional tokens provide diminishing evidence. A single
+        // observed step cannot establish that the next integer boundary was crossed.
+        func withinReadingBand(_ progress: Double) -> Double {
+            let excess = max(0, progress - 0.25)
+            return min(progress, 0.25) + excess / (1 + 4 * excess)
+        }
+        let spent: Double
+        if weekly, weeklyPoints > 0, weights.count < 3 {
+            guard modelled <= 2 else { return nil }
+            spent = withinReadingBand((modelled + extrapolated) * gain)
+        } else {
+            let confirmed = weekly ? withinReadingBand(modelled) : min(0.49, modelled)
+            let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
+            spent = confirmed + after
+        }
         guard spent >= 0.05 else { return nil }
         let validUntil = min(reset, latest.date.addingTimeInterval(7_200), pending.provisionalUntil ?? .distantFuture)
         guard now < validUntil else { return nil }
         return Self(remaining: max(0, 100 - latest.used - spent), anchor: anchor.date, lastWork: lastWork,
                     intervals: rates.intervals, requests: pending.requests, validUntil: validUntil,
-                    validationIntervals: weights.count, recentWeight: weights.recent, workWeight: weights.work)
+                    validationIntervals: weights.count, recentWeight: weights.recent, workWeight: weights.work,
+                    weeklyCalibrationPoints: weeklyPoints)
     }
 }

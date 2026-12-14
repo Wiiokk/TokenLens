@@ -3,11 +3,15 @@ import SwiftUI
 /// Synthetic layout cases for limits that the currently signed-in account may not expose.
 /// Does not create a store, scan logs, change preferences, or contact a service.
 enum MenuBarDiagnostics {
-    /// A native host also captures the segmented control, menu and scrolling section.
+    /// A native host also captures the action menu and scrolling overview.
     /// ImageRenderer substitutes placeholders for these AppKit-backed views.
     @MainActor static func capture(_ content: some View, scheme: ColorScheme) -> Data? {
         _ = NSApplication.shared
-        let host = NSHostingController(rootView: content)
+        // The stand-alone export has no popover or desktop behind it. Supply its
+        // background here so exported text can be read on any image viewer.
+        let host = NSHostingController(rootView: content
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.colorScheme, scheme))
         let size = host.sizeThatFits(in: CGSize(width: 380, height: 600))
         let panel = NSPanel(contentRect: CGRect(origin: CGPoint(x: -16_000, y: -16_000), size: size),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

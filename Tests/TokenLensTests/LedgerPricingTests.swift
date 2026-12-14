@@ -3,6 +3,28 @@ import Testing
 @testable import TokenLens
 
 struct LedgerPricingTests {
+    @Test func sessionListHidesPreviousClientUntilItsNewResultIsReady() {
+        let codex = SessionListQuery(filter: SessionLogFilter(), interval: DateInterval(), vendor: .openai,
+                                     client: .codex, currency: .cny, generation: 1)
+        let all = SessionListQuery(filter: codex.filter, interval: codex.interval, vendor: codex.vendor,
+                                   client: nil, currency: codex.currency, generation: 1)
+        #expect(!codex.sharesScope(with: all))
+    }
+
+    @Test func navigationKeepsSharedWorkUntilItsLastConsumerLeaves() {
+        func load(_ page: Page, generation: Int = 12, records: Int = 11) -> NavigationAnalysisLoad {
+            NavigationAnalysisLoad(page: page, generation: generation, recordsGeneration: records)
+        }
+        #expect(load(.requests).records == 12 && load(.requests).records == load(.flow).records)
+        #expect(load(.flow).detail == nil)
+        #expect(load(.flow, records: 12).detail == .init(page: .flow, generation: 12))
+        #expect(load(.flow, generation: 13, records: 12).detail == nil)
+        #expect(load(.execution).detail == .init(page: .execution, generation: 12))
+        #expect(load(.execution).detail == load(.sources).detail)
+        #expect(load(.execution).records == nil)
+        #expect(load(.overview).detail == nil && load(.overview).records == nil)
+    }
+
     private let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .cny)
 
     private func event(_ second: Int, client: Client = .codex) -> UsageEvent {

@@ -29,6 +29,71 @@ struct UsageTests {
         return data
     }
 
+    @Test func pricesEachCodexResponseUsingItsOwnModelWithoutChangingTheTurnDefault() throws {
+        var file = FileParse(modified: now, size: 0)
+        let base = "gpt-fixture", alternate = "gpt-fixture-mini"
+        CodexParser.parse(try line("session_meta", ["id": "s"]) + line("turn_context", ["model": base]), into: &file)
+
+        func record(_ id: String, model: Any?, usageModel: String? = nil) throws -> Data {
+            var usage: [String: Any] = ["input_tokens": 1000, "cached_input_tokens": 200, "output_tokens": 100]
+            usage["model"] = usageModel
+            var payload: [String: Any] = ["response_id": id, "usage": usage]
+            payload["model"] = model
+            return try line("token_usage_record", payload)
+        }
+        CodexParser.parse(try record("1", model: alternate, usageModel: base) + record("2", model: " ", usageModel: alternate), into: &file)
+        CodexParser.parse(try record("3", model: NSNull()) + record("4", model: "deepseek-unlisted"), into: &file)
+
+        let rows = file.events.map(\.event)
+        #expect(rows.map(\.model) == [alternate, alternate, base, "deepseek-unlisted"])
+        #expect(rows.map(\.vendor) == [.openai, .openai, .openai, .deepseek])
+        let book = PriceBook(rules: [
+            PriceRule(pattern: base, vendor: .openai, input: 10, output: 20, cacheRead: 5),
+            PriceRule(pattern: alternate, vendor: .openai, input: 1, output: 2, cacheRead: 0.5)
+        ], usdToCny: 7, display: .usd)
+        let costs = rows.compactMap { book.cost($0) }
+        #expect(costs.count == 3)
+        #expect(abs(costs.reduce(0, +) - 0.0132) < 1e-10)
+    }
+
+    @Test func lateLegacyResponsesUseTheirOwnTurnOrRemainUnpricedInTheLedgerBoostAndQuota() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "rollout-legacy.jsonl")
+        let at = Date.now
+        let prefix = try line("session_meta", ["id": "s", "model_provider": "openai", "account_scoped": true,
+                                              "creator_account_id": "synthetic"], at: at)
+            + line("turn_context", ["turn_id": "a", "model": "gpt-5.4-mini"], at: at)
+            + line("turn_context", ["turn_id": "b", "model": "gpt-5.4"], at: at)
+        try prefix.write(to: file)
+        let tail = BoostTail()
+        let book = PriceBook(rules: Pricing.defaults, usdToCny: 7, display: .usd)
+        func read() async -> [BoostReading] {
+            await tail.read(paths: [file.path], roots: [.init(path: folder.path, client: .codex)], cache: [:],
+                            catalog: .init(), scope: .all, since: .distantPast, book: book).rows
+        }
+        #expect(await read().isEmpty)
+        let counts = ["input_tokens": 100, "output_tokens": 20]
+        var suffix = Data()
+        for id in ["a", "unseen"] {
+            suffix += try line("token_usage_record", ["thread_id": "s", "turn_id": id, "response_id": id, "usage": counts], at: at)
+            suffix += try line("event_msg", ["type": "token_count", "info": ["last_token_usage": counts],
+                "rate_limits": ["limit_id": "codex", "primary": ["window_minutes": 10080, "used_percent": 25]]], at: at)
+        }
+        let stream = try FileHandle(forWritingTo: file)
+        try stream.seekToEnd()
+        try stream.write(contentsOf: suffix)
+        try stream.close()
+        let live = await read()
+        let parsed = try #require(UsageLoader.originalFile(file.path, kind: .codex))
+        let expected = ["gpt-5.4-mini", "unknown"]
+        #expect(parsed.events.map(\.event.model) == expected)
+        #expect(live.map(\.model) == expected)
+        #expect(live.first?.cost.known != nil && live.last?.cost.known == nil)
+        #expect(parsed.quotaWork.filter { $0.status == .confirmed }.map(\.work.model) == ["gpt-5.4-mini", ""])
+    }
+
     @Test func testPrimaryCanBeWeeklyWithoutInventingFiveHours() throws {
         let q = try #require(quota())
         #expect(q.windows.count == 1)

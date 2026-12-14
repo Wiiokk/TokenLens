@@ -160,7 +160,10 @@ struct ProjectAtlasView: View {
                 .keyboardShortcut(.space, modifiers: []).accessibilityLabel(playing ? "暂停" : "逐日播放").disabled(maxDay <= 1 || full.isEmpty)
             Text("截至 " + date.formatted(.dateTime.month().day())).font(.callout.monospacedDigit()).frame(minWidth: 86)
             Slider(value: Binding(get: { Double(day) }, set: { day = Int($0); playing = false }),
-                   in: 1...Double(max(2, maxDay)), step: 1).accessibilityLabel("累计到本月第几天").disabled(maxDay < 2)
+                   in: 1...Double(max(2, maxDay)), step: 1)
+                .accessibilityLabel("累计到本月第几天")
+                .accessibilityValue(date.formatted(.dateTime.month().day()))
+                .disabled(maxDay < 2)
             RollingNumber("\(visible.count) / \(stars.count) 个项目", value: Double(stars.count)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         HStack {

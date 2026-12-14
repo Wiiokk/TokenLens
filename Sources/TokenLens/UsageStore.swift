@@ -351,6 +351,8 @@ final class UsageStore {
     let settings: AppSettings
     let boost = BoostMonitor()
     let consent = ConsentMonitor()
+    // Values are the newest local prompt time the user has explicitly acknowledged.
+    var handledCodexWaits: [String: Double]
     var isDemo: Bool { demo }
 
     private(set) var customPeriod = CustomPeriod.load(from: AppPreferences.defaults)
@@ -615,6 +617,8 @@ final class UsageStore {
     init(settings: AppSettings, demo: Bool = false) {
         self.demo = demo
         self.settings = settings
+        handledCodexWaits = (settings.defaults.dictionary(forKey: "handledCodexWaits") as? [String: Double] ?? [:])
+            .filter { $0.value > Date.now.timeIntervalSince1970 - CodexWaitState.unansweredLifetime }
         projectJournal = ProjectJournal(defaults: settings.defaults)
         selectedHomeProvider = settings.homeProvider
         scope = settings.homeProvider.scope
