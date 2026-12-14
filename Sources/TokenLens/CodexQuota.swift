@@ -60,6 +60,14 @@ struct CodexQuota: Equatable, Sendable, Codable {
             return abs(date.timeIntervalSince(anchor)) <= 2
         }
 
+        /// Some log writers project the weekly reset from a countdown. Only an
+        /// account reading can anchor that jitter, while both windows are active.
+        static func matchesWeeklyAccountReset(_ local: Date?, _ official: Date?, at observed: Date) -> Bool {
+            guard let local, let official, abs(local.timeIntervalSince(official)) <= 90 else { return false }
+            return observed < min(local, official)
+                && observed >= max(local, official).addingTimeInterval(-7 * 86_400)
+        }
+
         func expired(at now: Date) -> Bool { resetsAt.map { $0 <= now } ?? false }
     }
 
@@ -71,6 +79,18 @@ struct CodexQuota: Equatable, Sendable, Codable {
     private(set) var limitID: String? = nil
     var poolID: String { limitID ?? Pool.codex.rawValue }
     var pool: Pool? { Pool(rawValue: poolID) }
+
+    /// Caller selected this account and pool. Keep the log's measured usage and
+    /// timestamp, with the account's fixed reset as the identity of the weekly fit.
+    func anchoredWeeklyWindow(_ window: Window, accountSnapshot: Self?) -> Window {
+        guard pool == .codex, window.minutes == 10_080, let accountKey, let accountSnapshot,
+              accountSnapshot.pool == pool, accountSnapshot.accountKey == accountKey,
+              accountSnapshot.observedAt <= observedAt,
+              let official = accountSnapshot.windows.first(where: { $0.id == window.id && $0.minutes == window.minutes }),
+              Window.matchesWeeklyAccountReset(window.resetsAt, official.resetsAt, at: observedAt),
+              Window.matchesWeeklyAccountReset(window.resetsAt, official.resetsAt, at: accountSnapshot.observedAt) else { return window }
+        return Window(id: window.id, usedPercent: window.usedPercent, minutes: window.minutes, resetsAt: official.resetsAt)
+    }
 
     var planLabel: String {
         guard let planType, !planType.isEmpty else { return "套餐未识别" }

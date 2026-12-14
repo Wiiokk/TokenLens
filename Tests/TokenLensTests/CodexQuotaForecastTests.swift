@@ -47,6 +47,39 @@ struct CodexQuotaForecastTests {
         #expect(direct.trace.map(\.used) == [10, 22, 50])
     }
 
+    @Test func weeklyCountdownJitterKeepsCalibrationOnlyWithMatchingAccountEvidence() throws {
+        func date(_ minute: Int) -> Date { end.addingTimeInterval(Double(minute) * 60) }
+        func snapshot(_ minute: Int, _ used: Double, resetOffset: Double, account: String = "a") -> CodexQuota {
+            let w = CodexQuota.Window(id: "primary", usedPercent: used, minutes: 10_080,
+                                      resetsAt: reset.addingTimeInterval(resetOffset))
+            return CodexQuota(observedAt: date(minute), planType: nil, windows: [w], accountKey: account)
+        }
+        let measured = snapshot(-20, 32, resetOffset: 0)
+        let local = snapshot(0, 32, resetOffset: 26)
+        let raw = local.windows[0]
+        let anchored = local.anchoredWeeklyWindow(raw, accountSnapshot: measured)
+        #expect(anchored.resetsAt == reset && anchored.usedPercent == raw.usedPercent)
+        #expect(local.anchoredWeeklyWindow(raw, accountSnapshot: snapshot(-20, 32, resetOffset: 0, account: "b")) == raw)
+        #expect(local.anchoredWeeklyWindow(raw, accountSnapshot: snapshot(-20, 32, resetOffset: -604_800)) == raw)
+        #expect(local.anchoredWeeklyWindow(raw, accountSnapshot: nil) == raw)
+        let base = [snapshot(-40, 30, resetOffset: 0), snapshot(-30, 31, resetOffset: 0), measured]
+        let work = [-38, -35, -31, -28, -25, -21, -6].map {
+            CodexQuotaWork(id: String($0), date: date($0), tokens: 100, model: "test")
+        }
+        let jitter = snapshot(-10, 32, resetOffset: 26)
+        func fit(_ extra: CodexQuota?, direct: Bool = false) -> CodexQuotaEstimate? {
+            var rows = base.flatMap { QuotaReading.points($0, root: "/test", pool: "codex") }
+            if let extra { rows += QuotaReading.points(extra, root: "/test", pool: "codex", direct: direct) }
+            let report = ReportedQuota(id: "codex", label: "Codex", snapshot: local)
+            return CodexQuotaForecast.build(report: report, window: anchored, root: "/test", readings: rows,
+                                            work: work, at: end, accountSnapshot: measured).estimate
+        }
+        let uninterrupted = try #require(fit(nil))
+        #expect(fit(jitter) == uninterrupted)
+        #expect(fit(jitter, direct: true) == nil)
+        #expect(fit(snapshot(-10, 32, resetOffset: -604_800)) == nil)
+    }
+
     @Test func denseObservationsPreserveTheRateAndBoundTheSparkline() throws {
         let count = 50_000
         let history = (0..<count).map { i in

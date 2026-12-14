@@ -95,6 +95,8 @@ struct RequestNavigationTests {
         let refreshed = state.reconcile(full, target: nil)
         #expect(!refreshed)
         #expect(state.selection == target && state.page == 8 && !state.showInspector)
+        state.select(target)
+        #expect(state.selection == target && state.page == 8 && state.showInspector)
         let removed = state.reconcile(narrow, target: nil)
         #expect(!removed)
         #expect(state.selection == nil && state.page == 0 && !state.showInspector)

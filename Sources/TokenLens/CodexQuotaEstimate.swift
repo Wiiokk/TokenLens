@@ -91,7 +91,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     /// learned only from later observations. Bounded history keeps replay cost linear.
     private struct Rates {
         let long: Double, recent: Double, conservative: Double
-        let intervals: Int, largestChange: Double, weeklyPoints: Double
+        let intervals: Int, largestChange: Double, weeklyPoints: Double, weeklyGain: Double
 
         init?(history: [Calibration], matching work: Volume, weekly: Bool = false, since correction: Date? = nil) {
             let matches = Array(history.reversed().lazy.filter { work.matches($0.volume) }.prefix(12))
@@ -102,6 +102,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                 intervals = 1
                 largestChange = sample.points
                 weeklyPoints = sample.points
+                weeklyGain = sample.points / (sample.points + 1)
                 return
             }
             guard matches.count >= 2 else { return nil }
@@ -118,7 +119,16 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             recent = max(long / 1.5, min(long * 1.5, rate(usable.prefix(3))))
             intervals = usable.count
             largestChange = usable.map(\.points).max() ?? 0
-            weeklyPoints = weekly ? usable.filter { $0.supportsWeeklyStart(at: work.firstRequest, since: correction) }.reduce(0) { $0 + $1.points } : 0
+            let steps = weekly ? usable.filter { $0.supportsWeeklyStart(at: work.firstRequest, since: correction) } : []
+            weeklyPoints = steps.reduce(0) { $0 + $1.points }
+            // Check what the preceding steps would have predicted for the newest, completed step.
+            // A repeatable token-to-quota rate can earn full weight before the longer holdouts mature.
+            if let newest = steps.first, steps.count >= 2 {
+                let expected = newest.volume.total * rate(steps.dropFirst())
+                weeklyGain = max(0.5, 1 - min(1, abs(expected - newest.points) / newest.points))
+            } else {
+                weeklyGain = weeklyPoints > 0 ? weeklyPoints / (weeklyPoints + 1) : 1
+            }
         }
     }
 
@@ -205,10 +215,25 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         }
     }
 
+    enum Fit: Equatable {
+        case unavailable, atMeasurement
+        case estimated(CodexQuotaEstimate)
+
+        var estimate: CodexQuotaEstimate? {
+            if case let .estimated(value) = self { return value }
+            return nil
+        }
+    }
+
     static func fit(points: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
                     reset: Date, now: Date, weekly: Bool = false) -> Self? {
+        evaluate(points: points, work: work, reset: reset, now: now, weekly: weekly).estimate
+    }
+
+    static func evaluate(points: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
+                    reset: Date, now: Date, weekly: Bool = false) -> Fit {
         guard points.count >= (weekly ? 2 : 3), let first = points.first, let latest = points.last, latest.used < 100,
-              latest.date <= now, now < reset, now.timeIntervalSince(latest.date) <= 7_200, !work.isEmpty else { return nil }
+              latest.date <= now, now < reset, now.timeIntervalSince(latest.date) <= 7_200, !work.isEmpty else { return .unavailable }
         var hist: [Calibration] = []
         var start: CodexQuotaForecast.Point? = first
         var highWater = first.used
@@ -221,13 +246,14 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         var dip: (high: Double, began: Date, priorAnchor: CodexQuotaForecast.Point)?
         // Upstream supplies date-ordered, ID-deduplicated work for the verified root/account/pool.
         for (index, point) in points.dropFirst().enumerated() {
-            if index.isMultiple(of: 256), Task.isCancelled { return nil }
+            if index.isMultiple(of: 256), Task.isCancelled { return .unavailable }
             while cursor < work.count, work[cursor].date <= point.date {
                 volume.add(work[cursor])
                 validation.accumulated.add(work[cursor])
                 cursor += 1
             }
             // A reversal or its recovery makes this entire validation span ambiguous.
+            let confirmedDip = weekly && point.direct && start == nil && point.used < highWater
             let interrupted = point.used < previous.used || start == nil
             let closeCheck = interrupted || validation.ready(at: point)
             if closeCheck && !interrupted { validation.finish(at: point, rows: work[validation.cursor..<cursor]) }
@@ -248,17 +274,21 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             if let saved = dip, point.used == saved.high {
                 anchor = saved.priorAnchor
                 dip = nil
-            } else if point.used != previous.used || point.direct || point.used.rounded() != point.used {
+            } else if confirmedDip || point.used != previous.used || (!weekly && point.direct) || point.used.rounded() != point.used {
                 dip = point.isIntegerLogDip(after: previous) ? (previous.used, point.date, anchor) : nil
                 anchor = point
             }
-            if point.used < previous.used {
+            if point.used < previous.used || confirmedDip {
                 // Never turn an interleaved older reading, refund, or the rebound to the
                 // earlier high into a calibration interval. A direct read establishes a new baseline.
                 start = nil
                 volume = Volume()
                 if weekly && !point.isIntegerLogDip(after: previous) {
                     lastCorrection = point.date
+                    if point.direct {
+                        hist.removeAll(keepingCapacity: true)
+                        validation.checks.removeAll(keepingCapacity: true)
+                    }
                 }
                 if point.direct { highWater = point.used }
             }
@@ -283,59 +313,68 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             start = point
             volume = Volume()
         }
-        guard hist.count >= (weekly ? 1 : 2) else { return nil }
+        guard hist.count >= (weekly ? 1 : 2) else { return .unavailable }
 
         var pending = Volume(), beforeLatest = Volume()
         var lastWork = anchor.date
         let from = work.partitioningIndex { $0.date > anchor.date }
         for (index, item) in work[from...].enumerated() {
             guard item.date <= now else { break }
-            if index.isMultiple(of: 256), Task.isCancelled { return nil }
+            if index.isMultiple(of: 256), Task.isCancelled { return .unavailable }
             guard item.confirmedAt.map({ $0 <= now }) ?? true else { continue }
+            // A weekly fit advances on attributable work. An unassigned new response should
+            // neither spend quota nor temporarily remove the estimate for confirmed responses.
+            if weekly && item.provisional { continue }
             pending.add(item)
             if item.date <= latest.date { beforeLatest.add(item) }
             lastWork = item.date
         }
-        guard !pending.unknown, pending.requests > 0 else { return nil }
-        guard let rates = Rates(history: hist, matching: pending, weekly: weekly, since: lastCorrection) else { return nil }
+        guard !pending.unknown else { return .unavailable }
+        if pending.requests == 0 {
+            // A new official step can arrive before there is any work to extrapolate.
+            // Keep that distinct from insufficient or contradictory calibration data.
+            if weekly, let sample = hist.last, sample.end == anchor.date,
+               sample.supportsWeeklyStart(at: latest.date, since: lastCorrection) {
+                return .atMeasurement
+            }
+            return .unavailable
+        }
+        guard let rates = Rates(history: hist, matching: pending, weekly: weekly, since: lastCorrection) else { return .unavailable }
         let weights = validation.weights(for: pending)
-        guard weights.work >= 0.2 else { return nil }
+        guard weights.work >= 0.2 else { return .unavailable }
         let rate = weights.count < 3 ? rates.conservative
             : (rates.long + weights.recent * (rates.recent - rates.long)) * weights.work
-        // Repeated, whole-number log readings do not resolve fractional use. Keep any estimate
-        // through the last such reading within half a point as a local uncertainty guard.
-        // A direct account read, a changed value, or a fractional reading reanchors immediately.
         let weeklyPoints = pending.provisionalUntil == nil ? rates.weeklyPoints : 0
-        if rates.intervals == 1 && weeklyPoints == 0 { return nil }
-        // A difference of two integer reads has about a point of quantization uncertainty.
-        // Shrink a one-point calibration by half, a two-point one by a third. Later
-        // forward validation takes over once it can judge this model and activity mix.
-        let gain = weights.count < 3 && weeklyPoints > 0 ? weeklyPoints / (weeklyPoints + 1) : 1
+        if rates.intervals == 1 && weeklyPoints == 0 { return .unavailable }
+        let gain = weights.count < 3 && weeklyPoints > 0 ? rates.weeklyGain : 1
         let modelled = beforeLatest.total * rate
         let extrapolated = (pending.total - beforeLatest.total) * rate
-        guard extrapolated <= min(5, 2 * rates.largestChange) else { return nil }
-        // The center of a quantization band follows small amounts of visible work.
-        // Near its edge, additional tokens provide diminishing evidence. A single
-        // observed step cannot establish that the next integer boundary was crossed.
-        func withinReadingBand(_ progress: Double) -> Double {
-            let excess = max(0, progress - 0.25)
-            return min(progress, 0.25) + excess / (1 + 4 * excess)
-        }
+        guard extrapolated <= min(5, 2 * rates.largestChange) else { return .unavailable }
         let spent: Double
-        if weekly, weeklyPoints > 0, weights.count < 3 {
-            guard modelled <= 2 else { return nil }
-            spent = withinReadingBand((modelled + extrapolated) * gain)
+        if weekly {
+            // An unchanged integer is consistent with progress toward the next observed
+            // step. Interpolate in work units; keep the confirmed part inside that step.
+            // Only work after the observation can carry the estimate past the next integer.
+            if weights.count < 3 && modelled > 2 { return .unavailable }
+            let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
+            if weeklyPoints > 0 && weights.count < 3 {
+                // Do not cross an unobserved boundary on early evidence. An identical read
+                // must not make the estimate rebound when it confirms the same batch of work.
+                spent = min(0.9, (modelled + after) * gain)
+            } else {
+                spent = min(0.9 * weights.work, modelled * gain) + after * gain
+            }
         } else {
-            let confirmed = weekly ? withinReadingBand(modelled) : min(0.49, modelled)
+            let confirmed = min(0.49, modelled)
             let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
             spent = confirmed + after
         }
-        guard spent >= 0.05 else { return nil }
+        guard spent >= 0.05 || (weekly && weeklyPoints >= 1) else { return .unavailable }
         let validUntil = min(reset, latest.date.addingTimeInterval(7_200), pending.provisionalUntil ?? .distantFuture)
-        guard now < validUntil else { return nil }
-        return Self(remaining: max(0, 100 - latest.used - spent), anchor: anchor.date, lastWork: lastWork,
+        guard now < validUntil else { return .unavailable }
+        return .estimated(Self(remaining: max(0, 100 - latest.used - spent), anchor: anchor.date, lastWork: lastWork,
                     intervals: rates.intervals, requests: pending.requests, validUntil: validUntil,
                     validationIntervals: weights.count, recentWeight: weights.recent, workWeight: weights.work,
-                    weeklyCalibrationPoints: weeklyPoints)
+                    weeklyCalibrationPoints: weeklyPoints))
     }
 }

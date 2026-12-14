@@ -7,28 +7,71 @@ struct RequestTable: NSViewRepresentable {
     @Binding var selection: String?
     @Binding var sortOrder: [KeyPathComparator<FeedItem>]
     let fileForSession: (String) -> String?
-    let cache: NativeTableCache<Coordinator>
+    let scrollPosition: ScrollPosition
     @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
 
     init(rows: [FeedItem], selection: Binding<String?>, sortOrder: Binding<[KeyPathComparator<FeedItem>]>,
-         cache: NativeTableCache<Coordinator>, fileForSession: @escaping (String) -> String?) {
-        self.cache = cache
+         scrollPosition: ScrollPosition, fileForSession: @escaping (String) -> String?) {
+        self.scrollPosition = scrollPosition
         self.rows = rows
         self._selection = selection
         self._sortOrder = sortOrder
         self.fileForSession = fileForSession
     }
 
-    func makeCoordinator() -> Coordinator { cache.coordinator { Coordinator(defaults: settings.defaults) } }
+    /// Only the offset crosses a real remount. Two overlapping SwiftUI lifetimes
+    /// must never take an NSScrollView or a delegate away from one another.
+    @MainActor final class ScrollPosition {
+        private weak var current: Scroll?
+        private var origin = CGPoint.zero
 
-    func makeNSView(context: Context) -> NSView {
-        cache.mount { Self.makeScroll(coordinator: context.coordinator) }
+        func attach(_ scroll: Scroll) {
+            if let current { origin = current.savedOrigin }
+            current = scroll
+            if origin != .zero { scroll.pendingOrigin = origin }
+        }
+
+        func detach(_ scroll: Scroll) {
+            guard current === scroll else { return }
+            origin = scroll.savedOrigin
+            current = nil
+        }
     }
 
-    static func makeScroll(coordinator: Coordinator) -> NSScrollView {
-        let scroll = NSScrollView()
+    final class Scroll: NSScrollView {
+        fileprivate var pendingOrigin: CGPoint?
+        fileprivate var savedOrigin: CGPoint { pendingOrigin ?? contentView.bounds.origin }
+
+        override func layout() {
+            super.layout()
+            guard let pendingOrigin, !contentView.bounds.isEmpty,
+                  let table = documentView as? NSTableView, table.numberOfRows > 0,
+                  !table.bounds.isEmpty else { return }
+            self.pendingOrigin = nil
+            var proposed = contentView.bounds
+            proposed.origin = pendingOrigin
+            contentView.scroll(to: contentView.constrainBoundsRect(proposed).origin)
+            reflectScrolledClipView(contentView)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(defaults: settings.defaults) }
+
+    func makeNSView(context: Context) -> Scroll {
+        let scroll = Self.makeScroll(coordinator: context.coordinator)
+        context.coordinator.position = scrollPosition
+        scrollPosition.attach(scroll)
+        return scroll
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Scroll, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    static func makeScroll(coordinator: Coordinator) -> Scroll {
+        let scroll = Scroll()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -46,8 +89,8 @@ struct RequestTable: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ container: NSView, context: Context) {
-        guard let scroll = container.subviews.first as? NSScrollView, let table = scroll.documentView as? RowsView else { return }
+    func updateNSView(_ scroll: Scroll, context: Context) {
+        guard let table = scroll.documentView as? RowsView else { return }
         let coordinator = context.coordinator
         coordinator.setSelection = { [_selection] in _selection.wrappedValue = $0 }
         coordinator.setOrder = { [_sortOrder] in _sortOrder.wrappedValue = $0 }
@@ -57,13 +100,11 @@ struct RequestTable: NSViewRepresentable {
                            animate: !reduced && !disabled)
     }
 
-    static func dismantleNSView(_ container: NSView, coordinator: Coordinator) {
-        // A replacement may already have claimed the cached table. Keep its bindings in that case.
-        guard let scroll = container.subviews.first as? NSScrollView else { return }
+    static func dismantleNSView(_ scroll: Scroll, coordinator: Coordinator) {
+        coordinator.position?.detach(scroll)
         coordinator.setSelection = nil
         coordinator.setOrder = nil
         coordinator.fileForSession = nil
-        scroll.removeFromSuperview()
     }
 
     struct Style: Equatable {
@@ -128,6 +169,8 @@ struct RequestTable: NSViewRepresentable {
         private let columns: NativeTableColumns
         private var rows: [FeedItem] = []
         private var style: Style?
+        private var appliedOrder: [KeyPathComparator<FeedItem>]?
+        weak var position: ScrollPosition?
         private var syncing = false
         var setSelection: ((String?) -> Void)?
         var setOrder: (([KeyPathComparator<FeedItem>]) -> Void)?
@@ -142,10 +185,20 @@ struct RequestTable: NSViewRepresentable {
             table.rowMenu = { [weak self] row in self?.menu(forRow: row) }
             table.delegate = self
             table.dataSource = self
+            table.target = self
+            table.action = #selector(activateRow(_:))
         }
 
         func update(_ table: NSTableView, rows: [FeedItem], selected: String?, order: [KeyPathComparator<FeedItem>],
                     style: Style, animate: Bool) {
+            // The default first page is prepared once per ledger revision. SwiftUI
+            // can ask for it again while the surrounding toolbar or inspector changes.
+            let nativeSelection = self.rows.indices.contains(table.selectedRow) ? self.rows[table.selectedRow].id : nil
+            if self.style == style, appliedOrder == order, nativeSelection == selected,
+               self.rows.count == rows.count, table.numberOfRows == rows.count,
+               rows.withUnsafeBufferPointer({ incoming in
+                   self.rows.withUnsafeBufferPointer { $0.baseAddress == incoming.baseAddress }
+               }) { return }
             syncing = true
             defer { syncing = false }
             let descriptors = order.compactMap { original -> NSSortDescriptor? in
@@ -155,6 +208,7 @@ struct RequestTable: NSViewRepresentable {
                 return NSSortDescriptor(key: field.id, ascending: original.order == .forward)
             }
             if descriptors != table.sortDescriptors { table.sortDescriptors = descriptors }
+            appliedOrder = order
             let sameRows = rows.elementsEqual(self.rows) { $0.id == $1.id }
             let old = self.rows, oldStyle = self.style
             self.rows = rows
@@ -183,6 +237,13 @@ struct RequestTable: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
+        // Selection notifications omit another click on the same row after its inspector closed.
+        @objc private func activateRow(_ table: NSTableView) {
+            let index = table.clickedRow
+            guard rows.indices.contains(index), table.selectedRow == index else { return }
+            setSelection?(rows[index].id)
+        }
+
         func tableViewSelectionDidChange(_ note: Notification) {
             guard !syncing, let index = columns.table?.selectedRow else { return }
             setSelection?(rows.indices.contains(index) ? rows[index].id : nil)
@@ -190,6 +251,7 @@ struct RequestTable: NSViewRepresentable {
 
         func tableView(_ table: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
             guard !syncing else { return }
+            appliedOrder = nil
             let order = table.sortDescriptors.compactMap { d -> KeyPathComparator<FeedItem>? in
                 guard let id = d.key, var cmp = Field.byID[id]?.comparator else { return nil }
                 cmp.order = d.ascending ? .forward : .reverse

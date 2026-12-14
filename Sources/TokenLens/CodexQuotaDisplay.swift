@@ -24,8 +24,14 @@ struct CodexQuotaDisplay: Equatable {
         /// A repeated integer log has no new fractional precision. Keep displaying the
         /// last fit while its replacement is computed, even if its timestamp changes.
         func allowsForecast(from old: Self, anchor: Date?) -> Bool {
-            guard sameCycle(as: old, anchor: anchor), lastDirect == old.lastDirect,
+            guard sameCycle(as: old, anchor: anchor),
                   window.usedPercent == old.window.usedPercent else { return false }
+            // Both sources report whole points. A newer observation of the same weekly
+            // integer cannot resolve tenths that were inferred from confirmed local work.
+            if account != nil, pool == "codex", window.minutes == 10_080,
+               window.usedPercent.rounded() == window.usedPercent, observed >= old.observed,
+               direct || lastDirect == old.lastDirect { return true }
+            guard lastDirect == old.lastDirect else { return false }
             if observed == old.observed { return direct == old.direct }
             return observed > old.observed && !direct && window.usedPercent.rounded() == window.usedPercent
         }
@@ -52,6 +58,10 @@ struct CodexQuotaDisplay: Equatable {
 
     func receiving(_ next: Reading, at now: Date) -> Self {
         let sameCycle = next.sameCycle(as: reading, anchor: resetAnchor)
+        // The full ledger can briefly lag the live tail it replaces. An older
+        // observation in this same verified cycle cannot revise a newer measurement.
+        if sameCycle, next.account != nil, next.pool == "codex", next.window.minutes == 10_080, !reading.window.expired(at: now),
+           next.observed < reading.observed { return self }
         let accepted = Self(accepting: next, anchor: sameCycle ? resetAnchor : next.window.resetsAt)
         guard sameCycle, next.account != nil, next.lastDirect == reading.lastDirect,
               !reading.window.expired(at: now), !next.window.expired(at: now),

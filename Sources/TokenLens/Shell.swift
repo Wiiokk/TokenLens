@@ -47,19 +47,22 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
 
 struct RangePicker: View {
     @Environment(UsageStore.self) private var store
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var editing = false
 
     var body: some View {
-        RangeSegments(range: store.range) { range in
+        let glass = !reduceTransparency && (settings?.glassPanels ?? true)
+        RangeSegments(range: store.range, glass: glass) { range in
             if range == .custom { editing = true }
             else { store.select(range) }
         }
         // Keep SwiftUI and the native tabs at the same size on first attachment and selection.
         .controlSize(.extraLarge)
         .fixedSize()
-        // The native tabs supply the vertical inset. Center the glass ends around the end tabs.
-        .padding(.horizontal, 1.5)
-        .lensSurface(in: Capsule())
+        .background {
+            if !glass { Color.clear.lensSurface(in: Capsule()) }
+        }
         .popover(isPresented: $editing, arrowEdge: .bottom) { CustomPeriodEditor(period: store.customPeriod) }
     }
 }
@@ -67,20 +70,82 @@ struct RangePicker: View {
 /// A target/action control also reports clicks on the already-selected custom range.
 private struct RangeSegments: NSViewRepresentable {
     let range: TimeRange
+    let glass: Bool
     let activate: (TimeRange) -> Void
 
-    func makeNSView(context: Context) -> NativeRangeSegments {
-        let control = NativeRangeSegments.make()
-        control.apply(range, activate: activate)
-        return control
+    func makeNSView(context: Context) -> ToolbarRangeView {
+        ToolbarRangeView()
     }
 
-    func updateNSView(_ control: NativeRangeSegments, context: Context) {
-        control.apply(range, activate: activate)
+    func updateNSView(_ bar: ToolbarRangeView, context: Context) {
+        bar.setGlassEnabled(glass)
+        bar.control.apply(range, activate: activate)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NativeRangeSegments, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ToolbarRangeView, context: Context) -> CGSize? {
         nsView.intrinsicContentSize
+    }
+}
+
+/// AppKit places the entire capsule as one toolbar view. The glass surface and
+/// native labels share a coordinate space throughout a window toolbar update.
+final class ToolbarRangeView: NSView {
+    let control: NativeRangeSegments
+    let glass = NSGlassEffectView()
+    private let labels = NSView()
+
+    init() {
+        let segments = NativeRangeSegments.make()
+        control = segments
+        let nativeSize = segments.intrinsicContentSize
+        super.init(frame: NSRect(x: 0, y: 0, width: nativeSize.width + 3, height: nativeSize.height))
+        glass.frame = bounds
+        glass.cornerRadius = bounds.height / 2
+        addSubview(glass)
+        labels.frame = bounds
+        labels.autoresizingMask = [.width, .height]
+        segments.frame = bounds.insetBy(dx: 1.5, dy: 0)
+        labels.addSubview(segments)
+        // AppKit composites its contentView above the glass sampling layer.
+        glass.contentView = labels
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        let size = control.intrinsicContentSize
+        return NSSize(width: size.width + 3, height: size.height)
+    }
+
+    func setGlassEnabled(_ enabled: Bool) {
+        guard enabled != (glass.contentView === labels) else { return }
+        let wasFocused = window?.firstResponder === control
+        if enabled {
+            labels.removeFromSuperview()
+            glass.contentView = labels
+            glass.isHidden = false
+        } else {
+            glass.contentView = nil
+            glass.isHidden = true
+            addSubview(labels)
+        }
+        layoutRange()
+        if wasFocused { window?.makeFirstResponder(control) }
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        layoutRange()
+    }
+
+    private func layoutRange() {
+        // A toolbar can probe a zero-width view before assigning its final size.
+        // Compute both frames from the new bounds; autoresizing the collapsed
+        // control would accumulate the two 1.5 pt end insets on the next pass.
+        glass.frame = bounds
+        if glass.isHidden { labels.frame = bounds } else { labels.setFrameSize(bounds.size) }
+        control.frame = NSRect(x: labels.bounds.minX + 1.5, y: labels.bounds.minY,
+                               width: max(0, labels.bounds.width - 3), height: labels.bounds.height)
     }
 }
 
@@ -175,7 +240,8 @@ struct NavigationAnalysisLoad {
     let detail: Detail?
 
     init(page: Page, generation: Int, recordsGeneration: Int) {
-        records = page == .requests || page == .flow ? generation : nil
+        let needsRecords = page == .requests || page == .flow
+        records = needsRecords && recordsGeneration != generation ? generation : nil
         switch page {
         case .flow where recordsGeneration == generation:
             detail = Detail(page: .flow, generation: generation)
@@ -188,6 +254,20 @@ struct NavigationAnalysisLoad {
 }
 
 struct RootView: View {
+    let navigation: PageNavigation
+
+    var body: some View {
+        // The range is global to this window. Changing sidebar selections, showing
+        // a detail pane or refreshing the export menu need not replace its toolbar item.
+        DashboardDocument(navigation: navigation)
+            .toolbar {
+                ToolbarItem(id: "tokenlens.range", placement: .principal) { RangePicker() }
+                    .sharedBackgroundVisibility(.hidden)
+            }
+    }
+}
+
+private struct DashboardDocument: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -201,11 +281,11 @@ struct RootView: View {
     @ViewState private var refreshPulse = 0
     @ViewState private var showWeeklyReport = false
     @ViewState private var usesShortSubtitle = true
-    @ViewState private var recentRequestID: String?
+    @ViewState private var pendingRequest: FeedItem?
     @ViewState private var requestQuery = RequestLogQuery()
     @ViewState private var requestResult = RequestLogResult()
     @ViewState private var requestBrowser = RequestBrowserState()
-    @ViewState private var requestTable = NativeTableCache<RequestTable.Coordinator>()
+    @ViewState private var requestScroll = RequestTable.ScrollPosition()
     @ViewState private var modelTable = NativeTableCache<ModelTable.Coordinator>()
     @ViewState private var sessionFilter = SessionLogFilter()
     @ViewState private var sessionBrowser = SessionBrowserState()
@@ -215,18 +295,27 @@ struct RootView: View {
     var body: some View {
         let visit = navigation.visit
         let load = NavigationAnalysisLoad(page: page, generation: store.analysisGeneration,
-                                          recordsGeneration: page == .flow ? store.recordsGeneration : -1)
+                                          recordsGeneration: page == .requests || page == .flow ? store.recordsGeneration : -1)
         NavigationSplitView {
             Sidebar(page: pageBinding)
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
         } detail: {
-            // The split view owns the viewport; a wide table or segmented picker must not resize the window.
+            // Bound the request/session split to the document. Opening details can resize
+            // the list but must never renegotiate the sidebar, toolbar or window frame.
             GeometryReader { bounds in
                 NavigationInputGate(navigation: navigation, content:
-                    NavigationSurface(selection: page, visit: visit, ready: destinationReady) {
-                        detail
-                    })
-                    .frame(width: bounds.size.width, height: bounds.size.height, alignment: .topLeading)
+                    HSplitView {
+                        NavigationSurface(selection: page, visit: visit, ready: destinationReady, fillsViewport: true) {
+                            detail
+                        }
+                        .frame(minWidth: min(360, bounds.size.width), maxWidth: .infinity, maxHeight: .infinity)
+                        .layoutPriority(1)
+                        if showsDetailPanel {
+                            detailPanel
+                        }
+                    }
+                )
+                .frame(width: bounds.size.width, height: bounds.size.height)
             }
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
@@ -235,11 +324,6 @@ struct RootView: View {
             .onGeometryChange(for: Bool.self) { proxy in
                 proxy.size.width < 900
             } action: { usesShortSubtitle = $0 }
-        }
-        // AppKit sizes the inspector alongside the split view. Its host must never
-        // become a child of the translated page or inherit the table's intrinsic width.
-        .inspector(isPresented: inspectorPresented) {
-            inspectorContent.background(WindowBackdrop())
         }
         .task(id: load.records) {
             if load.records != nil { await store.prepareAnalysis(for: .requests) }
@@ -259,8 +343,8 @@ struct RootView: View {
         .fontDesign(settings.codeFont ? .monospaced : .default)
         .id(settings.codeFont)
         .preferredColorScheme(settings.theme.scheme)
-        .onChange(of: page) { _, destination in
-            if destination != .requests { recentRequestID = nil }
+        .onChange(of: pendingRequest != nil && navigation.selected != .requests) { _, cancelled in
+            if cancelled { pendingRequest = nil }
         }
         .lensSheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
         .environment(\.motionDisabled, motionDisabled || lowPower)
@@ -276,20 +360,48 @@ struct RootView: View {
         }
     }
 
-    private var inspectorPresented: Binding<Bool> {
-        Binding(get: {
-            switch page {
-            case .requests: requestBrowser.showInspector
-            case .sessions: sessionBrowser.showInspector
-            default: false
+    private var showsDetailPanel: Bool {
+        switch page {
+        case .requests: pendingRequest != nil || requestBrowser.showInspector
+        case .sessions: sessionBrowser.showInspector
+        default: false
+        }
+    }
+
+    private func closeDetailPanel() {
+        switch page {
+        case .requests:
+            pendingRequest = nil
+            requestBrowser.showInspector = false
+        case .sessions: sessionBrowser.showInspector = false
+        default: break
+        }
+    }
+
+    private var detailPanel: some View {
+        let isRequest = page == .requests
+        let title = isRequest ? "请求详情" : "会话详情"
+        return VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                Button(action: closeDetailPanel) {
+                    Image(systemName: "sidebar.trailing")
+                }
+                .accessibilityLabel("收起" + title)
+                .help("收起" + title)
+                .keyboardShortcut(.cancelAction)
+                .controlSize(.small)
             }
-        }, set: { shown in
-            switch page {
-            case .requests: requestBrowser.showInspector = shown
-            case .sessions: sessionBrowser.showInspector = shown
-            default: break
-            }
-        })
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            Divider()
+            inspectorContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+        .frame(minWidth: isRequest ? 240 : 280, idealWidth: isRequest ? 290 : 320,
+               maxWidth: isRequest ? 460 : 420)
     }
 
     @ViewBuilder private var inspectorContent: some View {
@@ -297,8 +409,8 @@ struct RootView: View {
             let visible = requestQuery == RequestLogQuery() ? store.exploration.newestRequests : requestResult
             let currentScope = visible.query == requestQuery && visible.scope == store.exploration.newestRequests.scope
             Group {
-                if currentScope, let id = requestBrowser.selection,
-                   let row = visible.page(requestBrowser.page).first(where: { $0.id == id }) {
+                let selection = currentScope ? visible.page(requestBrowser.page).first { $0.id == requestBrowser.selection } : nil
+                if let row = pendingRequest ?? selection {
                     RequestInspector(item: row, sessionTitle: store.sessionTitle(row.sessionId),
                                      file: store.filePath(for: row.sessionId))
                 } else {
@@ -306,7 +418,6 @@ struct RootView: View {
                                            description: Text("选中后可查看这次响应调用了哪些工具、为何停止、费用如何构成。"))
                 }
             }
-            .inspectorColumnWidth(min: 240, ideal: 290, max: 460)
         } else if page == .sessions {
             let scope = SessionListQuery(filter: sessionFilter, interval: store.snapshot.interval,
                                          vendor: store.snapshot.vendor, client: store.snapshot.client,
@@ -320,7 +431,6 @@ struct RootView: View {
                                            description: Text("在列表中选中会话即可查看请求明细。"))
                 }
             }
-            .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
     }
 
@@ -353,14 +463,8 @@ struct RootView: View {
     @ViewBuilder private var pageContent: some View {
         switch page {
         case .overview, .requests, .trends:
-            if page == .requests && requestBrowser.showInspector {
-                // The native table and its inspector participate in a single
-                // accessibility/focus tree as AppKit resizes both split panes.
-                // RequestTable's window cache keeps the table and its scroll position.
-                frequentPage
-            } else {
-                FrequentPageHost(page: page) { frequentPage }
-            }
+            let route = page
+            FrequentPageHost(page: route) { frequentPage(route) }
         case .flow:
             if store.flowsGeneration < 0 { ProgressView("正在整理用量流向…") }
             else { FlowPage() }
@@ -376,19 +480,19 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private var frequentPage: some View {
-        switch page {
+    @ViewBuilder private func frequentPage(_ route: Page) -> some View {
+        switch route {
         case .overview:
             OverviewPage(page: pageBinding, showWeeklyReport: $showWeeklyReport) { row in
                 let range = store.snapshot.interval
                 if row.date < range.start || row.date >= range.end { store.select(.all) }
                 requestQuery = RequestLogQuery()
-                recentRequestID = row.id
+                pendingRequest = row
                 navigation.select(.requests)
             }
         case .requests:
             if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
-            else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser, tableCache: requestTable) }
+            else { RequestsPage(query: $requestQuery, result: $requestResult, pendingRequest: $pendingRequest, browser: $requestBrowser, scrollPosition: requestScroll) }
         case .trends: TrendsPage()
         default: EmptyView()
         }
@@ -408,11 +512,6 @@ struct RootView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(id: "tokenlens.range", placement: .principal) {
-            RangePicker()
-        }
-        .sharedBackgroundVisibility(.hidden)
-
         ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
             Menu {
                 Picker("来源", selection: Binding(

@@ -11,26 +11,47 @@ struct RequestTableTests {
         let suite = "local.tokenlens.tests.request-mount." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let cache = NativeTableCache<RequestTable.Coordinator>()
-        let coordinator = cache.coordinator { RequestTable.Coordinator(defaults: defaults) }
-        let first = cache.mount { RequestTable.makeScroll(coordinator: coordinator) }
-        let current = cache.mount { RequestTable.makeScroll(coordinator: coordinator) }
-        let scroll = try #require(current.subviews.first as? NSScrollView)
+        let position = RequestTable.ScrollPosition()
+        let old = RequestTable.Coordinator(defaults: defaults)
+        let new = RequestTable.Coordinator(defaults: defaults)
+        let first = RequestTable.makeScroll(coordinator: old)
+        let current = RequestTable.makeScroll(coordinator: new)
+        old.position = position
+        new.position = position
+        let rows = (0..<100).map { index in
+            UsageStore.feedItem(UsageTests().event(input: index), index: index, cost: .unknown, saved: 0)
+        }
+        let oldTable = try #require(first.documentView as? RequestTable.RowsView)
+        let newTable = try #require(current.documentView as? RequestTable.RowsView)
+        let style = RequestTable.Style(mono: true, units: .chinese, currency: .cny)
+        first.frame.size = CGSize(width: 450, height: 200)
+        position.attach(first)
+        old.update(oldTable, rows: rows, selected: nil, order: RequestLogQuery.newestOrder, style: style, animate: false)
+        oldTable.scrollRowToVisible(35)
+        let origin = first.documentVisibleRect.origin
+        #expect(origin.y > 0)
+        position.attach(current)
+        let mounted = NSView()
+        mounted.addSubview(current)
+        current.frame.size = first.frame.size
+        new.update(newTable, rows: rows, selected: nil, order: RequestLogQuery.newestOrder, style: style, animate: false)
+        current.layoutSubtreeIfNeeded()
+        #expect(current.documentVisibleRect.origin == origin)
         var selection: String?
         var sort: [KeyPathComparator<FeedItem>] = []
-        coordinator.setSelection = { selection = $0 }
-        coordinator.setOrder = { sort = $0 }
-        coordinator.fileForSession = { "/tmp/\($0).jsonl" }
+        new.setSelection = { selection = $0 }
+        new.setOrder = { sort = $0 }
+        new.fileForSession = { "/tmp/\($0).jsonl" }
 
-        RequestTable.dismantleNSView(first, coordinator: coordinator)
-        coordinator.setSelection?("new-request")
-        coordinator.setOrder?(RequestLogQuery.newestOrder)
-        #expect(scroll.superview === current && selection == "new-request")
-        #expect(sort == RequestLogQuery.newestOrder && coordinator.fileForSession?("new") == "/tmp/new.jsonl")
+        RequestTable.dismantleNSView(first, coordinator: old)
+        new.setSelection?("new-request")
+        new.setOrder?(RequestLogQuery.newestOrder)
+        #expect(first.documentView !== current.documentView)
+        #expect(current.superview === mounted && selection == "new-request")
+        #expect(sort == RequestLogQuery.newestOrder && new.fileForSession?("new") == "/tmp/new.jsonl")
 
-        RequestTable.dismantleNSView(current, coordinator: coordinator)
-        #expect(scroll.superview == nil && coordinator.fileForSession == nil)
-        #expect(coordinator.setOrder == nil && coordinator.setSelection == nil)
+        RequestTable.dismantleNSView(current, coordinator: new)
+        #expect(new.fileForSession == nil && new.setOrder == nil && new.setSelection == nil)
     }
 
     @MainActor @Test func savedColumnsRestoreFirstOccurrenceAndAppendNewFieldsOnce() throws {

@@ -21,11 +21,13 @@ struct CodexQuotaForecast: Equatable, Sendable {
     let pointsPerSecond: Double?
     let trace: [Point]
     var estimate: CodexQuotaEstimate?
+    var atMeasurement = false
 
     static let empty = Self(sampleCount: 0, duration: 0, pointsPerSecond: nil, trace: [])
 
     static func build(report: ReportedQuota, window: CodexQuota.Window, root: String,
-                      readings: [QuotaReading], work: [CodexQuotaWork] = [], at now: Date = .now) -> Self {
+                      readings: [QuotaReading], work: [CodexQuotaWork] = [], at now: Date = .now,
+                      accountSnapshot: CodexQuota? = nil) -> Self {
         let snapshot = report.snapshot
         guard let account = snapshot.accountKey, let reset = window.resetsAt,
               let minutes = window.minutes, minutes > 0,
@@ -40,6 +42,12 @@ struct CodexQuotaForecast: Equatable, Sendable {
         var points: [Point] = []
         var lastWasDirect = false
         var ambiguous = false
+        let official = report.direct ? snapshot : accountSnapshot
+        let weeklyAnchor = minutes == 10_080 && report.id == "codex" && official?.accountKey == account
+            && official.map { $0.observedAt <= snapshot.observedAt } == true
+            && official?.pool == .codex && official?.windows.contains(where: {
+                $0.id == window.id && $0.minutes == minutes && CodexQuota.Window.sameReset($0.resetsAt, reset)
+            }) == true
         for (i, row) in readings[first...].enumerated() {
             if i.isMultiple(of: 256), Task.isCancelled { return .empty }
             if row.date >= snapshot.observedAt { break }
@@ -47,7 +55,12 @@ struct CodexQuotaForecast: Equatable, Sendable {
                   row.window == window.id, row.minutes == minutes else { continue }
             // Concurrent Codex writers can report the same cycle boundary one second apart.
             // Compare each value to the active reset, never chain adjacent tolerances.
-            guard CodexQuota.Window.sameReset(row.reset, reset), row.used.isFinite, (0...100).contains(row.used) else {
+            // Discard a countdown writer's jittered timestamps while preserving the
+            // surrounding calibration. Direct corrections and unverified cycles still reset it.
+            let matchesReset = CodexQuota.Window.sameReset(row.reset, reset)
+            if !matchesReset, weeklyAnchor, row.direct != true,
+               CodexQuota.Window.matchesWeeklyAccountReset(row.reset, reset, at: row.date) { continue }
+            guard matchesReset, row.used.isFinite, (0...100).contains(row.used) else {
                 points.removeAll(keepingCapacity: true)
                 ambiguous = false
                 continue
@@ -71,7 +84,9 @@ struct CodexQuotaForecast: Equatable, Sendable {
             points.removeAll(keepingCapacity: true)
         }
         points.append(Point(date: snapshot.observedAt, used: window.usedPercent, direct: report.direct))
-        let estimate = report.id == "codex" ? CodexQuotaEstimate.fit(points: points, work: work, reset: reset, now: now, weekly: minutes == 10_080) : nil
+        let fit: CodexQuotaEstimate.Fit = report.id == "codex"
+            ? CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: now, weekly: minutes == 10_080)
+            : .unavailable
         let cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
         let index = points.partitioningIndex { $0.date >= cutoff }
         points = paceObservations(points[index...])
@@ -84,7 +99,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         let step = max(1, (points.count - 1 + 14) / 15)
         var trace = stride(from: 0, to: points.count - 1, by: step).map { points[$0] }
         trace.append(points[points.count - 1])
-        return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, estimate: estimate)
+        return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, estimate: fit.estimate, atMeasurement: fit == .atMeasurement)
     }
 
     /// Parallel conversations sometimes briefly alternate between adjacent integer readings.

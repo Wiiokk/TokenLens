@@ -16,6 +16,8 @@ struct LedgerPricingTests {
             NavigationAnalysisLoad(page: page, generation: generation, recordsGeneration: records)
         }
         #expect(load(.requests).records == 12 && load(.requests).records == load(.flow).records)
+        #expect(load(.requests, records: 12).records == nil)
+        #expect(load(.flow, records: 12).records == nil)
         #expect(load(.flow).detail == nil)
         #expect(load(.flow, records: 12).detail == .init(page: .flow, generation: 12))
         #expect(load(.flow, generation: 13, records: 12).detail == nil)

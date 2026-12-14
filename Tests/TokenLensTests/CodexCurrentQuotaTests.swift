@@ -103,18 +103,22 @@ struct CodexCurrentQuotaTests {
             #expect(result.intervals == 1 && result.weeklyCalibrationPoints == 1 && result.validationIntervals == 0)
             return QuotaNumberPlaces(measured: 69, estimate: result, locale: Locale(identifier: "en_US")).label
         }
-        #expect(displayed == ["≈68.9%", "≈68.8%", "≈68.7%"])
+        #expect(displayed == ["≈68.9%", "≈68.8%", "≈68.6%"])
         let two = first + [point(20, 32)]
         let secondBlock = [row(12), row(15), row(19)]
         let stronger = try fraction(two, work + secondBlock + [row(21, 60)], 21)
         #expect(stronger.weeklyCalibrationPoints == 2)
-        #expect(68 - stronger.remaining > 0.1 && 68 - stronger.remaining < 0.2)
+        #expect(abs(68 - stronger.remaining - 0.2) < 0.00001)
 
         let repeated = first + [point(14, 31)]
         let constrained = try fraction(repeated, work + later, 14)
-        #expect(69 - constrained.remaining > 0.1 && 69 - constrained.remaining < 0.4)
+        #expect(abs(69 - constrained.remaining - 0.4) < 0.00001)
         #expect(try fraction(repeated, work + later, 15).remaining == constrained.remaining)
-        #expect(CodexQuotaEstimate.fit(points: first + [point(14, 31, direct: true)], work: work + later,
+        #expect(try fraction(first + [point(14, 31, direct: true)], work + later, 14).remaining == constrained.remaining)
+        var inFlight = row(15, 500)
+        inFlight.provisional = true
+        #expect(try fraction(repeated, work + later + [inFlight], 15).remaining == constrained.remaining)
+        #expect(CodexQuotaEstimate.fit(points: first + [point(14, 31.25, direct: true)], work: work + later,
                                        reset: cycle, now: point(14, 31).date, weekly: true) == nil)
     }
 
@@ -134,6 +138,26 @@ struct CodexCurrentQuotaTests {
         #expect(early(calibrated + [row(11, 1000)], 11, points + [point(11, 31)]) == nil)
         #expect(early(calibrated + [row(12)], 12, points + [point(11, 27, direct: true)]) == nil)
         #expect(early(calibrated + [row(420)], 420, points + [point(419, 31)]) == nil)
+    }
+
+    @Test func directCorroborationOfALowerLogStartsTheSameWeeklyCalibrationAsADirectCorrection() {
+        let reset = start.addingTimeInterval(604_800)
+        let history = [point(0, 30), point(10, 31), point(20, 32)]
+        let training = [row(2), row(5), row(9), row(12), row(15), row(19)]
+        let correction = point(23, 31, direct: true)
+        for before in [history, history + [point(21, 31)]] {
+            let corrected = before + [correction]
+            #expect(CodexQuotaEstimate.evaluate(points: corrected, work: training + [row(21), row(24)],
+                                                  reset: reset, now: point(25, 0).date, weekly: true) == .unavailable)
+        }
+        #expect(CodexQuotaEstimate.evaluate(points: history, work: training, reset: reset,
+                                            now: point(20, 0).date, weekly: true) == .atMeasurement)
+        let burst = training + [row(21, 450)]
+        let at = point(22, 0).date
+        let predicted = CodexQuotaEstimate.fit(points: history, work: burst, reset: reset, now: at, weekly: true)
+        #expect(predicted?.remaining == 67.1)
+        let unchanged = history + [point(22, 32, direct: true)]
+        #expect(CodexQuotaEstimate.fit(points: unchanged, work: burst, reset: reset, now: at, weekly: true)?.remaining == predicted?.remaining)
     }
 
     @Test func repeatedIntegerLogsLeaveBoundedFractionalResolutionAndUnknownWorkIsNotCharged() throws {

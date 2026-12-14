@@ -10,7 +10,7 @@ struct CodexQuotaOutlook: View {
     var explainsForecast = true
     @Environment(UsageStore.self) private var store
     @ViewState private var display: CodexQuotaDisplay?
-    @ViewState private var prepared: (reading: CodexQuotaDisplay.Reading, resetAnchor: Date?, forecast: CodexQuotaForecast)?
+    @ViewState private var prepared: (reading: CodexQuotaDisplay.Reading, resetAnchor: Date?, revision: Int, forecast: CodexQuotaForecast)?
 
     private struct Revision: Equatable {
         let reading: CodexQuotaDisplay.Reading
@@ -21,7 +21,9 @@ struct CodexQuotaOutlook: View {
     var body: some View {
         let snapshot = report.snapshot
         let direct = store.currentAccountLimits
-        let lastDirect = direct?.buckets.first(where: { $0.id == report.id })?.snapshot.observedAt
+        let accountSnapshot = direct?.buckets.first(where: { $0.id == report.id })?.snapshot
+        let lastDirect = accountSnapshot?.observedAt
+        let window = snapshot.anchoredWeeklyWindow(self.window, accountSnapshot: accountSnapshot)
         let input = CodexQuotaDisplay.Reading(root: store.quotaRoot, account: snapshot.accountKey, pool: report.id,
                                               window: window, observed: snapshot.observedAt,
                                               direct: report.direct, lastDirect: lastDirect)
@@ -35,11 +37,19 @@ struct CodexQuotaOutlook: View {
                 let forecast = prepared.flatMap {
                     visible.allowsForecast(from: $0.reading, anchor: $0.resetAnchor) ? $0.forecast : nil
                 } ?? .empty
+                let newMeasuredStep = prepared.map {
+                    visible.sameCycle(as: $0.reading, anchor: $0.resetAnchor)
+                        && visible.observed >= $0.reading.observed
+                        && visible.window.usedPercent > $0.reading.window.usedPercent
+                        && $0.forecast.estimate?.showsFractionalRemaining == true
+                } ?? false
                 let estimate = forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf)
                 let projection = forecast.projection(window: visible.window, observed: visible.observed, now: asOf,
                                                      remainingEstimate: estimate?.remaining)
                 VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
+                                    separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
+                                    atMeasurement: forecast.atMeasurement || newMeasuredStep,
                                     compact: compact, showDetails: expanded)
                     content(forecast, projection, at: asOf)
                     if expanded && explainsForecast {
@@ -59,7 +69,7 @@ struct CodexQuotaOutlook: View {
         }
         .onChange(of: next, initial: true) {
             display = next
-            if let prior = prepared, !visible.allowsForecast(from: prior.reading, anchor: prior.resetAnchor) {
+            if let prior = prepared, !visible.sameCycle(as: prior.reading, anchor: prior.resetAnchor) {
                 prepared = nil
             }
         }
@@ -70,18 +80,22 @@ struct CodexQuotaOutlook: View {
             display = current.receiving(pending.reading, at: max(until, .now))
         }
         .task(id: key) {
-            guard !key.holding, !window.expired(at: asOf), window.resetsAt != nil else { return }
+            guard !key.holding, input == visible, !window.expired(at: asOf), window.resetsAt != nil else { return }
+            // Reattaching a cached dashboard restarts view tasks. A still-valid fit of the
+            // same ledger revision and official reading already contains the requested result.
+            if let prepared, prepared.revision == key.history, prepared.reading == input,
+               let validUntil = prepared.forecast.estimate?.validUntil, asOf < validUntil { return }
             async let readings = store.codexQuotaReadings()
             async let work = store.codexQuotaWork(for: report)
             let data = await (readings, work)
             guard !Task.isCancelled, store.codexQuotaRevision == key.history else { return }
             let worker = Task.detached(priority: .utility) { [report, window] in
                 CodexQuotaForecast.build(report: report, window: window, root: input.root,
-                                         readings: data.0, work: data.1, at: .now)
+                                         readings: data.0, work: data.1, at: .now, accountSnapshot: accountSnapshot)
             }
             let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, store.codexQuotaRevision == key.history else { return }
-            prepared = (input, next.resetAnchor, result)
+            prepared = (input, next.resetAnchor, key.history, result)
         }
     }
 

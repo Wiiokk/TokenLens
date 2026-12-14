@@ -26,14 +26,27 @@ struct CodexQuotaDisplayTests {
         }
         for change in [reading(41, reset: 503), reading(41, root: "other"), reading(41, account: "other"),
                        reading(41, pool: "other"), reading(41, window: "primary"), reading(41, minutes: 300),
-                       reading(41, used: 39), reading(41, direct: true), reading(41, lastDirect: 39), reading(-1)] {
+                       reading(41, used: 39), reading(41, lastDirect: 39), reading(-1)] {
             #expect(!change.allowsForecast(from: input, anchor: display.resetAnchor))
         }
         let fractional = reading(0, used: 38.5)
         #expect(!reading(41, used: 38.5).allowsForecast(from: fractional, anchor: first.resetAnchor))
         let accountRead = reading(41, direct: true, lastDirect: 41)
+        #expect(accountRead.allowsForecast(from: input, anchor: first.resetAnchor))
         #expect(accountRead.allowsForecast(from: accountRead, anchor: first.resetAnchor))
         #expect(reading(42, lastDirect: 41).allowsForecast(from: accountRead, anchor: first.resetAnchor))
+    }
+
+    @Test func aLaggingFullScanCannotRollBackAWeeklyMeasurementButNewCorrectionsWin() {
+        let current = reading(40, used: 39, lastDirect: 30)
+        let view = CodexQuotaDisplay(current)
+        let older = reading(30, used: 38, direct: true, lastDirect: 30)
+        #expect(view.receiving(older, at: origin.addingTimeInterval(41)).reading == current)
+        let correction = reading(42, used: 38, direct: true, lastDirect: 42)
+        #expect(view.receiving(correction, at: correction.observed).reading == correction)
+        for change in [reading(30, account: "new"), reading(30, reset: 505)] {
+            #expect(view.receiving(change, at: current.observed).reading == change)
+        }
     }
 
     @Test func localDipCanRecoverOrExpireAtTheOriginalDeadlineWithoutAnotherEvent() throws {

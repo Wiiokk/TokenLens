@@ -28,12 +28,14 @@ struct CodexQuotaGauge: View {
     let now: Date
     var measuredAt: Date?
     var estimate: CodexQuotaEstimate?
+    var separateEstimate = false
+    var atMeasurement = false
     var compact = false
     var showDetails = false
     @Environment(\.locale) private var locale
 
     private var expired: Bool { window.expired(at: now) }
-    private var remaining: Double { estimate?.remaining ?? window.remainingPercent }
+    private var remaining: Double { separateEstimate ? window.remainingPercent : estimate?.remaining ?? window.remainingPercent }
     private var color: Color {
         expired ? .secondary : remaining <= 10 ? Palette.critical
             : remaining <= 30 ? Palette.warning : Vendor.openai.color
@@ -63,15 +65,29 @@ struct CodexQuotaGauge: View {
                 Group {
                     if expired { Text("待更新") }
                     else {
-                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale))
+                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent,
+                                                                    estimate: separateEstimate ? nil : estimate, locale: locale))
                     }
                 }
                 .font(.mono(compact ? 17 : 23, weight: .semibold)).monospacedDigit()
                 .help(readingHelp)
                 if !expired {
-                    Text(estimate == nil ? "实测剩余" : "估余")
-                        .font(.mono(9.5, weight: .medium)).foregroundStyle(estimate == nil ? Color.secondary : color)
+                    Text(separateEstimate || estimate == nil ? "实测剩余" : "估余")
+                        .font(.mono(9.5, weight: .medium)).foregroundStyle(separateEstimate || estimate == nil ? Color.secondary : color)
                 }
+            }
+            if separateEstimate && !expired {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("估余").foregroundStyle(.secondary)
+                    if let estimate {
+                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale))
+                            .foregroundStyle(color)
+                    } else {
+                        Text(atMeasurement ? "已与实测同步" : "待校准").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.mono(compact ? 12 : 14, weight: .semibold))
+                .help(readingHelp)
             }
             MeterBar(fraction: expired ? 0 : remaining / 100, color: color, height: compact ? 3 : 4)
                 .frame(maxWidth: compact ? 192 : .infinity)
@@ -79,7 +95,7 @@ struct CodexQuotaGauge: View {
             if showDetails, let measuredAt {
                 let timestamp = measuredAt.formatted(.dateTime.hour().minute().second())
                 if let estimate {
-                    Text("上次实测 " + measuredText + " · " + timestamp)
+                    Text(separateEstimate ? "实测 " + timestamp : "上次实测 " + measuredText + " · " + timestamp)
                         .font(.mono(9)).foregroundStyle(.secondary)
                         .help("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard))
                     if abs(estimate.anchor.timeIntervalSince(measuredAt)) >= 1 {

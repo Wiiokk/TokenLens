@@ -3,6 +3,7 @@ import SwiftUI
 /// The sidebar indicates every input immediately. During a burst, expensive views
 /// and their analysis jobs follow only the destination on which the user settles.
 @Observable @MainActor final class PageNavigation {
+    private static let coalescingInterval: TimeInterval = 0.092
     private(set) var selected: Page
     private(set) var displayed: Page
     private(set) var visit = MotionVisit.initial
@@ -47,7 +48,12 @@ import SwiftUI
         pending = nil
 
         let frequent = prior.isFrequent && next.isFrequent
-        if frequent && interval < MotionVisit.pageEntranceDuration {
+        let returningBetweenLivePages = prior == displayed && (
+            (prior == .overview && next == .requests) || (prior == .requests && next == .overview)
+        )
+        // Only coalesce inputs arriving faster than the pending commit. A
+        // slower reversal can already install its page with motion suppressed.
+        if frequent && !returningBetweenLivePages && interval < Self.coalescingInterval {
             // A field editor in the outgoing page must not consume typing while
             // the next page is pending. Sidebar focus belongs to the sidebar.
             if next != displayed { Self.endPageEditing(in: NSApp?.keyWindow) }
@@ -57,7 +63,7 @@ import SwiftUI
             }
             guard next != displayed else { return }
             pending = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(92)) } catch { return }
+                do { try await Task.sleep(for: .seconds(Self.coalescingInterval)) } catch { return }
                 guard !Task.isCancelled, let self, selected == next else { return }
                 commit(next, visit: routeVisit)
             }

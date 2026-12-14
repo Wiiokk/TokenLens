@@ -17,6 +17,21 @@ import Testing
 }
 
 struct NativeRangeTests {
+    @MainActor @Test func collapsingTheToolbarProbeDoesNotAccumulateEndInsets() {
+        let capsule = ToolbarRangeView()
+        let size = capsule.intrinsicContentSize
+        for glass in [true, false, true] {
+            capsule.setGlassEnabled(glass)
+            #expect((capsule.glass.contentView === capsule.control.superview) == glass)
+            #expect(capsule.glass.isHidden == !glass && !capsule.control.isHiddenOrHasHiddenAncestor)
+            for width: CGFloat in [0, size.width, 1, size.width] {
+                capsule.setFrameSize(NSSize(width: width, height: size.height))
+                #expect(capsule.control.frame.width == max(0, width - 3))
+                #expect(capsule.glass.frame == capsule.bounds)
+            }
+        }
+    }
+
     @MainActor @Test func firstLayoutAndEveryActionKeepTheSameToolbarSize() throws {
         _ = NSApplication.shared
         let suite = "local.tokenlens.range-sizing." + UUID().uuidString
@@ -24,9 +39,9 @@ struct NativeRangeTests {
         defer { prefs.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: prefs)
         let store = UsageStore(settings: settings, demo: true)
-        func findControl(_ view: NSView) -> NativeRangeSegments? {
-            if let control = view as? NativeRangeSegments { return control }
-            return view.subviews.lazy.compactMap(findControl).first
+        func findCapsule(_ view: NSView) -> ToolbarRangeView? {
+            if let capsule = view as? ToolbarRangeView { return capsule }
+            return view.subviews.lazy.compactMap(findCapsule).first
         }
 
         for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
@@ -48,7 +63,10 @@ struct NativeRangeTests {
                 window.toolbar = bar
                 window.layoutIfNeeded()
                 host.layoutSubtreeIfNeeded()
-                let control = try #require(findControl(host))
+                let capsule = try #require(findCapsule(host))
+                let control = capsule.control
+                let position = capsule.convert(capsule.bounds, to: nil)
+                #expect(capsule.glass.superview === capsule && !position.isEmpty)
                 let cell = try #require(control.cell as? NSSegmentedCell)
                 let items = try #require(cell.accessibilityChildren() as? [NSAccessibilityProtocol])
                 #expect(host.fittingSize == first)
@@ -59,6 +77,9 @@ struct NativeRangeTests {
                     window.layoutIfNeeded()
                     #expect(store.range == TimeRange.allCases[index])
                     #expect(host.fittingSize == first)
+                    #expect(capsule.convert(capsule.bounds, to: nil) == position)
+                    #expect(capsule.glass.frame == capsule.bounds)
+                    #expect(control.convert(control.bounds, to: capsule) == capsule.bounds.insetBy(dx: 1.5, dy: 0))
                     #expect(control.controlSize == .extraLarge)
                 }
             }

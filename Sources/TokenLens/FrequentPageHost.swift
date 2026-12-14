@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Keep the visited dashboard, request list and trend charts ready for a return trip.
-/// Only one hosting view is in the window, so hidden pages cannot receive events
-/// or expose their controls to accessibility. Leaving this group releases the cache.
+/// Chart hosts leave the window when inactive. The request host keeps its native
+/// table attached but hidden so a round trip doesn't rebuild the scroll view.
 struct FrequentPageHost<Content: View>: NSViewRepresentable {
     let page: Page
     @ViewBuilder var content: () -> Content
@@ -10,8 +9,6 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> Viewport { Viewport() }
 
     func updateNSView(_ viewport: Viewport, context: Context) {
-        // A separate SwiftUI host needs the document's environment, including
-        // window actions, accessibility preferences and the current navigation visit.
         let root = AnyView(content().environment(\.self, context.environment))
         viewport.show(page, root: root)
     }
@@ -23,40 +20,98 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
     @MainActor final class Viewport: NSView, PageFocusBoundary {
         private var hosts: [Page: NSHostingView<AnyView>] = [:]
         private var current: Page?
+        private let document = NSView()
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            document.wantsLayer = true
+            document.clipsToBounds = true
+            document.layer?.masksToBounds = true
+            addSubview(document)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        // During a split-view update, AppKit can offer the hosting view the full
+        // window before the detail pane settles. Constrain both the page's layout
+        // and its drawing to the actual pane and the unobscured window content.
+        private func arrangeDocument() {
+            var frame = bounds
+            if let window {
+                var pane = convert(window.contentLayoutRect, from: nil)
+                var child: NSView = self
+                while let parent = child.superview {
+                    if parent is NSSplitView {
+                        pane = pane.intersection(convert(child.bounds, from: child))
+                    }
+                    child = parent
+                }
+                if pane.isEmpty || !bounds.intersects(pane) {
+                    frame = .zero
+                } else {
+                    // Size against the pane itself, not how much of it is visible
+                    // during a slide. Translating a correctly sized page must only
+                    // change its presentation, never repack the dashboard's columns.
+                    let width = min(bounds.width, pane.width)
+                    let height = min(bounds.height, pane.height)
+                    frame = CGRect(x: min(max(bounds.minX, pane.minX), bounds.maxX - width),
+                                   y: min(max(bounds.minY, pane.minY), bounds.maxY - height),
+                                   width: width, height: height)
+                }
+            }
+            if document.frame != frame { document.frame = frame }
+            if let current, let host = hosts[current], host.frame != document.bounds {
+                host.frame = document.bounds
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            arrangeDocument()
+        }
+
+        override func resizeSubviews(withOldSize oldSize: NSSize) {
+            arrangeDocument()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            needsLayout = true
+        }
 
         func show(_ page: Page, root: AnyView) {
             if current == page, let host = hosts[page] {
+                arrangeDocument()
                 host.rootView = root
                 return
+            }
+            if let current, let outgoing = hosts[current] {
+                if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: outgoing) {
+                    window?.makeFirstResponder(nil)
+                }
+                if current == .requests {
+                    outgoing.isHidden = true
+                } else {
+                    outgoing.removeFromSuperview()
+                }
             }
             let incoming: NSHostingView<AnyView>
             let cached = hosts[page]
             if let cached {
                 incoming = cached
             } else {
-                let host = NSHostingView(rootView: root)
-                // The split view supplies the viewport. Asking every chart or
-                // table for a min/ideal size on reattachment would rebuild it.
-                host.sizingOptions = []
-                host.safeAreaRegions = []
-                host.sceneBridgingOptions = []
-                host.autoresizingMask = [.width, .height]
-                incoming = host
-                hosts[page] = host
-            }
-            if let current, let outgoing = hosts[current] {
-                if let responder = window?.firstResponder as? NSView,
-                   responder.isDescendant(of: outgoing) {
-                    window?.makeFirstResponder(nil)
-                }
-                outgoing.removeFromSuperview()
+                incoming = NSHostingView(rootView: root)
+                incoming.sizingOptions = []
+                incoming.safeAreaRegions = []
+                incoming.sceneBridgingOptions = []
+                hosts[page] = incoming
             }
             current = page
-            incoming.frame = bounds
-            addSubview(incoming)
-            // Refresh environment and accessibility after attachment to the window.
+            arrangeDocument()
             if cached != nil { incoming.rootView = root }
-            incoming.needsLayout = true
+            if incoming.superview == nil { document.addSubview(incoming) }
+            incoming.isHidden = false
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
     }

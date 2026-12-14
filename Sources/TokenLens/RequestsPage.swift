@@ -102,16 +102,20 @@ struct RequestLogResult {
 }
 
 /// Kept by the window so a sidebar round trip restores the same page, row and inspector.
-struct RequestBrowserState {
+struct RequestBrowserState: Equatable {
     var page = 0
     var selection: FeedItem.ID?
     var showInspector = false
 
+    mutating func select(_ id: FeedItem.ID?) {
+        selection = id
+        showInspector = id != nil
+    }
+
     mutating func reconcile(_ result: RequestLogResult, target: String?) -> Bool {
         if let target, let found = result.page(containing: target) {
             page = found
-            selection = target
-            showInspector = true
+            select(target)
             return true
         }
         if let selection, let found = result.page(containing: selection, preferring: page) {
@@ -129,15 +133,19 @@ struct RequestsPage: View {
     @Environment(UsageStore.self) private var store
     @Binding var query: RequestLogQuery
     @Binding var result: RequestLogResult
-    @Binding var recentRequestID: String?
+    @Binding var pendingRequest: FeedItem?
     @Binding var browser: RequestBrowserState
-    let tableCache: NativeTableCache<RequestTable.Coordinator>
+    let scrollPosition: RequestTable.ScrollPosition
 
     var body: some View {
         let isDefault = query == RequestLogQuery()
         let visible = isDefault ? store.exploration.newestRequests : result
         let ready = isDefault || result.matches(query, generation: store.recordsGeneration)
         let sameScope = visible.query == query && visible.scope == store.exploration.newestRequests.scope
+        let rowSelection = Binding<String?>(get: { browser.selection }, set: { id in
+            pendingRequest = nil
+            browser.select(id)
+        })
         let currentPage = min(browser.page, visible.pageCount - 1)
         let rows = sameScope ? visible.page(currentPage) : []
         VStack(spacing: 10) {
@@ -151,8 +159,8 @@ struct RequestsPage: View {
 
             GlassCard(padding: 8) {
                 // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
-                RequestTable(rows: rows, selection: $browser.selection, sortOrder: $query.sort,
-                             cache: tableCache, fileForSession: { [store] in store.filePath(for: $0) })
+                RequestTable(rows: rows, selection: rowSelection, sortOrder: $query.sort,
+                             scrollPosition: scrollPosition, fileForSession: { [store] in store.filePath(for: $0) })
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
 
@@ -170,7 +178,10 @@ struct RequestsPage: View {
         }
         .padding(14)
         .onChange(of: query) { old, new in
-            if old.search != new.search || old.client != new.client { browser = RequestBrowserState() }
+            if old.search != new.search || old.client != new.client {
+                browser = RequestBrowserState()
+                if new != RequestLogQuery() { pendingRequest = nil }
+            }
         }
         .task(id: SearchKey(query: query, generation: store.recordsGeneration)) {
             // The shell owns the last result and the export uses the same rows.
@@ -195,19 +206,21 @@ struct RequestsPage: View {
             result = output
             reconcile(output)
         }
-        .onChange(of: recentRequestID) { _, target in
+        .onChange(of: pendingRequest?.id) { _, target in
             if target != nil && ready { reconcile(visible) }
         }
-        .onChange(of: browser.selection) { _, new in if new != nil { browser.showInspector = true } }
-
     }
 
     private func reconcile(_ result: RequestLogResult) {
         // An all-time deep link may arrive one generation before the expanded range is built.
-        if browser.reconcile(result, target: recentRequestID) { recentRequestID = nil }
+        var next = browser
+        let consumedTarget = next.reconcile(result, target: pendingRequest?.id)
+        if next != browser { browser = next }
+        if consumedTarget { pendingRequest = nil }
     }
 
     private func changePage(_ page: Int) {
+        pendingRequest = nil
         browser = RequestBrowserState(page: page)
     }
 

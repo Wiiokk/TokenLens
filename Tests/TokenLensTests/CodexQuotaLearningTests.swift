@@ -69,6 +69,36 @@ struct CodexQuotaLearningTests {
         print("Quota learning synthetic MAE (5 held-out blocks), learned / long / frozen:", learnedError / 5, longError / 5, frozenError / 5)
     }
 
+    @Test func weeklyTenthsFollowConfirmedWorkBetweenIntegerObservations() throws {
+        // This synthetic meter reports only whole points. Hold back its exact balance for scoring;
+        // the fit sees two one-point steps, then the same integer from alternating sources.
+        let windowEnd = start.addingTimeInterval(604_800)
+        var readings = [0, 600, 1200].enumerated().map { index, seconds in
+            CodexQuotaForecast.Point(date: date(seconds), used: Double(30 + index))
+        }
+        var work = (1...20).map { n in
+            CodexQuotaWork(id: String(n), date: date(n * 60 - 1), tokens: 100, model: "gpt-test")
+        }
+        var digits = Set<Int>()
+        var error = 0.0, measuredError = 0.0
+        for n in 0..<10 {
+            let t = 1205 + n * 60
+            work.append(.init(id: "holdout-\(n)", date: date(t - 1), tokens: n == 0 ? 1 : 100, model: "gpt-test"))
+            readings.append(.init(date: date(t), used: 32, direct: n.isMultiple(of: 2)))
+            let actual = 68 - Double(1 + n * 100) / 1000
+            let estimate = try #require(CodexQuotaEstimate.fit(points: readings, work: work, reset: windowEnd,
+                                                                now: date(t), weekly: true))
+            let value = QuotaNumberPlaces(measured: 68, estimate: estimate, locale: Locale(identifier: "zh_CN"))
+            digits.insert(try #require(value.tenth?.wholeNumberValue))
+            error += abs(actual - value.displayedValue)
+            measuredError += abs(actual - 68)
+            #expect(CodexQuotaEstimate.fit(points: readings, work: work, reset: windowEnd,
+                                           now: date(t + 20), weekly: true) == estimate)
+        }
+        #expect(digits == Set(0...9))
+        #expect(error / 10 < 0.01 && measuredError / 10 > 0.4)
+    }
+
     @Test func frozenBaselineWinsSustainedFlatReceiptsDespiteConfirmedWork() throws {
         let training = (1...4).map { Sample(used: 10 + Double(4 * $0), tokens: 800) }
         let series = training + Array(repeating: Sample(used: 26, tokens: 800), count: 16)

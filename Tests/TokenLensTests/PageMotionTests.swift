@@ -43,7 +43,7 @@ struct PageMotionTests {
             // GeometryReader proposes the full split-view detail and anchors a smaller child at the top left.
             // Use a solid marker because ImageRenderer does not draw AppKit's progress indicator.
             let renderer = ImageRenderer(content: GeometryReader { _ in
-                NavigationSurface(selection: Page.requests) {
+                NavigationSurface(selection: Page.requests, fillsViewport: true) {
                     Color.white.frame(width: 12, height: 12)
                 }
             })
@@ -53,7 +53,7 @@ struct PageMotionTests {
             #expect(bitmap.colorAt(x: 4, y: 4)?.alphaComponent == 0)
 
             let rows = ImageRenderer(content: GeometryReader { _ in
-                NavigationSurface(selection: Page.requests) {
+                NavigationSurface(selection: Page.requests, fillsViewport: true) {
                     // A native table with a wide intrinsic minimum must keep its first column visible.
                     Color.white.frame(width: 12, height: 12)
                         .frame(width: 1400, height: 850, alignment: .topLeading)
@@ -83,7 +83,7 @@ struct PageMotionTests {
         split.addArrangedSubview(host)
         split.setPosition(196, ofDividerAt: 0)
         split.layoutSubtreeIfNeeded()
-        let cache = NativeTableCache<RequestTable.Coordinator>()
+        let position = RequestTable.ScrollPosition()
 
         func search(in view: NSView) -> NSSearchField? {
             if let field = view as? NSSearchField, !field.isHiddenOrHasHiddenAncestor { return field }
@@ -95,7 +95,7 @@ struct PageMotionTests {
             let content: AnyView
             if page == .requests {
                 content = AnyView(RequestsPage(query: .constant(.init()), result: .constant(.init()),
-                    recentRequestID: .constant(nil), browser: .constant(.init()), tableCache: cache))
+                    pendingRequest: .constant(nil), browser: .constant(.init()), scrollPosition: position))
             } else {
                 content = AnyView(SessionsPage(filter: .constant(.init()), browser: SessionBrowserState()))
             }
@@ -111,23 +111,56 @@ struct PageMotionTests {
     }
 
     @MainActor @Test func pageEntranceHasVisibleTravelAndAnInstantFallback() {
-        typealias Surface = NavigationSurface<Page, EmptyView>
-        let active = KeyframeTimeline(initialValue: CGFloat.zero) { Surface.entrance(playing: true) }
-        let quiet = KeyframeTimeline(initialValue: CGFloat.zero) { Surface.entrance(playing: false) }
-        #expect(active.value(time: 0) == 1)
-        #expect((0.20...0.85).contains(active.value(time: 0.10)))
-        #expect(abs(active.value(time: 0.34)) < 0.001)
-        #expect(quiet.duration == 0 && quiet.value(time: 1) == 0)
+        let size = CGSize(width: 752, height: 560)
+        var active = PageEntranceOffset(remaining: 1, enabled: true)
+        #expect(active.effectValue(size: size).m31 == 26)
+        active.animatableData = 0.5
+        #expect(active.effectValue(size: size).m31 == 13)
+        #expect(PageEntranceOffset(remaining: 0.5, enabled: false).effectValue(size: size).isIdentity)
+        active.animatableData = 0
+        #expect(active.effectValue(size: size).isIdentity)
     }
 
     @Test func animationAwaitsTheLedgerAndNeverReplaysTheSameVisit() {
         let presentation = NavigationPresentation()
-        #expect(presentation.trigger(sequence: 0, ready: true) == 0)
-        #expect(presentation.trigger(sequence: 1, ready: false) == 0)
-        #expect(presentation.trigger(sequence: 2, ready: false) == 0)
-        #expect(presentation.trigger(sequence: 2, ready: true) == 2)
-        #expect(presentation.trigger(sequence: 2, ready: false) == 2)
-        #expect(presentation.trigger(sequence: 2, ready: true) == 2)
+        let first = MotionVisit(sequence: 1, animated: true, changedAt: 1)
+        let second = MotionVisit(sequence: 2, animated: true, changedAt: 2)
+        #expect(presentation.entrance(for: .initial, ready: true, enabled: true) == nil)
+        #expect(presentation.entrance(for: first, ready: false, enabled: true) == nil)
+        #expect(presentation.entrance(for: second, ready: false, enabled: true) == nil)
+        #expect(presentation.entrance(for: second, ready: true, enabled: true) == 2)
+        #expect(presentation.entrance(for: second, ready: false, enabled: true) == nil)
+        #expect(presentation.entrance(for: second, ready: true, enabled: true) == nil)
+    }
+
+    @MainActor @Test func returningAfterTheInputBurstCommitsImmediatelyWithoutReplayingMotion() throws {
+        let name = "local.tokenlens.tests.page-reversal." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let navigation = PageNavigation(defaults: defaults)
+        navigation.select(.requests, at: 1)
+        #expect(navigation.displayed == .requests && navigation.visit.animated)
+        navigation.select(.overview, at: 1.220)
+        #expect(navigation.displayed == .overview && !navigation.visit.animated)
+        navigation.select(.requests, at: 1.440)
+        #expect(navigation.displayed == .requests && !navigation.visit.animated)
+        for n in 1...6 {
+            let target: Page = n.isMultiple(of: 2) ? .requests : .overview
+            navigation.select(target, at: 1.44 + Double(n) * 0.06)
+            #expect(navigation.selected == target && navigation.displayed == target && !navigation.visit.animated)
+        }
+    }
+
+    @Test func interruptedPageMotionStaysAtRestUntilTheNextVisit() {
+        let presentation = NavigationPresentation()
+        let active = MotionVisit(sequence: 1, animated: true, changedAt: 1)
+        let next = MotionVisit(sequence: 2, animated: true, changedAt: 2)
+        #expect(presentation.entrance(for: active, ready: true, enabled: true) == 1)
+        #expect(presentation.entrance(for: active, ready: true, enabled: false) == nil)
+        #expect(presentation.entrance(for: active, ready: true, enabled: true) == nil)
+        #expect(presentation.entrance(for: next, ready: true, enabled: true) == 2)
+        let stopped = MotionVisit(sequence: 2, animated: false, changedAt: 2.05)
+        #expect(presentation.entrance(for: stopped, ready: true, enabled: true) == nil)
     }
 
     @Test func burstDoesNotStartOverlappingEntrancesAndDeliberateNewDestinationStillAnimates() {

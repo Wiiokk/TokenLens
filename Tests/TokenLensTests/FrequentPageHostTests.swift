@@ -32,6 +32,92 @@ struct FrequentPageHostTests {
         }
     }
 
+    @Test func liveDetailsRoundTripAndCloseKeepTheSameVisibleRequestTable() throws {
+        _ = NSApplication.shared
+        let name = "local.tokenlens.tests.requests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        let position = RequestTable.ScrollPosition()
+        let row = UsageStore.feedItem(UsageTests().event(), index: 0, cost: .unknown, saved: 0)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 760, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        host.sizingOptions = []
+        window.contentView = host
+
+        func routeTo(_ page: Page, inspector: Bool) throws -> RequestTable.RowsView? {
+            let surface = HSplitView {
+                FrequentPageHost(page: page) {
+                    if page == .requests {
+                        RequestTable(rows: [row], selection: .constant(row.id),
+                                     sortOrder: .constant(RequestLogQuery.newestOrder),
+                                     scrollPosition: position, fileForSession: { _ in nil })
+                    } else { Marker(page: page) }
+                }
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+                if inspector { Text("请求详情").frame(width: 290) }
+            }
+            host.rootView = AnyView(surface.environment(settings))
+            RunLoop.main.run(until: .now.addingTimeInterval(0.035))
+            host.layoutSubtreeIfNeeded()
+            func tables(in view: NSView) -> [RequestTable.RowsView] {
+                if let table = view as? RequestTable.RowsView { return [table] }
+                return view.subviews.flatMap(tables)
+            }
+            let visible = tables(in: host).filter { !$0.isHiddenOrHasHiddenAncestor }
+            #expect(visible.count == (page == .requests ? 1 : 0))
+            return visible.first
+        }
+
+        _ = try routeTo(.overview, inspector: false)
+        let table = try #require(try routeTo(.requests, inspector: true))
+        for _ in 0..<3 {
+            _ = try routeTo(.overview, inspector: false)
+            for opened in [true, false] {
+                let returned = try #require(try routeTo(.requests, inspector: opened))
+                #expect(returned === table && returned.window === window)
+                #expect(returned.numberOfRows == 1 && returned.selectedRow == 0)
+                #expect(!returned.visibleRect.isEmpty)
+            }
+        }
+    }
+
+    @Test func aWindowSizedIntermediateFrameStillLaysOutThePageInsideItsDocumentPane() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.toolbarStyle = .unified
+        window.toolbar = NSToolbar(identifier: "DocumentFrame")
+        let content = try #require(window.contentView)
+        let split = NSSplitView(frame: content.bounds)
+        split.isVertical = true
+        content.addSubview(split)
+        split.addArrangedSubview(NSView())
+        let pane = NSView()
+        split.addArrangedSubview(pane)
+        let viewport = FrequentPageHost<Color>.Viewport()
+        pane.addSubview(viewport)
+        for sidebarWidth: CGFloat in [183, 229] {
+            split.setPosition(sidebarWidth, ofDividerAt: 0)
+            window.layoutIfNeeded()
+            viewport.frame = pane.convert(content.bounds, from: content)
+            viewport.show(.requests, root: AnyView(Color.red))
+            let clipped = try #require(viewport.subviews.first)
+            let page = try #require(clipped.subviews.first)
+            let expected = window.contentLayoutRect.intersection(pane.convert(pane.bounds, to: nil))
+            #expect(!expected.isEmpty && expected.width < content.bounds.width)
+            #expect(clipped.clipsToBounds && clipped.layer?.masksToBounds == true)
+            #expect(page.convert(page.bounds, to: nil) == expected)
+            let settled = pane.convert(expected, from: nil)
+            for entranceOffset: CGFloat in [26, 12, 0] {
+                viewport.frame = settled.offsetBy(dx: entranceOffset, dy: 0)
+                viewport.show(.requests, root: AnyView(Color.red))
+                #expect(page.bounds.size == expected.size)
+                #expect(page.convert(page.bounds, to: nil) == expected.offsetBy(dx: entranceOffset, dy: 0))
+            }
+        }
+    }
+
     @Test func switchingReusesVisitedNativeContentAndOnlyExposesTheSelectedPage() throws {
         _ = NSApplication.shared
         let route = Route()
@@ -48,7 +134,7 @@ struct FrequentPageHostTests {
                 if let text = view as? NSTextField { return [text] }
                 return view.subviews.flatMap(fields)
             }
-            let exposed = fields(in: root)
+            let exposed = fields(in: root).filter { !$0.isHiddenOrHasHiddenAncestor }
             #expect(exposed.count == 1)
             return try #require(exposed.first { $0.identifier?.rawValue == page.rawValue })
         }
@@ -63,7 +149,7 @@ struct FrequentPageHostTests {
         #expect(dashboard.window == nil)
         route.selection = .trends
         let trends = try current(.trends)
-        #expect(requests.window == nil)
+        #expect(requests.window === window && requests.isHiddenOrHasHiddenAncestor)
         route.reduced = true
         route.selection = .overview
         let restored = try current(.overview)

@@ -91,7 +91,8 @@ extension EnvironmentValues {
 /// extends the quiet window, so a burst stops immediately and never schedules a replay.
 struct MotionVisit: Equatable {
     static let quietPeriod = 0.65
-    static let pageEntranceDuration = 0.24
+    static let rapidInputInterval = 0.24
+    static let pageEntranceDuration = 0.18
     static let initial = Self(sequence: 0, animated: false, changedAt: 0)
     let sequence: UInt
     let animated: Bool
@@ -113,9 +114,9 @@ final class MotionCadence<Value: Equatable> {
         previous = current
         current = .some(value)
         if firstSelection { return visit }
-        // A deliberate new page can animate as soon as the previous slide ends.
+        // A new destination can animate sooner than a reversal.
         // During a burst the renderer only needs the most recent destination.
-        let interval = distinctRoutes && !reversal ? MotionVisit.pageEntranceDuration : MotionVisit.quietPeriod
+        let interval = distinctRoutes && !reversal ? MotionVisit.rapidInputInterval : MotionVisit.quietPeriod
         let play = visit.sequence == 0 || now >= visit.changedAt + interval
         visit = MotionVisit(sequence: visit.sequence &+ 1, animated: play, changedAt: now)
         return visit
@@ -129,7 +130,7 @@ final class SelectionMotion {
     private var lastActivation = -Double.infinity
 
     func perform(at now: TimeInterval = ProcessInfo.processInfo.systemUptime, _ action: () -> Void) {
-        let quick = now - lastActivation < MotionVisit.pageEntranceDuration
+        let quick = now - lastActivation < MotionVisit.rapidInputInterval
         lastActivation = now
         if quick {
             var transaction = Transaction(animation: nil)
@@ -181,14 +182,59 @@ extension View {
     }
 }
 
-/// Hold the visit until its destination has real content. Filters and later ledger
-/// refreshes within the same visit must not replay navigation.
+/// A visit waits for its first content. Once interrupted, it stays at rest even if
+/// data or motion preferences change before the original animation would finish.
 final class NavigationPresentation {
-    private var presented: UInt = 0
+    private enum Phase { case waiting, presenting, settled }
+    private var sequence: UInt?
+    private var phase = Phase.waiting
 
-    func trigger(sequence: UInt, ready: Bool) -> UInt {
-        if ready { presented = sequence }
-        return presented
+    func entrance(for visit: MotionVisit, ready: Bool, enabled: Bool) -> UInt? {
+        if sequence != visit.sequence {
+            sequence = visit.sequence
+            phase = .waiting
+        }
+        if !enabled || !visit.animated || (phase == .presenting && !ready) {
+            phase = .settled
+        } else if ready && phase == .waiting {
+            phase = .presenting
+        }
+        return phase == .presenting ? visit.sequence : nil
+    }
+}
+
+/// Animate only the incoming page's translation. A stopped visit ignores any
+/// remaining interpolated distance immediately, including on AppKit-backed views.
+struct PageEntranceOffset: GeometryEffect {
+    var remaining: CGFloat
+    let enabled: Bool
+
+    var animatableData: CGFloat {
+        get { remaining }
+        set { remaining = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: enabled ? 26 * remaining : 0, y: 0))
+    }
+}
+
+/// The window split already allocated the page's viewport. Answer its sizing
+/// probes without asking every control for ideal, minimum and maximum widths.
+private struct DocumentViewport: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let available = ProposedViewSize(bounds.size)
+        for page in subviews {
+            let size = page.sizeThatFits(available)
+            // Center a loading indicator. Preserve the first column of an oversized table.
+            let origin = CGPoint(x: bounds.minX + max(0, bounds.width - size.width) / 2,
+                                 y: bounds.minY + max(0, bounds.height - size.height) / 2)
+            page.place(at: origin, anchor: .topLeading, proposal: available)
+        }
     }
 }
 
@@ -198,6 +244,7 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
     let selection: Selection
     var visit: MotionVisit? = nil
     var ready = true
+    var fillsViewport = false
     @ViewBuilder var content: () -> Content
     @ViewState private var local = MotionCadence<Selection>()
     @ViewState private var presentation = NavigationPresentation()
@@ -207,37 +254,33 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
 
     var body: some View {
         let route = visit ?? local.observe(selection, at: CACurrentMediaTime(), distinctRoutes: true)
-        let trigger = presentation.trigger(sequence: route.sequence, ready: ready)
-        let play = ready && route.animated && !disabled && !reduced && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let enabled = !disabled && !reduced && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let entrance = presentation.entrance(for: route, ready: ready, enabled: enabled)
+        let play = entrance != nil
         let awaitingLayout = started != route.sequence
-        ZStack { content().transition(.identity) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .keyframeAnimator(initialValue: CGFloat.zero, trigger: started) { surface, progress in
-                let remaining = play ? (awaitingLayout ? 1 : progress) : 0
-                surface
-                    .offset(x: 26 * remaining)
-            } keyframes: { _ in
-                Self.entrance(playing: play)
-            }
-            .clipped()
-            .task(id: trigger) {
-                guard started != trigger else { return }
-                // Mount native content at its final size before the first animated frame.
-                if play { try? await Task.sleep(for: .milliseconds(16)) }
-                if !Task.isCancelled { started = trigger }
-            }
-            .transaction(value: selection) { $0.animation = nil }
-    }
-
-    static func entrance(playing: Bool) -> some Keyframes<CGFloat> {
-        KeyframeTrack(\CGFloat.self) {
-            if playing {
-                MoveKeyframe(CGFloat(1))
-                CubicKeyframe(0, duration: MotionVisit.pageEntranceDuration, startVelocity: -4, endVelocity: 0)
+        Group {
+            if fillsViewport {
+                DocumentViewport { content().transition(.identity) }
             } else {
-                MoveKeyframe(CGFloat.zero)
+                ZStack { content().transition(.identity) }
             }
         }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(PageEntranceOffset(remaining: awaitingLayout ? 1 : 0, enabled: play))
+            .clipped()
+            .task(id: entrance) {
+                guard !Task.isCancelled else { return }
+                guard let entrance else {
+                    if started != 0 { started = 0 }
+                    return
+                }
+                guard started != entrance else { return }
+                // Mount native content at its final size before the first animated frame.
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: MotionVisit.pageEntranceDuration)) { started = entrance }
+            }
+            .transaction(value: selection) { $0.animation = nil }
     }
 }
 
