@@ -10,6 +10,9 @@ struct CodexQuotaDisplay: Equatable {
         let observed: Date
         let direct: Bool
         let lastDirect: Date?
+        var lastDirectUsed: Double? = nil
+
+        var isAccountWeekly: Bool { account != nil && pool == "codex" && window.minutes == 10_080 }
 
         var point: CodexQuotaForecast.Point {
             .init(date: observed, used: window.usedPercent, direct: direct)
@@ -28,9 +31,7 @@ struct CodexQuotaDisplay: Equatable {
                   window.usedPercent == old.window.usedPercent else { return false }
             // Both sources report whole points. A newer observation of the same weekly
             // integer cannot resolve tenths that were inferred from confirmed local work.
-            if account != nil, pool == "codex", window.minutes == 10_080,
-               window.usedPercent.rounded() == window.usedPercent, observed >= old.observed,
-               direct || lastDirect == old.lastDirect { return true }
+            if isAccountWeekly, window.usedPercent.rounded() == window.usedPercent, observed >= old.observed { return true }
             guard lastDirect == old.lastDirect else { return false }
             if observed == old.observed { return direct == old.direct }
             return observed > old.observed && !direct && window.usedPercent.rounded() == window.usedPercent
@@ -60,17 +61,28 @@ struct CodexQuotaDisplay: Equatable {
         let sameCycle = next.sameCycle(as: reading, anchor: resetAnchor)
         // The full ledger can briefly lag the live tail it replaces. An older
         // observation in this same verified cycle cannot revise a newer measurement.
-        if sameCycle, next.account != nil, next.pool == "codex", next.window.minutes == 10_080, !reading.window.expired(at: now),
-           next.observed < reading.observed { return self }
+        if sameCycle, next.isAccountWeekly, !reading.window.expired(at: now),
+           (next.observed < reading.observed || (next.observed == reading.observed && reading.direct && !next.direct)) {
+            return self
+        }
         let accepted = Self(accepting: next, anchor: sameCycle ? resetAnchor : next.window.resetsAt)
-        guard sameCycle, next.account != nil, next.lastDirect == reading.lastDirect,
+        // The account response and a newer session envelope can arrive in the same refresh.
+        // Honor an agreeing account measurement made after the last displayed reading.
+        if sameCycle, next.isAccountWeekly, let confirmation = next.lastDirect, confirmation > reading.observed,
+           confirmation <= next.observed, next.lastDirectUsed == next.window.usedPercent { return accepted }
+        guard sameCycle, next.account != nil, next.isAccountWeekly || next.lastDirect == reading.lastDirect,
               !reading.window.expired(at: now), !next.window.expired(at: now),
-              next.point.isIntegerLogDip(after: reading.point) else { return accepted }
+              next.point.isIntegerLogDip(after: reading.point, weekly: next.isAccountWeekly) else { return accepted }
 
         // Concurrent writers occasionally report the preceding integer before catching up.
         // Start one grace period at the first dip. Repetitions cannot postpone its deadline.
-        let until = pending?.until ?? min(next.observed, now).addingTimeInterval(CodexQuotaForecast.Point.briefDip)
-        guard now < until else { return accepted }
+        let grace = next.isAccountWeekly ? CodexQuotaForecast.Point.weeklyDipGrace : CodexQuotaForecast.Point.briefDip
+        let until = pending?.until ?? min(next.observed, now).addingTimeInterval(grace)
+        // A timer cannot corroborate one weekly writer. Require a subsequent log observation
+        // spanning the grace period, or accept a direct account response immediately.
+        if next.isAccountWeekly {
+            if pending != nil, next.observed >= until { return accepted }
+        } else if now >= until { return accepted }
         var holding = self
         holding.pending = Pending(reading: next, until: until)
         return holding

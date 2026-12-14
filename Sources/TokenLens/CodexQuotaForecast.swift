@@ -10,9 +10,15 @@ struct CodexQuotaForecast: Equatable, Sendable {
 
         static let briefDip: TimeInterval = 6
 
-        func isIntegerLogDip(after earlier: Self) -> Bool {
+        // The weekly integer can remain unchanged between bursts of requests. The age
+        // of the last usable measurement and the time allowed for corroboration differ.
+        static let weeklyDipLookback: TimeInterval = 7_200
+        static let weeklyDipGrace: TimeInterval = 90
+
+        func isIntegerLogDip(after earlier: Self, weekly: Bool = false) -> Bool {
             let gap = date.timeIntervalSince(earlier.date)
-            return !direct && used.rounded() == used && earlier.used - used == 1 && gap > 0 && gap <= 90
+            return !direct && used.rounded() == used && earlier.used - used == 1 && gap > 0
+                && gap <= (weekly ? Self.weeklyDipLookback : 90)
         }
     }
 
@@ -105,7 +111,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
             : .unavailable
         let cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
         let index = points.partitioningIndex { $0.date >= cutoff }
-        points = paceObservations(points[index...])
+        points = paceObservations(points[index...], weekly: report.id == "codex" && minutes == 10_080)
         guard let firstPoint = points.first else { return .empty }
         let span = snapshot.observedAt.timeIntervalSince(firstPoint.date)
         let change = window.usedPercent - firstPoint.used
@@ -136,10 +142,10 @@ struct CodexQuotaForecast: Equatable, Sendable {
     /// Parallel conversations sometimes briefly alternate between adjacent integer readings.
     /// Only bridge a dip once its previous level has actually returned. The pace uses the
     /// two observed endpoints, so the recovery adds no extra consumption.
-    private static func paceObservations(_ points: ArraySlice<Point>) -> [Point] {
+    private static func paceObservations(_ points: ArraySlice<Point>, weekly: Bool) -> [Point] {
         var accepted: [Point] = []
         var dipStart: Int?
-        let grace: TimeInterval = 90
+        let grace = Point.weeklyDipGrace
         for i in points.indices {
             let point = points[i]
             if let start = dipStart, let high = accepted.last {
@@ -162,7 +168,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
                 dipStart = nil
             }
             if let high = accepted.last, point.used < high.used {
-                if point.isIntegerLogDip(after: high) {
+                if point.isIntegerLogDip(after: high, weekly: weekly) {
                     dipStart = i
                     continue
                 }

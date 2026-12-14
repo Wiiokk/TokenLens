@@ -252,8 +252,37 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         evaluate(points: points, work: work, reset: reset, now: now, weekly: weekly).estimate
     }
 
-    static func evaluate(points: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
+    /// An isolated log from another conversation can repeat its old integer. Once the
+    /// preceding level returns, omit that excursion from both training and pending work
+    /// attribution. A direct lower reading, a sustained reversal or a changed cycle
+    /// still has its normal effect. The caller has already isolated the account and cycle.
+    private static func reconciledWeeklyPoints(_ points: [CodexQuotaForecast.Point]) -> [CodexQuotaForecast.Point] {
+        var result: [CodexQuotaForecast.Point] = []
+        var keptFrom = 0
+        var dipStart: Int?
+        for i in points.indices.dropFirst() {
+            let point = points[i]
+            if let start = dipStart {
+                if point.date.timeIntervalSince(points[start].date) <= CodexQuotaForecast.Point.weeklyDipGrace {
+                    if point.used == points[start - 1].used {
+                        result.append(contentsOf: points[keptFrom..<start])
+                        keptFrom = i
+                    } else if !point.direct && point.used == points[start].used {
+                        continue
+                    }
+                }
+                dipStart = nil
+            }
+            if point.isIntegerLogDip(after: points[i - 1], weekly: true) { dipStart = i }
+        }
+        guard keptFrom > 0 else { return points }
+        result.append(contentsOf: points[keptFrom...])
+        return result
+    }
+
+    static func evaluate(points rawPoints: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
                     reset: Date, now: Date, weekly: Bool = false) -> Fit {
+        let points = weekly ? reconciledWeeklyPoints(rawPoints) : rawPoints
         guard points.count >= (weekly ? 2 : 3), let first = points.first, let latest = points.last else { return .waiting(.insufficientSteps) }
         guard latest.used < 100 else { return .unavailable }
         guard latest.date <= now, now < reset, now.timeIntervalSince(latest.date) <= 7_200 else { return .waiting(.staleMeasurement) }

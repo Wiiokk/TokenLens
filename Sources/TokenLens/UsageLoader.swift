@@ -436,10 +436,11 @@ enum UsageLoader {
                     quotaLog.work.add(item)
                 }
                 if let owner = file.codex?.quotaOwner { quotaLog.recordUsage(account: owner.account, at: owner.lastUsage) }
-                for quota in file.quotaHistory { quotaLog.add(quota) }
-                // Older indexes kept only the last chat observation per account.
-                for quota in file.chatGPTByAccount.values { quotaLog.add(quota) }
-                if let quota = file.codex?.quota { quotaLog.add(quota) }
+                if file.quotaSchemaCurrent {
+                    for quota in file.quotaHistory { quotaLog.add(quota) }
+                    for quota in file.chatGPTByAccount.values { quotaLog.add(quota) }
+                    if let quota = file.codex?.quota { quotaLog.add(quota) }
+                }
             }
             revisions.combine(path)
             revisions.combine(file.revision)
@@ -1311,12 +1312,11 @@ enum CodexParser {
             guard let ts = obj["timestamp"] as? String, let date = parsedDate else { continue }
 
             if type == "event_msg", payload["type"] as? String == "token_count",
-               let limits = payload["rate_limits"] as? [String: Any] {
-                if let quota = owner.identified(limits, at: date) {
-                    out.quotaHistory.append(quota)
-                    out.quotaWork.record(owner.confirm(quota, info: payload["info"] as? [String: Any]))
-                    if quota.pool == .codex, st.quota.map({ $0.observedAt <= date }) ?? true { st.quota = quota }
-                }
+               let limits = payload["rate_limits"] as? [String: Any],
+               case let .reading(quota, receipts)? = owner.observation(limits, info: payload["info"] as? [String: Any], at: date) {
+                out.quotaHistory.append(quota)
+                out.quotaWork.record(receipts)
+                if quota.pool == .codex, st.quota.map({ $0.observedAt <= date }) ?? true { st.quota = quota }
             }
 
             if type == "token_usage_record" {

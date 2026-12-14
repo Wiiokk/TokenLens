@@ -60,8 +60,9 @@ struct LedgerIndex: Sendable {
 
     /// Explicit allowlist. Raw prompts, tool arguments and response excerpts are read on demand.
     private struct Entry: Codable {
-        // Reparse old entries in place so a retained immutable transcript gains its new billing fields.
-        var quotaSchema: Int? = 2
+        // Older quota histories included replayed counters stamped with a later wall time.
+        static let currentQuotaSchema = 3
+        var quotaSchema: Int? = Self.currentQuotaSchema
         var quotaWork: [CodexWorkReceipt]?
         // Version 2 prices Codex usage with the model attached to each response.
         var billingSchema = 2
@@ -99,7 +100,7 @@ struct LedgerIndex: Sendable {
 
         func restore(path: String) -> FileParse {
             var p = FileParse(modified: modified, size: Int(identity.bytes))
-            p.quotaSchemaCurrent = quotaSchema == 2
+            p.quotaSchemaCurrent = quotaSchema == Self.currentQuotaSchema
             p.indexIdentity = identity; p.fromIndex = true
             p.appendWitness = appendWitness
             p.revision = revision; p.offset = offset
@@ -121,7 +122,7 @@ struct LedgerIndex: Sendable {
         guard SHA256.hash(data: payload).elementsEqual(data.prefix(32)),
               let entry = try? JSONDecoder().decode(Entry.self, from: payload),
               entry.billingSchema == 2 || (kind != .codex && entry.billingSchema == 1),
-              identity == nil || kind != .codex || entry.quotaSchema == 2,
+              identity == nil || kind != .codex || entry.quotaSchema == Entry.currentQuotaSchema,
               kind != .codex || entry.codex?.waits?.needsQuestionReplay != true,
               identity == nil || identity == entry.identity else { return nil }
         return entry.restore(path: path)

@@ -327,7 +327,7 @@ struct MenuBarPanel: View {
                                           alignment: .leading, spacing: 8) {
                                     ForEach(report.snapshot.windows) { window in
                                         CodexQuotaOutlook(report: report, window: window, now: context.date,
-                                                          compact: true, expanded: true, explainsForecast: false)
+                                                          compact: true, expanded: true, explainsForecast: false, menu: true)
                                     }
                                 }
                             }

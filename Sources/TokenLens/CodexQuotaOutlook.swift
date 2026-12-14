@@ -8,9 +8,24 @@ struct CodexQuotaOutlook: View {
     var compact = false
     var expanded = false
     var explainsForecast = true
+    var menu = false
     @Environment(UsageStore.self) private var store
-    @ViewState private var display: CodexQuotaDisplay?
-    @ViewState private var preparation = CodexOutlookPreparation()
+    @ViewState private var local = CodexOutlookSlot()
+    @ViewState private var wake: Date = .distantPast
+
+    private var slot: CodexOutlookSlot {
+        guard report.id == "codex", window.minutes == 10_080 else { return local }
+        return store.weeklyOutlooks[window.id] ?? local
+    }
+
+    private struct PresentedReading: Equatable {
+        let measured: Double
+        let estimate: Double?
+        let state: String
+        let direct: Bool
+        let observed: Date
+        let reset: Date?
+    }
 
     private struct Revision: Equatable {
         let reading: CodexQuotaDisplay.Reading
@@ -21,37 +36,59 @@ struct CodexQuotaOutlook: View {
     var body: some View {
         let snapshot = report.snapshot
         let direct = store.currentAccountLimits
-        let accountSnapshot = direct?.buckets.first(where: { $0.id == report.id })?.snapshot
+        let accountSnapshot = direct?.buckets.first(where: { $0.id == report.id && $0.snapshot.accountKey == snapshot.accountKey })?.snapshot
         let lastDirect = accountSnapshot?.observedAt
         let window = snapshot.anchoredWeeklyWindow(self.window, accountSnapshot: accountSnapshot)
+        let official = accountSnapshot?.windows.first {
+            $0.id == window.id && $0.minutes == window.minutes && CodexQuota.Window.sameReset($0.resetsAt, window.resetsAt)
+        }
         let input = CodexQuotaDisplay.Reading(root: store.quotaRoot, account: snapshot.accountKey, pool: report.id,
                                               window: window, observed: snapshot.observedAt,
-                                              direct: report.direct, lastDirect: lastDirect)
-        let next = display?.receiving(input, at: .now) ?? CodexQuotaDisplay(input)
+                                              direct: report.direct, lastDirect: lastDirect, lastDirectUsed: official?.usedPercent)
+        let slot = self.slot
+        let preparation = slot.preparation
+        let next = slot.display?.receiving(input, at: .now) ?? CodexQuotaDisplay(input)
         let visible = next.reading
         let localUsage = store.codexLocalUsageAt(for: report)
-        let asOf = max(now, min(Date.now, max(input.observed, localUsage ?? .distantPast)))
+        let asOf = max(now, wake, min(Date.now, max(input.observed, localUsage ?? .distantPast)))
         let key = Revision(reading: input, history: store.codexQuotaRevision, holding: next.pending != nil)
         return Group {
             if !visible.window.expired(at: asOf), visible.window.resetsAt != nil {
                 let matching = preparation.forecast(for: visible)
                 let forecast = matching ?? .empty
-                let syncing = preparation.syncing(reading: input, revision: key.history)
-                let computing = matching == nil || preparation.revision != key.history
-                let estimate = forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf)
+                let syncing = preparation.syncing(reading: visible, revision: key.history)
+                let computing = matching == nil
+                let previous = preparation.previousEstimate(for: visible, at: asOf)
+                let estimate = forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf) ?? previous
+                let retained = estimate != nil && (previous != nil || syncing)
+                let rawLabel = forecast.atMeasurement && !syncing ? "已与实测同步" :
+                    forecast.calibrationLabel(at: asOf, computing: computing, syncing: syncing)
+                let clock = max(asOf, Date.now)
+                let recovery = slot.display.map { visible.window.usedPercent < $0.reading.window.usedPercent } ?? false
+                let urgent = !visible.isAccountWeekly || recovery || estimate != nil || forecast.waitingReason == .staleMeasurement ||
+                    forecast.estimate.map { asOf >= $0.validUntil } == true
+                let message = slot.message.updating(estimate == nil ? rawLabel : "", reading: visible, anchor: next.resetAnchor,
+                                                    at: clock, immediate: urgent, computing: computing)
+                let label = message.text
+                let deadline = [estimate?.validUntil, previous.flatMap { _ in preparation.bridgeDeadline },
+                                message.deadline].compactMap { $0 }.filter { $0 > asOf }.min()
+                let state = next.pending != nil ? "checking_log" : input.observed < visible.observed ? "older_log" :
+                    retained ? "last_estimate" : estimate != nil ? "estimated" : label
+                let presented = PresentedReading(measured: visible.window.remainingPercent,
+                    estimate: estimate.map { ($0.remaining * 10).rounded() / 10 }, state: state, direct: visible.direct,
+                    observed: visible.observed, reset: visible.window.resetsAt)
                 VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
                                     separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
-                                    atMeasurement: forecast.atMeasurement && !syncing,
-                                    calibrationLabel: forecast.calibrationLabel(at: asOf, computing: computing, syncing: syncing),
-                                    syncingRequests: syncing,
+                                    calibrationLabel: label,
+                                    syncingRequests: syncing, retainedEstimate: retained,
                                     compact: compact, showDetails: expanded)
                     // Reuse the LIVE expiry boundary so an open, idle panel loses its
                     // scenario on time without polling the account or the ledger.
                     TimelineView(.explicit(StatusDot.refreshDates(last: forecast.lastActivity, presentedAt: asOf))) { _ in
                         let clock = max(asOf, Date.now)
                         let projection = forecast.projection(window: visible.window, observed: visible.observed,
-                                                             now: clock, remainingEstimate: estimate?.remaining)
+                                                             now: clock, remainingEstimate: retained ? nil : estimate?.remaining)
                         if projection.outcome != nil {
                             content(forecast, projection, at: clock)
                         }
@@ -66,20 +103,37 @@ struct CodexQuotaOutlook: View {
                         }
                     }
                 }
+                .onChange(of: message, initial: true) {
+                    if slot.message != message { slot.message = message }
+                }
+                .task(id: deadline) {
+                    guard let deadline else { return }
+                    do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
+                    wake = max(.now, deadline)
+                }
+                .onChange(of: presented, initial: true) {
+                    if visible.isAccountWeekly, !store.isDemo {
+                        store.diagnostics?.weekly(measured: presented.measured, estimate: presented.estimate,
+                                                  state: presented.state, direct: presented.direct, observed: presented.observed,
+                                                  reset: presented.reset, surface: menu ? "menu" : "dashboard")
+                    }
+                }
             } else {
                 CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed,
                                 compact: compact, showDetails: expanded)
             }
         }
         .onChange(of: next, initial: true) {
-            display = next
-            preparation.select(visible)
+            if slot.display != next {
+                slot.preparation.select(visible)
+                slot.display = next
+            }
         }
         .task(id: next.pending?.until) {
-            guard let until = next.pending?.until else { return }
+            guard !visible.isAccountWeekly, let until = next.pending?.until else { return }
             do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
-            guard let current = display, let pending = current.pending, pending.until == until else { return }
-            display = current.receiving(pending.reading, at: max(until, .now))
+            guard let current = slot.display, let pending = current.pending, pending.until == until else { return }
+            slot.display = current.receiving(pending.reading, at: max(until, .now))
         }
         .task(id: key) {
             await prepare(key, for: next, accountSnapshot: accountSnapshot, at: asOf)
@@ -91,13 +145,15 @@ struct CodexQuotaOutlook: View {
         guard !Task.isCancelled, !key.holding, input == visible, !window.expired(at: asOf), window.resetsAt != nil else { return }
         // Reattaching a cached dashboard restarts view tasks. A still-valid fit of the
         // same ledger revision and official reading already contains the requested result.
-        if preparation.hasCurrentEstimate(for: input, revision: key.history, at: asOf) { return }
+        let slot = self.slot
+        if slot.preparation.hasCurrentEstimate(for: input, revision: key.history, at: asOf) { return }
         async let readings = store.codexQuotaReadings()
         async let evidence = store.codexQuotaWorkEvidence(for: report)
         let data = await (readings, evidence)
-        guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root else { return }
+        guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root,
+              slot.display?.reading == input else { return }
         guard let work = data.1 else {
-            preparation.receive(nil, for: input, resetAnchor: next.resetAnchor, revision: key.history)
+            slot.preparation.receive(nil, for: input, resetAnchor: next.resetAnchor, revision: key.history)
             return
         }
         let worker = Task.detached(priority: .utility) { [report, window] in
@@ -105,8 +161,9 @@ struct CodexQuotaOutlook: View {
                                      readings: data.0, work: work, at: .now, accountSnapshot: accountSnapshot)
         }
         let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-        guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root else { return }
-        preparation.receive(result, for: input, resetAnchor: next.resetAnchor, revision: key.history)
+        guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root,
+              slot.display?.reading == input else { return }
+        slot.preparation.receive(result, for: input, resetAnchor: next.resetAnchor, revision: key.history)
     }
 
     private func content(_ forecast: CodexQuotaForecast, _ projection: CodexQuotaForecast.Projection, at now: Date) -> some View {
@@ -168,12 +225,76 @@ struct CodexQuotaOutlook: View {
     }
 }
 
+/// The two weekly presentations share their accepted reading across popover and page lifetimes.
+@MainActor @Observable
+final class CodexOutlookSlot {
+    var display: CodexQuotaDisplay?
+    var preparation = CodexOutlookPreparation()
+    var message = CodexOutlookMessage()
+}
+
+/// A soft diagnostic must persist for a short time before it replaces another.
+struct CodexOutlookMessage: Equatable {
+    private var scope: CodexQuotaDisplay.Reading?
+    private var anchor: Date?
+    private var candidate: String?
+    private var transient = false
+    private(set) var deadline: Date?
+    private(set) var text = ""
+
+    func updating(_ label: String, reading: CodexQuotaDisplay.Reading, anchor: Date?, at now: Date,
+                  immediate: Bool = false, computing: Bool = false) -> Self {
+        var next = self
+        let sameScope = scope.map { reading.sameCycle(as: $0, anchor: self.anchor) } ?? false
+        if sameScope, text == label, candidate == nil, transient == computing { return self }
+        if immediate || text.isEmpty || (transient && !computing) || !sameScope {
+            next.scope = reading
+            next.anchor = anchor
+            next.text = label
+            next.transient = computing
+            next.candidate = nil
+            next.deadline = nil
+        } else if label == text {
+            next.candidate = nil
+            next.deadline = nil
+        } else if label == candidate {
+            if let deadline, now >= deadline {
+                next.text = label
+                next.candidate = nil
+                next.deadline = nil
+            }
+        } else {
+            // A refresh that is still computing supplies no new reason to display.
+            if computing { return self }
+            next.candidate = label
+            next.deadline = now.addingTimeInterval(15)
+        }
+        return next
+    }
+}
+
 /// A pending snapshot is distinct from a completed calculation with no usable work.
 /// Keep the last completed result available only to compatible readings.
 struct CodexOutlookPreparation {
     private var completed: (reading: CodexQuotaDisplay.Reading, anchor: Date?, revision: Int, value: CodexQuotaForecast)?
     private var pending: (reading: CodexQuotaDisplay.Reading, revision: Int)?
-    var revision: Int? { completed?.revision }
+    // Keep the original receipt time and validity. Repeated polls cannot renew a held fraction.
+    private var lastFit: (reading: CodexQuotaDisplay.Reading, anchor: Date?, estimate: CodexQuotaEstimate)?
+    private(set) var bridgeDeadline: Date?
+
+    func previousEstimate(for reading: CodexQuotaDisplay.Reading, at now: Date) -> CodexQuotaEstimate? {
+        guard forecast(for: reading)?.estimate == nil, let fit = lastFit,
+              reading.isAccountWeekly, reading.sameCycle(as: fit.reading, anchor: fit.anchor),
+              reading.observed >= fit.reading.observed, reading.window.remainingPercent > 0,
+              !reading.window.expired(at: now) else { return nil }
+        let step = reading.window.usedPercent - fit.reading.window.usedPercent
+        // A new whole-percent measurement may corroborate the previously inferred tenth.
+        // Allow that handoff only when the estimate lies just below the new measurement.
+        guard step == 0 || (step == 1 && (0...0.5).contains(reading.window.remainingPercent - fit.estimate.remaining)),
+              now < (bridgeDeadline ?? reading.observed.addingTimeInterval(CodexQuotaForecast.Point.weeklyDipGrace))
+        else { return nil }
+        return fit.estimate.displayable(against: reading.window.remainingPercent, at: now)
+    }
 
     func forecast(for reading: CodexQuotaDisplay.Reading) -> CodexQuotaForecast? {
         guard let completed, reading.allowsForecast(from: completed.reading, anchor: completed.anchor) else { return nil }
@@ -191,6 +312,14 @@ struct CodexOutlookPreparation {
     }
 
     mutating func select(_ reading: CodexQuotaDisplay.Reading) {
+        if let lastFit, !reading.allowsForecast(from: lastFit.reading, anchor: lastFit.anchor) {
+            if previousEstimate(for: reading, at: reading.observed) == nil {
+                self.lastFit = nil
+                bridgeDeadline = nil
+            } else if bridgeDeadline == nil {
+                bridgeDeadline = reading.observed.addingTimeInterval(CodexQuotaForecast.Point.weeklyDipGrace)
+            }
+        }
         if let completed, !reading.allowsForecast(from: completed.reading, anchor: completed.anchor) { self.completed = nil }
         if let pending, !reading.sameCycle(as: pending.reading, anchor: pending.reading.window.resetsAt) { self.pending = nil }
     }
@@ -199,6 +328,18 @@ struct CodexOutlookPreparation {
         if let value {
             completed = (reading, resetAnchor, revision, value)
             pending = nil
+            if let fit = value.estimate, reading.isAccountWeekly, fit.showsFractionalRemaining {
+                lastFit = (reading, resetAnchor, fit)
+                bridgeDeadline = nil
+            } else if let fit = lastFit, value.estimate == nil,
+                      value.atMeasurement || value.waitingReason == .awaitingConfirmedWork || value.waitingReason == .smallChange,
+                      let activity = value.lastActivity, activity >= fit.estimate.lastWork,
+                      previousEstimate(for: reading, at: reading.observed) != nil {
+                if bridgeDeadline == nil { bridgeDeadline = reading.observed.addingTimeInterval(CodexQuotaForecast.Point.weeklyDipGrace) }
+            } else {
+                lastFit = nil
+                bridgeDeadline = nil
+            }
         } else {
             pending = (reading, revision)
         }

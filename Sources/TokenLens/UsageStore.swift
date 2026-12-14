@@ -349,6 +349,7 @@ struct PlanStatus: Sendable {
 @Observable
 final class UsageStore {
     let settings: AppSettings
+    let diagnostics: AppDiagnostics?
     let boost = BoostMonitor()
     let consent = ConsentMonitor()
     // Values are the newest local prompt time the user has explicitly acknowledged.
@@ -394,6 +395,7 @@ final class UsageStore {
     private(set) var isCheckingCachedLedger = false
     @ObservationIgnored private var forceIndexRebuild = false
     private(set) var antigravityQuota: AntigravityQuota?
+    let weeklyOutlooks = ["primary": CodexOutlookSlot(), "secondary": CodexOutlookSlot()]
     private var quotaLog = CodexQuotaLog(root: "")
     private(set) var codexQuotaRevision = 0
     @ObservationIgnored private var liveQuota: [CodexQuotaTail.Update] = []
@@ -530,11 +532,12 @@ final class UsageStore {
         }
     }
 
-    func refreshAccountLimits() async {
+    func refreshAccountLimits(automatic: Bool = false) async {
         guard settings.codexEnabled, !readingAccountLimits, !demo else { return }
         let root = quotaRoot, reader = quotaTail
         readingAccountLimits = true
         accountLimitFailure = nil
+        diagnostics?.accountRead(automatic: automatic)
         quotaPolicy.started(at: .now)
         defer {
             readingAccountLimits = false
@@ -546,6 +549,8 @@ final class UsageStore {
                 return (result, try? CodexQuotaJournal.standard.append(result))
             }.value
             guard settings.codexEnabled, root == quotaRoot, reader === quotaTail else { return }
+            diagnostics?.accountRead(automatic: automatic, buckets: result.buckets.count, journalSaved: saved != nil)
+            for bucket in result.buckets { diagnostics?.sample(bucket.snapshot, direct: true) }
             quotaPolicy.finished(success: true, at: .now)
             if let saved { directQuotaSamples = saved }
             else {
@@ -555,6 +560,7 @@ final class UsageStore {
             quotaChanged()
         } catch {
             if settings.codexEnabled && root == quotaRoot && reader === quotaTail {
+                diagnostics?.accountRead(automatic: automatic, error: error)
                 quotaPolicy.finished(success: false, at: .now)
                 accountLimitFailure = (root, (error as? LimitReadError)?.errorDescription ?? "无法启动 Codex 或读取响应")
             }
@@ -629,7 +635,8 @@ final class UsageStore {
 
     @ObservationIgnored private let demo: Bool
 
-    init(settings: AppSettings, demo: Bool = false) {
+    init(settings: AppSettings, demo: Bool = false, diagnostics: AppDiagnostics? = nil) {
+        self.diagnostics = diagnostics
         self.demo = demo
         self.settings = settings
         handledCodexWaits = (settings.defaults.dictionary(forKey: "handledCodexWaits") as? [String: Double] ?? [:])
@@ -895,7 +902,7 @@ final class UsageStore {
         Task { [weak self] in
             guard let self, settings.autoRefreshCodexQuota, root == quotaRoot,
                   quotaPolicy.shouldRead(reports: reportedQuotas, at: .now, recheckAccount: recheckAccount) else { return }
-            await refreshAccountLimits()
+            await refreshAccountLimits(automatic: true)
         }
     }
 
@@ -966,6 +973,10 @@ final class UsageStore {
     private func applyLiveQuota(_ updates: [CodexQuotaTail.Update]) {
         var changed = false, activity = false, otherAccountActive = false
         for update in updates {
+            if let diagnostics {
+                diagnostics.replaysIgnored(update.replayedSamples)
+                for sample in update.samples { diagnostics.sample(sample, direct: false) }
+            }
             if update.restarted {
                 liveQuota.removeAll { $0.path == update.path }
                 changed = true
@@ -1095,6 +1106,8 @@ final class UsageStore {
         if config == loadConfig { boost.reconcile(events, scannedFrom: started) }
         isCheckingCachedLedger = false
         scanMillis = Int(Date().timeIntervalSince(started) * 1000)
+        diagnostics?.scan(files: result.sources.reduce(0) { $0 + $1.files }, records: result.events.count,
+                          failures: result.sources.reduce(0) { $0 + $1.failed }, elapsedMS: scanMillis)
         StartupTrace.mark("ready")
     }
 

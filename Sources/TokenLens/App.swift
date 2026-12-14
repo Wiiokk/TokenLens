@@ -210,7 +210,9 @@ struct TokenLensApp: App {
             if CommandLine.arguments.contains("--demo-dark") { settings.theme = .dark }
             if CommandLine.arguments.contains("--demo-light") { settings.theme = .light }
         }
-        let store = UsageStore(settings: settings, demo: demo)
+        let diagnostics: AppDiagnostics? = demo ? nil : .standard
+        diagnostics?.launched()
+        let store = UsageStore(settings: settings, demo: demo, diagnostics: diagnostics)
         _navigation = ViewState(initialValue: PageNavigation(defaults: defaults))
         _settings = ViewState(initialValue: settings)
         _store = ViewState(initialValue: store)

@@ -35,6 +35,8 @@ struct OpenPriceSettingsButton: View {
 }
 
 struct GeneralSettings: View {
+    @Environment(UsageStore.self) private var store
+    @ViewState private var logError: String?
     @Environment(AppSettings.self) private var settings
     @ViewState private var updating = false
 
@@ -104,6 +106,19 @@ struct GeneralSettings: View {
                 }
             }
             Section("关于") {
+                if let diagnostics = store.diagnostics {
+                    LabeledContent("本机诊断") {
+                        Button("打开诊断日志") {
+                            Task {
+                                do {
+                                    let url = try await diagnostics.fileForViewing()
+                                    logError = NSWorkspace.shared.open(url) ? nil : "未能打开日志，可在访达的「资源库/Logs/Token Lens」中查看。"
+                                } catch { logError = "无法读取诊断日志，请检查资源库的写入权限。" }
+                            }
+                        }
+                    }
+                    if let logError { Text(logError).font(.caption).foregroundStyle(.secondary) }
+                }
                 LabeledContent("版本", value: Self.version)
                 LabeledContent("数据") {
                     Text("只读取本机记录，不上传任何内容").foregroundStyle(.secondary)

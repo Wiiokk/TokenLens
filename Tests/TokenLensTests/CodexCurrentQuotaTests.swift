@@ -70,6 +70,40 @@ struct CodexCurrentQuotaTests {
         #expect(fit(withDips + [.init(date: last.addingTimeInterval(70), used: 34)], work: work, at: 22) == nil)
     }
 
+    @Test func weeklyDelayedWriterAndMatchingAccountReadKeepTheFractionAndItsTraining() throws {
+        // Same shape as a local writer replaying 91% after other sessions reached 90%.
+        let baseline = [point(0, 8), point(10, 9), point(20, 10)]
+        let activity = [row(2), row(5), row(9), row(12), row(15), row(19), row(21, 30)]
+        let lastFlat = point(21, 10)
+        func observation(_ seconds: Double, _ used: Double, direct: Bool = false) -> CodexQuotaForecast.Point {
+            .init(date: lastFlat.date.addingTimeInterval(seconds), used: used, direct: direct)
+        }
+        func replay(_ readings: [CodexQuotaForecast.Point], _ work: [CodexQuotaWork]) -> CodexQuotaEstimate.Fit {
+            CodexQuotaEstimate.evaluate(points: baseline + [lastFlat] + readings, work: work,
+                                         reset: start.addingTimeInterval(604_800), now: readings.last!.date, weekly: true)
+        }
+        let stale = observation(113, 9)
+        let repeatStale = observation(123, 9)
+        for direct in [false, true] {
+            let recovery = observation(134, 10, direct: direct)
+            let reference = try #require(replay([recovery], activity).estimate)
+            #expect(reference.remaining == 89.9)
+            #expect(replay([stale, repeatStale, recovery], activity).estimate == reference)
+            let nextRequest = CodexQuotaWork(id: "next", date: observation(143, 10).date, tokens: 30, model: "gpt-test")
+            #expect(replay([stale, repeatStale, recovery, observation(143, 10)], activity + [nextRequest]).estimate?.remaining == 89.8)
+            // The following real step must learn from the entire preceding interval.
+            let laterWork = activity + [row(25, 170), row(29), row(31, 30)]
+            let next = [point(30, 11), point(31, 11)]
+            #expect(replay([stale, repeatStale, recovery] + next, laterWork) ==
+                    replay([recovery] + next, laterWork))
+        }
+        let lowerAccount = observation(123, 9, direct: true)
+        #expect(replay([stale, lowerAccount], activity) == .waiting(.insufficientSteps))
+        #expect(replay([stale, lowerAccount, observation(134, 10)], activity).estimate == nil)
+        #expect(replay([stale, observation(204, 10)], activity).estimate == nil)
+        #expect(replay([observation(7_201, 9), observation(7_215, 10)], activity).estimate == nil)
+    }
+
     @Test func cacheOutputChangesAndUnconfirmedTrainingDoNotCreateSpuriousPrecision() {
         func mix(_ original: CodexQuotaWork, _ cached: Int, _ output: Int, provisional: Bool = false) -> CodexQuotaWork {
             var item = original

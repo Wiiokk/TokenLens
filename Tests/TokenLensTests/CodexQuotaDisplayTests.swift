@@ -26,9 +26,10 @@ struct CodexQuotaDisplayTests {
         }
         for change in [reading(41, reset: 503), reading(41, root: "other"), reading(41, account: "other"),
                        reading(41, pool: "other"), reading(41, window: "primary"), reading(41, minutes: 300),
-                       reading(41, used: 39), reading(41, lastDirect: 39), reading(-1)] {
+                       reading(41, used: 39), reading(-1)] {
             #expect(!change.allowsForecast(from: input, anchor: display.resetAnchor))
         }
+        #expect(reading(41, lastDirect: 39).allowsForecast(from: input, anchor: first.resetAnchor))
         let fractional = reading(0, used: 38.5)
         #expect(!reading(41, used: 38.5).allowsForecast(from: fractional, anchor: first.resetAnchor))
         let accountRead = reading(41, direct: true, lastDirect: 41)
@@ -49,18 +50,18 @@ struct CodexQuotaDisplayTests {
         }
     }
 
-    @Test func localDipCanRecoverOrExpireAtTheOriginalDeadlineWithoutAnotherEvent() throws {
-        let source = reading(), display = CodexQuotaDisplay(source), dip = reading(1, used: 37)
+    @Test func shortWindowLogDipCanRecoverOrExpireAtTheOriginalDeadlineWithoutAnotherEvent() throws {
+        let source = reading(minutes: 300), display = CodexQuotaDisplay(source), dip = reading(1, used: 37, minutes: 300)
         let holding = display.receiving(dip, at: dip.observed)
         #expect(holding.reading == source)
         let deadline = try #require(holding.pending?.until)
         #expect(deadline == origin.addingTimeInterval(7))
-        let repeatDip = reading(5, used: 37)
+        let repeatDip = reading(5, used: 37, minutes: 300)
         let repeated = holding.receiving(repeatDip, at: repeatDip.observed)
         #expect(repeated.reading == source && repeated.pending?.until == deadline)
         let expired = repeated.receiving(repeatDip, at: deadline)
         #expect(expired.reading == repeatDip && expired.pending == nil)
-        let recovered = reading(6)
+        let recovered = reading(6, minutes: 300)
         let restored = repeated.receiving(recovered, at: recovered.observed)
         #expect(restored.reading == recovered && restored.pending == nil)
         #expect(restored.reading.allowsForecast(from: source, anchor: restored.resetAnchor))
@@ -71,11 +72,11 @@ struct CodexQuotaDisplayTests {
     @Test func realCorrectionsResetsAndScopeChangesTakeEffectWhileHolding() {
         let source = reading()
         let holding = CodexQuotaDisplay(source).receiving(reading(1, used: 37), at: origin.addingTimeInterval(1))
-        let changes = [reading(2, used: 37, direct: true, lastDirect: 2), reading(2, used: 37, lastDirect: 1.5),
+        let changes = [reading(2, used: 37, direct: true, lastDirect: 2),
                        reading(2, used: 37.5), reading(2, used: 36), reading(2, used: 39),
                        reading(2, used: 37, account: "b"), reading(2, used: 37, reset: 503),
                        reading(2, used: 37, pool: "b"), reading(2, used: 37, root: "b"),
-                       reading(2, used: 37, window: "primary"), reading(91, used: 37)]
+                       reading(2, used: 37, window: "primary"), reading(92, used: 37)]
         for change in changes {
             let result = holding.receiving(change, at: change.observed)
             #expect(result.reading == change && result.pending == nil)
@@ -84,6 +85,86 @@ struct CodexQuotaDisplayTests {
         #expect(CodexQuotaDisplay(unknown).receiving(reading(1, used: 37, account: nil), at: origin).pending == nil)
         let old = reading(reset: 1)
         #expect(CodexQuotaDisplay(old).receiving(reading(2, used: 37, reset: 1), at: origin.addingTimeInterval(2)).pending == nil)
+    }
+
+    @Test func isolatedWeeklyLogCannotRewindTheDisplayOrExpireIntoAnUnverifiedRecovery() throws {
+        let high = reading(0, used: 10, reset: 9_000)
+        let low = reading(113, used: 9, reset: 9_000)
+        let holding = CodexQuotaDisplay(high).receiving(low, at: low.observed)
+        #expect(holding.reading == high)
+        let until = try #require(holding.pending?.until)
+        #expect(until == low.observed.addingTimeInterval(90))
+        #expect(holding.receiving(low, at: until).reading == high)
+        let confirmed = reading(134, used: 10, reset: 9_000, direct: true, lastDirect: 134)
+        let cleared = holding.receiving(confirmed, at: confirmed.observed)
+        #expect(cleared.reading == confirmed && cleared.pending == nil)
+        #expect(cleared.receiving(low, at: until).reading == confirmed)
+        let otherWriter = reading(134, used: 9, reset: 9_000, lastDirect: 134)
+        #expect(cleared.receiving(otherWriter, at: until).reading == confirmed)
+        // A direct correction can be hidden behind a newer log in a batched refresh.
+        var verified = reading(135, used: 9, reset: 9_000, lastDirect: 134)
+        verified.lastDirectUsed = 9
+        #expect(holding.receiving(verified, at: verified.observed).reading == verified)
+        verified.lastDirectUsed = 10
+        #expect(holding.receiving(verified, at: verified.observed).reading == high)
+        let corroborated = reading(205, used: 9, reset: 9_000)
+        #expect(holding.receiving(corroborated, at: corroborated.observed).reading == corroborated)
+    }
+
+    @Test func aPreviouslySupportedTenthCanBridgeAWholePointWhileWorkCatchesUp() throws {
+        let base = reading(0, used: 9)
+        let official = reading(20, used: 10, direct: true, lastDirect: 20)
+        let receipt = origin.addingTimeInterval(10)
+        var good = CodexQuotaForecast.empty
+        good.estimate = .init(remaining: 89.9, anchor: origin, lastWork: receipt, intervals: 3, requests: 8,
+                              validUntil: origin.addingTimeInterval(120), weeklyCalibrationPoints: 2)
+        var state = CodexOutlookPreparation()
+        state.receive(good, for: base, resetAnchor: base.window.resetsAt, revision: 1)
+        #expect(state.previousEstimate(for: official, at: official.observed)?.remaining == 89.9)
+        state.select(official)
+        #expect(state.forecast(for: official) == nil)
+        var idle = CodexQuotaForecast.empty
+        idle.waitingReason = .awaitingConfirmedWork
+        idle.lastActivity = receipt
+        state.receive(idle, for: official, resetAnchor: official.window.resetsAt, revision: 2)
+        #expect(state.previousEstimate(for: official, at: official.observed)?.remaining == 89.9)
+        let deadline = try #require(state.bridgeDeadline)
+        let later = reading(65, used: 10, lastDirect: 20)
+        state.receive(idle, for: later, resetAnchor: later.window.resetsAt, revision: 3)
+        #expect(state.bridgeDeadline == deadline)
+        #expect(state.previousEstimate(for: later, at: deadline) == nil)
+        for change in [reading(61, used: 11), reading(61, used: 8), reading(61, used: 10, reset: 1000),
+                       reading(61, used: 10, account: "b"), reading(61, used: 10, pool: "b")] {
+            #expect(state.previousEstimate(for: change, at: change.observed) == nil)
+        }
+        // Retraction of the underlying work immediately withdraws its previous estimate.
+        idle.lastActivity = nil
+        state.receive(idle, for: later, resetAnchor: later.window.resetsAt, revision: 4)
+        #expect(state.previousEstimate(for: later, at: later.observed) == nil)
+    }
+
+    @Test func alternatingDiagnosticsDoNotFlickerAndAnUrgentChangeAppearsImmediately() {
+        let base = reading()
+        var message = CodexOutlookMessage().updating("正在计算估余", reading: base, anchor: base.window.resetsAt,
+                                                       at: origin, computing: true)
+        message = message.updating("暂无新请求", reading: base, anchor: base.window.resetsAt, at: origin)
+        #expect(message.text == "暂无新请求")
+        #expect(message.updating("正在计算估余", reading: base, anchor: base.window.resetsAt,
+                                 at: origin, computing: true) == message)
+        for t in 1...12 {
+            let next = reading(Double(t))
+            let label = t.isMultiple(of: 2) ? "消耗率波动" : "同步中"
+            message = message.updating(label, reading: next, anchor: base.window.resetsAt, at: next.observed)
+            #expect(message.text == "暂无新请求")
+        }
+        let stable = reading(27)
+        message = message.updating("消耗率波动", reading: stable, anchor: base.window.resetsAt, at: stable.observed)
+        #expect(message.text == "消耗率波动" && message.deadline == nil)
+        let switched = reading(28, account: "b")
+        message = message.updating("已与实测同步", reading: switched, anchor: switched.window.resetsAt, at: switched.observed)
+        #expect(message.text == "已与实测同步")
+        message = message.updating("等待新读数", reading: switched, anchor: switched.window.resetsAt, at: switched.observed, immediate: true)
+        #expect(message.text == "等待新读数")
     }
 
     @Test func indexingCanRetainAValidFitButCompletedEmptyEvidenceAndScopeChangesWithdrawIt() throws {

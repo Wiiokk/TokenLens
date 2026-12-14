@@ -29,9 +29,11 @@ struct CodexQuotaGauge: View {
     var measuredAt: Date?
     var estimate: CodexQuotaEstimate?
     var separateEstimate = false
-    var atMeasurement = false
     var calibrationLabel = "额度样本不足"
     var syncingRequests = false
+    var retainedEstimate = false
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @Environment(\.motionDisabled) private var motionDisabled
     var compact = false
     var showDetails = false
     @Environment(\.locale) private var locale
@@ -55,6 +57,7 @@ struct CodexQuotaGauge: View {
     private var readingHelp: String {
         var lines = ["上次实测 " + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
         if let estimate { lines.append("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard)) }
+        if retainedEstimate { lines.append("显示上次有效估余，等待最新记录校准") }
         if syncingRequests { lines.append("正在同步请求记录") }
         lines.append(resetText)
         return lines.joined(separator: "\n")
@@ -85,13 +88,16 @@ struct CodexQuotaGauge: View {
                     if let estimate {
                         QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale))
                             .foregroundStyle(color)
-                        if syncingRequests {
-                            Image(systemName: "arrow.triangle.2.circlepath")
+                        if retainedEstimate {
+                            Image(systemName: syncingRequests ? "arrow.triangle.2.circlepath" : "clock")
                                 .font(.caption2).foregroundStyle(.secondary)
-                                .accessibilityLabel("正在同步请求记录")
+                                .accessibilityLabel(syncingRequests ? "正在同步请求记录，显示上次估余" : "上次估余")
                         }
                     } else {
-                        Text(atMeasurement ? "已与实测同步" : calibrationLabel).foregroundStyle(.secondary)
+                        Text(calibrationLabel)
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.opacity)
+                            .animation(reducedMotion || motionDisabled ? nil : .easeOut(duration: 0.16), value: calibrationLabel)
                     }
                 }
                 .font(.mono(compact ? 12 : 14, weight: .semibold))

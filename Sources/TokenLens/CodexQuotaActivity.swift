@@ -28,6 +28,19 @@ struct CodexQuotaOwner: Sendable, Codable {
     }
     private var pending: Pending?
     private var awaitingPool: [CodexQuotaWork]?
+    private struct CountSnapshot: Codable, Sendable, Equatable {
+        let cumulative: [String: Int]
+        let account: String?
+        let pool: String
+        let plan: String?
+        let windows: [CodexQuota.Window]
+        let credits: CodexCreditBalance?
+    }
+    private var lastCountSnapshot: CountSnapshot?
+    enum Observation {
+        case reading(CodexQuota, [CodexWorkReceipt])
+        case replay
+    }
 
     // Only the first header assigns the billing account. A proven review, foreign
     // provider or unscoped transcript cannot contribute even in an unread prefix.
@@ -130,6 +143,21 @@ struct CodexQuotaOwner: Sendable, Codable {
         return quota
     }
 
+    /// An idle writer can re-emit its last token_count minutes after another
+    /// thread spent quota. The new envelope timestamp alone is not a new reading.
+    mutating func observation(_ limits: [String: Any], info: [String: Any]?, at date: Date) -> Observation? {
+        guard let quota = identified(limits, at: date) else { return nil }
+        if let counts = info?["total_token_usage"] as? [String: Int], let total = counts["total_tokens"], total > 0 {
+            let next = CountSnapshot(cumulative: counts, account: quota.accountKey, pool: quota.poolID,
+                                     plan: quota.planType, windows: quota.windows, credits: quota.credits)
+            if pending == nil, next == lastCountSnapshot { return .replay }
+            lastCountSnapshot = next
+        } else {
+            lastCountSnapshot = nil
+        }
+        return .reading(quota, confirm(quota, info: info))
+    }
+
     mutating func skippedBytes() {
         seenHeader = true
         if forked { ownSegment = false }
@@ -139,6 +167,7 @@ struct CodexQuotaOwner: Sendable, Codable {
         contextTurn = nil
         contextModel = nil
         recentModels = nil
+        lastCountSnapshot = nil
     }
 }
 
@@ -158,6 +187,7 @@ actor CodexQuotaTail {
         let usage: Date?
         let recentActivity: Bool
         var endWitness: Data? = nil
+        var replayedSamples: Int = 0
 
         func covered(by file: FileParse?, through end: Int) -> Bool {
             guard let file, file.quotaSchemaCurrent, let indexed = file.indexIdentity ?? file.quotaPrefixIdentity else { return false }
@@ -214,10 +244,11 @@ actor CodexQuotaTail {
     }
 
     private func parse(_ data: Data, owner: inout CodexQuotaOwner, fractional: ISO8601DateFormatter,
-                       plain: ISO8601DateFormatter) -> (samples: [CodexQuota], work: [CodexWorkReceipt], recentActivity: Bool) {
+                       plain: ISO8601DateFormatter) -> (samples: [CodexQuota], work: [CodexWorkReceipt], recentActivity: Bool, replayedSamples: Int) {
         var samples: [CodexQuota] = []
         var work: [CodexWorkReceipt] = []
         var recentActivity = false
+        var replayedSamples = 0
         for line in data.jsonLines() where Self.markers.contains(where: { line.has($0) }) {
             guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let payload = object["payload"] as? [String: Any] else { continue }
@@ -233,13 +264,19 @@ actor CodexQuotaTail {
                 }
             }
             if type == "event_msg", payload["type"] as? String == "token_count",
-               let fields = payload["rate_limits"] as? [String: Any], let sample = owner.identified(fields, at: date) {
-                samples.append(sample)
-                work.record(owner.confirm(sample, info: payload["info"] as? [String: Any]))
-                if date > Date.now.addingTimeInterval(-120), date <= Date.now { recentActivity = true }
+               let fields = payload["rate_limits"] as? [String: Any],
+               let reading = owner.observation(fields, info: payload["info"] as? [String: Any], at: date) {
+                switch reading {
+                case let .reading(sample, receipts):
+                    samples.append(sample)
+                    work.record(receipts)
+                    if date > Date.now.addingTimeInterval(-120), date <= Date.now { recentActivity = true }
+                case .replay:
+                    replayedSamples += 1
+                }
             }
         }
-        return (samples, work, recentActivity)
+        return (samples, work, recentActivity, replayedSamples)
     }
 
     private struct Repair {
@@ -378,7 +415,7 @@ actor CodexQuotaTail {
             recent.removeAll { $0 == path }
             recent.append(path)
             if recent.count > 16 { cursors.removeValue(forKey: recent.removeFirst()) }
-            updates.append(Update(path: path, identity: id, offset: offset, requiredPrefix: clipping && owner.mayContributeWork ? start + from : 0, samples: parsed.samples, work: parsed.work, restarted: restarted, account: owner.account, usage: owner.lastUsage, recentActivity: parsed.recentActivity, endWitness: witness))
+            updates.append(Update(path: path, identity: id, offset: offset, requiredPrefix: clipping && owner.mayContributeWork ? start + from : 0, samples: parsed.samples, work: parsed.work, restarted: restarted, account: owner.account, usage: owner.lastUsage, recentActivity: parsed.recentActivity, endWitness: witness, replayedSamples: parsed.replayedSamples))
         }
         return updates
     }
