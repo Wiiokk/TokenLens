@@ -45,28 +45,19 @@ struct FlowPage: View {
         let snapshot = store.exploration
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("用量流向").font(.mono(19, weight: .semibold))
-                        Text((store.scope.label) + " · " + store.snapshot.rangeTitle)
-                            .font(.mono(11)).foregroundStyle(.secondary)
+                GlassCard(padding: 14, spacing: 10) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            totals.fixedSize()
+                            Spacer(minLength: 0)
+                            controls
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            totals
+                            controls
+                        }
                     }
-                    Spacer()
-                    Picker("度量", selection: $metric) {
-                        ForEach(FlowMetric.allCases) { Text($0.label).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 210)
-                    Toggle(isOn: $table) { Image(systemName: "tablecells") }
-                        .toggleStyle(.button).help("切换可用键盘浏览的流向明细")
-                }
-                GlassCard(padding: 16, spacing: 12) {
-                    HStack(alignment: .lastTextBaseline, spacing: 9) {
-                        Text(metric == .tokens ? "Token 总量" : "API 等价金额").font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
-                        RollingNumber(metric == .tokens ? Fmt.tokens(Int(graph.total)) : FlowStyle.value(graph.total, metric: metric), value: graph.total)
-                            .font(.mono(26, weight: .semibold)).monospacedDigit()
-                        Spacer()
-                        RollingNumber(graph.recordCount.formatted(), value: Double(graph.recordCount)).font(.mono(14, weight: .semibold)).monospacedDigit()
-                        Text("条记录").font(.mono(10)).foregroundStyle(.secondary)
-                    }
+                    .pageArrival(.heading)
                     Divider()
                     if metric == .cost && graph.unpriced > 0 {
                         Label("\(graph.unpriced) 条未定价记录未计入金额流向", systemImage: "info.circle")
@@ -81,7 +72,8 @@ struct FlowPage: View {
                         NavigationSurface(selection: table) {
                             if table { flowTable }
                             else {
-                                FlowSankey(graph: graph, metric: metric, selection: store.flowSelection) { select($0) }
+                                FlowSankey(graph: graph, metric: metric, generation: request.generation,
+                                           selection: store.flowSelection) { select($0) }
                                     .frame(height: 338)
                             }
                         }
@@ -114,6 +106,7 @@ struct FlowPage: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.padding(16)
+            .pageArrival(.fixed)
         }
         .onChange(of: store.analysisGeneration) { _, _ in offset = 0 }
         .onChange(of: metric) { _, next in
@@ -144,6 +137,29 @@ struct FlowPage: View {
     }
 
     private func select(_ filter: FlowFilter?) { store.flowSelection = filter; offset = 0 }
+
+    private var totals: some View {
+        HStack(alignment: .lastTextBaseline, spacing: 7) {
+            Text(metric == .tokens ? "Token 总量" : "API 等价金额")
+                .font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
+            RollingNumber(metric == .tokens ? Fmt.tokens(Int(graph.total)) : FlowStyle.value(graph.total, metric: metric),
+                          value: graph.total)
+                .font(.mono(24, weight: .semibold))
+            RollingNumber(graph.recordCount.formatted(), value: Double(graph.recordCount))
+                .font(.mono(13, weight: .semibold)).padding(.leading, 7)
+            Text("条记录").font(.mono(10)).foregroundStyle(.secondary)
+        }.monospacedDigit()
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            Picker("度量", selection: $metric) {
+                ForEach(FlowMetric.allCases) { Text($0.label).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Toggle(isOn: $table) { Label("流向明细", systemImage: "tablecells").labelStyle(.iconOnly) }
+                .toggleStyle(.button).help("切换可用键盘浏览的流向明细")
+        }.fixedSize()
+    }
 
     private var flowTable: some View {
         VStack(spacing: 0) {
@@ -363,16 +379,37 @@ struct FlowGeometry {
 struct FlowSankey: View {
     let graph: FlowGraph
     let metric: FlowMetric
+    var generation: Int = 0
     var selection: FlowFilter? = nil
     var onSelect: (FlowFilter) -> Void
 
     var body: some View {
         GeometryReader { geo in
             let size = CGSize(width: geo.size.width, height: max(1, geo.size.height - 28))
-            FlowPlot(graph: graph, metric: metric, selection: selection, onSelect: onSelect,
+            FlowPlot(graph: graph, metric: metric, generation: generation, selection: selection, onSelect: onSelect,
                      layout: FlowGeometry(graph: graph, size: size), size: size)
                 .id(metric)
         }
+    }
+}
+
+/// A gap between marks is still inside the plot. Only leaving the plot starts a grace period.
+/// An exit ticket keeps an older delayed reset from clearing a newer preview.
+struct FlowHoverState: Equatable {
+    private(set) var target: FlowGeometry.Target?
+    private(set) var pendingExit: UUID?
+
+    func moving(over hit: FlowGeometry.Target?) -> Self {
+        Self(target: hit ?? target, pendingExit: nil)
+    }
+
+    func leaving() -> Self {
+        guard target != nil, pendingExit == nil else { return self }
+        return Self(target: target, pendingExit: UUID())
+    }
+
+    func expiring(_ ticket: UUID) -> Self {
+        ticket == pendingExit ? Self() : self
     }
 }
 
@@ -380,11 +417,12 @@ struct FlowSankey: View {
 private struct FlowPlot: View {
     let graph: FlowGraph
     let metric: FlowMetric
+    let generation: Int
     let selection: FlowFilter?
     let onSelect: (FlowFilter) -> Void
     let layout: FlowGeometry
     let size: CGSize
-    @ViewState private var hover: FlowGeometry.Target?
+    @ViewState private var hover = FlowHoverState()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.motionDisabled) private var motionDisabled
 
@@ -408,7 +446,7 @@ private struct FlowPlot: View {
     }
 
     var body: some View {
-        let preview = hover.flatMap(filter(for:))
+        let preview = hover.target.flatMap(filter(for:))
         let active = preview ?? selection
         let focus = active.map { graph.focus(for: $0) }
         VStack(spacing: 6) {
@@ -426,18 +464,26 @@ private struct FlowPlot: View {
             .frame(width: size.width, height: size.height)
             .contentShape(Rectangle())
             .onContinuousHover(coordinateSpace: .local) { phase in
-                let next: FlowGeometry.Target?
+                let next: FlowHoverState
                 switch phase {
-                case .active(let point): next = layout.target(at: point)
-                case .ended: next = nil
+                case .active(let point): next = hover.moving(over: layout.target(at: point))
+                case .ended: next = hover.leaving()
                 }
                 if hover != next { hover = next }
             }
-            .onChange(of: size) { _, _ in hover = nil }
+            .task(id: hover.pendingExit) { [ticket = hover.pendingExit] in
+                guard let ticket else { return }
+                do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
+                guard !Task.isCancelled else { return }
+                hover = hover.expiring(ticket)
+            }
+            .onChange(of: size) { _, _ in hover = FlowHoverState() }
+            .onChange(of: generation) { _, _ in hover = FlowHoverState() }
+            .onChange(of: selection) { _, _ in hover = FlowHoverState() }
             Divider()
             HStack(spacing: 6) {
                 if let active, let focus {
-                    Image(systemName: preview != nil ? "cursorarrow" : "pin.fill")
+                    Image(systemName: active == selection ? "pin.fill" : "cursorarrow")
                     Text(name(for: active)).fontWeight(.semibold).truncationMode(.middle)
                     Text(FlowStyle.value(focus.total, metric: metric) + " · 占总量 " + Fmt.percent(focus.total / graph.total))
                         .monospacedDigit().fixedSize()

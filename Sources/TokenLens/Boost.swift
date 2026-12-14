@@ -32,23 +32,41 @@ struct BoostCounter {
         var tokens = 0
         var requests = 0
         var latest: BoostReading?
+
+        mutating func include(_ row: BoostReading, replacing prior: BoostReading? = nil) {
+            tokens += row.tokens - (prior?.tokens ?? 0)
+            if prior == nil { requests += 1 }
+            if let last = latest, last.date > row.date || (last.date == row.date && last.id > row.id) { return }
+            latest = row
+        }
     }
 
     let start: Date
     let scope: UsageScope
     private var confirmed: [String: BoostReading] = [:]
     private var pending: [String: (reading: BoostReading, arrived: Date)] = [:]
+    private var all = Readout()
+    private var byProject: [String: Readout] = [:]
 
     init(start: Date, scope: UsageScope) {
         self.start = start
         self.scope = scope
     }
 
-    mutating func append(_ readings: [BoostReading], at now: Date) {
-        for row in readings where row.scope == scope {
-            let previous = pending[row.id]?.reading.tokens ?? confirmed[row.id]?.tokens ?? 0
-            if row.tokens > previous { pending[row.id] = (row, now) }
+    @discardableResult
+    mutating func append(_ readings: [BoostReading], at now: Date) -> Bool {
+        var rebuild = false, changed = false
+        for row in readings where row.scope == scope && row.date >= start {
+            let previous = pending[row.id]?.reading ?? confirmed[row.id]
+            guard row.tokens > (previous?.tokens ?? 0) else { continue }
+            pending[row.id] = (row, now)
+            changed = true
+            // A renamed project or a corrected earlier timestamp can change the previous leader.
+            if let previous, previous.project != row.project || previous.date > row.date { rebuild = true }
+            if !rebuild { include(row, replacing: previous) }
         }
+        if rebuild { rebuildReadouts() }
+        return changed
     }
 
     /// A scan can race an append. Keep observations made after the scan began until
@@ -62,6 +80,7 @@ struct BoostCounter {
         pending = pending.filter { key, item in
             item.arrived > cutoff && item.reading.tokens > (confirmed[key]?.tokens ?? 0)
         }
+        rebuildReadouts()
     }
 
     var outstanding: [String: BoostReading] { pending.mapValues(\.reading) }
@@ -77,18 +96,21 @@ struct BoostCounter {
         return result
     }
 
-    func readout(project: String?) -> Readout {
-        var result = Readout()
-        func include(_ row: BoostReading) {
-            guard project == nil || row.project == project else { return }
-            result.tokens += row.tokens
-            result.requests += 1
-            if let last = result.latest, last.date > row.date || (last.date == row.date && last.id >= row.id) { return }
-            result.latest = row
-        }
+    private mutating func include(_ row: BoostReading, replacing previous: BoostReading? = nil) {
+        all.include(row, replacing: previous)
+        byProject[row.project, default: Readout()].include(row, replacing: previous)
+    }
+
+    private mutating func rebuildReadouts() {
+        all = Readout()
+        byProject.removeAll(keepingCapacity: true)
         for row in confirmed.values where pending[row.id] == nil { include(row) }
         for item in pending.values { include(item.reading) }
-        return result
+    }
+
+    func readout(project: String?) -> Readout {
+        guard let project else { return all }
+        return byProject[project] ?? Readout()
     }
 }
 
@@ -142,6 +164,47 @@ actor BoostTail {
             }
         }
     }
+
+    /// Preparing a subscription can touch network volumes and thousands of cached paths.
+    /// Keep that work and the FSEvents stream's lifecycle off the main actor.
+    private var watcher: DirectoryWatcher?
+
+    func prepare(sources: [SourceStatus], scope: UsageScope, cache: [String: FileParse]) -> (roots: [Root], recent: [String]) {
+        var roots: [Root] = []
+        for source in sources where source.enabled && source.client != .chat && source.client != .harness &&
+            (scope.client == nil || scope.client == source.client) {
+            for location in source.locations where location.exists {
+                guard !Task.isCancelled else { return ([], []) }
+                roots.append(Root(path: location.path, client: source.client))
+            }
+        }
+        guard !roots.isEmpty else { return ([], []) }
+        // Keep only the newest six distinct files. An alias must not use two of the six slots.
+        var recent: [(path: String, date: Date)] = []
+        for (path, file) in cache {
+            if Task.isCancelled { return ([], []) }
+            if recent.count == 6, let last = recent.last, file.modified < last.date { continue }
+            guard let root = roots.first(where: { $0.accepts(path) }) else { continue }
+            let physical = root.canonical(path)
+            if let index = recent.firstIndex(where: { $0.path == physical }) {
+                guard file.modified > recent[index].date else { continue }
+                recent.remove(at: index)
+            }
+            let index = recent.firstIndex {
+                file.modified > $0.date || (file.modified == $0.date && physical < $0.path)
+            } ?? recent.endIndex
+            recent.insert((physical, file.modified), at: index)
+            if recent.count > 6 { recent.removeLast() }
+        }
+        return (roots, recent.map(\.path))
+    }
+
+    func subscribe(roots: [Root], onChange: @escaping @Sendable ([String]) -> Void) {
+        guard !Task.isCancelled else { return }
+        watcher = DirectoryWatcher(paths: roots.map(\.path), latency: 0.18, fileEvents: true, onChange: onChange)
+    }
+
+    func unsubscribe() { watcher = nil }
 
     private struct Cursor {
         var identity: LedgerFileIdentity
@@ -217,6 +280,7 @@ actor BoostTail {
             if !position.hasRecords && !chunk.fallback.isEmpty { result.requiresScan = true }
             position.witness = UsageLoader.appendWitness(url: url, through: chunk.offset)
             for (key, raw) in chunk.events {
+                guard !Task.isCancelled else { return result }
                 var event = raw
                 if root.client == .claudeCode {
                     let previous = position.claude[key] ?? Self.claudeResponse(key, in: cached)
@@ -277,7 +341,8 @@ final class BoostMonitor {
     @ObservationIgnored private weak var store: UsageStore?
     @ObservationIgnored private var visible = false
     @ObservationIgnored private var roots: [BoostTail.Root] = []
-    @ObservationIgnored private var watcher: DirectoryWatcher?
+    @ObservationIgnored private var connection: Task<Void, Never>?
+    @ObservationIgnored private var refreshAfterConnection = false
     @ObservationIgnored private var activeFiles: BoostFileWatch?
     @ObservationIgnored private var tail: BoostTail?
     @ObservationIgnored private var paths = Set<String>()
@@ -331,41 +396,56 @@ final class BoostMonitor {
 
     private func connect() {
         guard acceptsRapidUpdates, let store, !store.isDemo else { disconnect(); return }
-        let candidates: [BoostTail.Root] = store.sources.filter {
-            $0.enabled && $0.client != .chat && $0.client != .harness &&
-            (store.scope.client == nil || store.scope.client == $0.client)
-        }.flatMap { source in
-            source.locations.filter(\.exists).map { BoostTail.Root(path: $0.path, client: source.client) }
-        }
-        guard !candidates.isEmpty else { disconnect(); return }
-        let recent = store.cache.compactMap { path, file -> (String, Date)? in
-            guard let root = candidates.first(where: { $0.accepts(path) }) else { return nil }
-            return (root.canonical(path), file.modified)
-        }.sorted { $0.1 > $1.1 }.prefix(6).map(\.0)
-        if roots == candidates {
-            activeFiles?.track(recent)
-            return
-        }
-        disconnect()
-        roots = candidates
-        let reader = BoostTail()
-        tail = reader
-        let changes: @Sendable ([String]) -> Void = { [weak self] changed in
-            Task { @MainActor in
-                guard let self, self.tail === reader else { return }
-                self.enqueue(changed)
+        // A slow volume can take longer to resolve than the next ledger scan.
+        // Coalesce refreshes instead of repeatedly cancelling a subscription before it starts.
+        guard connection == nil else { refreshAfterConnection = true; return }
+        let sources = store.sources, scope = store.scope, cache = store.cache
+        connection = Task { [weak self] in
+            let reader = BoostTail()
+            let plan = await reader.prepare(sources: sources, scope: scope, cache: cache)
+            guard !Task.isCancelled, let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.connection = nil
+                    if self.refreshAfterConnection {
+                        self.refreshAfterConnection = false
+                        self.connect()
+                    }
+                }
             }
+            if self.roots == plan.roots {
+                self.activeFiles?.track(plan.recent)
+                return
+            }
+            guard !plan.roots.isEmpty else { self.detachReader(); return }
+            let changes: @Sendable ([String]) -> Void = { [weak self, weak reader] changed in
+                Task { @MainActor in
+                    guard let self, let reader, self.tail === reader else { return }
+                    self.enqueue(changed)
+                }
+            }
+            await reader.subscribe(roots: plan.roots, onChange: changes)
+            guard !Task.isCancelled else { await reader.unsubscribe(); return }
+            self.detachReader()
+            self.roots = plan.roots
+            self.tail = reader
+            self.activeFiles = BoostFileWatch(onChange: changes)
+            self.enqueue(plan.recent)
         }
-        watcher = DirectoryWatcher(paths: roots.map(\.path), latency: 0.18, fileEvents: true, onChange: changes)
-        activeFiles = BoostFileWatch(onChange: changes)
-        enqueue(recent)
     }
 
     private func disconnect() {
+        connection?.cancel()
+        connection = nil
+        refreshAfterConnection = false
+        detachReader()
+    }
+
+    private func detachReader() {
         worker?.cancel()
         worker = nil
         activeFiles = nil
-        watcher = nil
+        if let previous = tail { Task { await previous.unsubscribe() } }
         tail = nil
         roots = []
         paths.removeAll()
@@ -385,11 +465,11 @@ final class BoostMonitor {
                 let update = await reader.read(paths: batch, roots: self.roots, cache: store.cache, catalog: store.projectCatalog,
                                              scope: store.scope, since: since, book: store.settings.priceBook)
                 guard self.tail === reader, !Task.isCancelled else { return }
-                if !update.rows.isEmpty {
-                    self.counter?.append(update.rows, at: .now)
-                    self.publish()
-                }
-                if update.requiresScan || !update.rows.isEmpty { store.requestReload(boostWrite: true) }
+                guard update.requiresScan || !update.rows.isEmpty else { continue }
+                let advanced = self.counter?.append(update.rows, at: .now) == true
+                if advanced { self.publish() }
+                // Replayed blocks may carry revised metadata, but only new usage needs an expedited scan.
+                store.requestReload(boostWrite: update.requiresScan || advanced)
             }
         }
     }

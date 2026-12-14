@@ -54,6 +54,44 @@ struct FlowGeometryTests {
 }
 
 extension FlowGeometryTests {
+    @Test func gapsPreservePreviewWithoutBecomingClickable() throws {
+        let layout = FlowGeometry(graph: graph, size: CGSize(width: 650, height: 310))
+        let a = try #require(layout.labelRects["p1"])
+        let b = try #require(layout.labelRects["p2"])
+        let gap = CGPoint(x: a.midX, y: (a.maxY + b.minY) / 2)
+        let first = FlowHoverState().moving(over: layout.target(at: CGPoint(x: a.midX, y: a.midY)))
+        #expect(first.target == .node("p1"))
+        #expect(layout.target(at: gap) == nil)
+        let between = first.moving(over: layout.target(at: gap))
+        #expect(between == first)
+        #expect(between.pendingExit == nil)
+        let next = between.moving(over: layout.target(at: CGPoint(x: b.midX, y: b.midY)))
+        #expect(next.target == .node("p2"))
+        let ribbon = try #require(layout.ribbons.first { $0.link.source == "p2" })
+        let point = CGPoint(x: (ribbon.start.x + ribbon.end.x) / 2,
+                            y: (ribbon.start.y + ribbon.end.y + ribbon.height) / 2)
+        #expect(next.moving(over: layout.target(at: point)).target == .link(ribbon.id))
+    }
+
+    @Test func onlyTheLatestUninterruptedPlotExitCanClearAHover() throws {
+        let idle = FlowHoverState()
+        #expect(idle.leaving() == idle)
+        let first = idle.moving(over: .node("p1"))
+        let leaving = first.leaving()
+        let ticket = try #require(leaving.pendingExit)
+        #expect(leaving.target == first.target)
+        #expect(leaving.leaving() == leaving)
+        #expect(leaving.expiring(ticket) == idle)
+        let backInGap = leaving.moving(over: nil)
+        #expect(backInGap == first)
+        #expect(backInGap.expiring(ticket) == first)
+        let second = backInGap.moving(over: .link("p2→m2")).leaving()
+        let secondTicket = try #require(second.pendingExit)
+        #expect(second.expiring(ticket) == second)
+        #expect(second.expiring(secondTicket) == idle)
+        #expect(idle.expiring(secondTicket) == idle)
+    }
+
     @Test func hoverAndClickUseOnlyVisibleLabelAndBarLanes() throws {
         for width in [650.0, 950.0, 1240.0] {
             let layout = FlowGeometry(graph: graph, size: CGSize(width: width, height: 310))

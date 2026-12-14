@@ -111,33 +111,6 @@ struct RequestBrowserState {
     }
 }
 
-/// Animate only the presentation of the three stable regions. Their local state survives
-/// paging, sorting, inspector changes and incoming records; the table keeps its hit coordinates.
-private struct RequestEntrance: ViewModifier {
-    let offset: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.motionDisabled) private var disabled
-    @Environment(\.appearsActive) private var active
-    @ViewState private var entered = false
-
-    func body(content: Content) -> some View {
-        let enabled = active && !reduceMotion && !disabled
-        let settled = entered || !enabled
-        content
-            .animation(enabled ? .easeOut(duration: 0.28) : nil) { region in
-                region.offset(y: settled ? 0 : offset)
-                    .opacity(settled ? 1 : (offset == 0 ? 0.78 : 0.68))
-            }
-            .task {
-                guard !entered else { return }
-                // Let the initial, already legible frame mount before animating to rest.
-                if enabled { await Task.yield() }
-                guard !Task.isCancelled else { return }
-                entered = true
-            }
-    }
-}
-
 struct RequestsPage: View {
     @Environment(UsageStore.self) private var store
     @Binding var query: RequestLogQuery
@@ -161,14 +134,14 @@ struct RequestsPage: View {
                     .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
                     .help(ready ? summary(visible) : "正在筛选…")
             }
-            .modifier(RequestEntrance(offset: -9))
+            .pageArrival(.heading)
 
             GlassCard(padding: 8) {
                 // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
                 RequestTable(rows: rows, selection: $browser.selection, sortOrder: $query.sort,
                              fileForSession: { store.filePath(for: $0) })
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-                    .modifier(RequestEntrance(offset: 0))
+                    .pageArrival(.fixed)
             }
 
             HStack(spacing: 10) {
@@ -182,7 +155,7 @@ struct RequestsPage: View {
                     .disabled(!ready || currentPage + 1 >= visible.pageCount).accessibilityLabel("下一页")
             }
             .controlSize(.small)
-            .modifier(RequestEntrance(offset: 7))
+            .pageArrival(.footer)
         }
         .padding(14)
         .onChange(of: query) { old, new in

@@ -41,6 +41,81 @@ struct ExecutionTests {
         #expect(Set(drawn.map(\.id)) == Set((0..<240).map(String.init)))
     }
 
+    @Test func scoreKeepsEveryParallelTrackAndTheLastImageThroughTheEndOfTheTurn() throws {
+        var events = [event("latest", at: 200)]
+        let ledger = ExecutionDiagnostics.fixture(events: &events)
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [nil], interval: interval, vendor: nil)
+        let layout = ExecutionScoreLayout(try #require(snapshot.turns.first))
+        #expect(layout.lanes.count >= 9)
+        #expect(Set(layout.lanes.map(\.id)).count == layout.lanes.count)
+        #expect(layout.lanes.filter { $0.kind == .command }.map(\.ordinal) == [1, 2, 3])
+        #expect(layout.lanes.filter { $0.kind == .command }.allSatisfy { $0.isParallel })
+        #expect(layout.lanes.last?.kind == .image)
+        #expect(layout.lanes.last?.activities.last?.endedAt == layout.end)
+        #expect(layout.lanes.flatMap(\.activities).count == layout.timedCount)
+    }
+
+    @Test func contextBreaksAtMissingLimitsAndIgnoresEstimatedUsageAndOtherThreads() {
+        var events = (0..<6).map { event("r\($0)", at: Double($0)) }
+        events[1].contextWindow = 0
+        events[3].kind = .background
+        events[4].kind = .compactionEstimate
+        events[5].contextWindow = nil
+        var ledger = ExecutionLedger()
+        for thread in ["root", "other"] {
+            ledger.compactions[thread] = ExecutionCompaction(id: thread, threadID: thread, turnID: nil, date: base)
+        }
+        let snapshot = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [], interval: interval, vendor: nil)
+        let series = ExecutionHealthSeries(snapshot: snapshot, sessionID: "root")
+        #expect(series.points.map(\.id) == ["r0", "r1", "r2", "r5"])
+        #expect(series.tokens.count == 4 && series.occupancy.count == 2)
+        #expect(series.occupancy.samples.map(\.segment) == [0, 2])
+        #expect(snapshot.coverage.contextResponses == series.occupancy.count)
+        #expect(series.marks.map(\.id) == ["root"])
+        #expect(series.nearest(to: base.addingTimeInterval(1))?.occupancy == nil)
+        let empty = ExecutionHealthSeries(snapshot: snapshot, sessionID: "absent")
+        #expect(empty.tokens.samples.isEmpty && empty.marks.isEmpty)
+    }
+
+    @Test func contextPreservesBothExtremesAndUnsampledRequestsAcrossLongSessions() {
+        var snapshot = ExecutionSnapshot()
+        for i in 0..<4_001 {
+            let date = base.addingTimeInterval(Double(i))
+            let tokens = i == 120 ? 12_000 : (i == 122 ? 0 : 100)
+            snapshot.health.append(ExecutionHealthPoint(id: "r\(i)", threadID: "t", date: date,
+                promptTokens: tokens, contextLimit: i == 121 ? 50 : 20_000, cacheShare: 0))
+            if i % 5 == 0 {
+                snapshot.compactions.append(ExecutionCompaction(id: "m\(i)", threadID: "t", date: date))
+            }
+        }
+        let series = ExecutionHealthSeries(snapshot: snapshot, sessionID: "t")
+        #expect(series.tokens.peak == 12_000 && series.occupancy.peak == 2)
+        #expect(series.occupancy.ceiling >= 2)
+        #expect(series.occupancy.samples.contains { $0.id == 121 && $0.value == 2 })
+        #expect(series.tokens.samples.contains { $0.id == 120 && $0.value == 12_000 })
+        for plot in [series.tokens, series.occupancy] {
+            #expect(plot.count == 4_001 && plot.samples.count <= 240)
+            #expect(plot.samples.first?.id == 0 && plot.samples.last?.id == 4_000)
+            #expect(plot.samples.contains { $0.id == 122 && $0.value == 0 })
+        }
+        #expect(series.nearest(to: base.addingTimeInterval(3_501.2))?.id == "r3501")
+        #expect(series.marks.count == 801 && series.tickMarks.count <= 120)
+        let sourceIDs = Set(snapshot.compactions.map(\.id))
+        #expect(series.tickMarks.allSatisfy { sourceIDs.contains($0.id) })
+    }
+
+    @Test func contextWithNoLimitKeepsRawTokensAndDoesNotInventCompression() {
+        var snapshot = ExecutionSnapshot()
+        snapshot.health = [800, 10].enumerated().map { index, tokens in
+            ExecutionHealthPoint(id: "r\(index)", threadID: "t", date: base, promptTokens: tokens, cacheShare: 0)
+        }
+        let series = ExecutionHealthSeries(snapshot: snapshot, sessionID: "t")
+        #expect(series.occupancy.samples.isEmpty)
+        #expect(series.tokens.samples.map(\.value) == [800, 10])
+        #expect(series.marks.isEmpty && series.tickMarks.isEmpty)
+        #expect(series.domain.lowerBound < base && series.domain.upperBound > base)
+    }
+
     @Test func realSchemaParsingIncrementalCompletionAndPrivacyProjection() {
         var file = FileParse(modified: base, size: 0)
         let setup = json("session_meta", ["id": "root", "cwd": "/synthetic/Project", "model_provider": "openai"])

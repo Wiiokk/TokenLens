@@ -278,9 +278,11 @@ struct ExecutionSnapshot: Sendable {
             turn.rootTurnID = e.rootTurnID; turn.contextLimit = e.contextWindow
             if e.turnID == nil { turn.status = "unlinked" }
             byTurn[key] = turn
-            result.health.append(ExecutionHealthPoint(id: e.recordID, threadID: e.sessionId, turnID: e.turnID, date: e.date,
-                promptTokens: e.promptSize, contextLimit: e.contextWindow,
-                cacheShare: e.promptSize > 0 ? Double(e.cacheRead) / Double(e.promptSize) : 0))
+            if e.kind == .request {
+                result.health.append(ExecutionHealthPoint(id: e.recordID, threadID: e.sessionId, turnID: e.turnID, date: e.date,
+                    promptTokens: e.promptSize, contextLimit: e.contextWindow,
+                    cacheShare: e.promptSize > 0 ? Double(e.cacheRead) / Double(e.promptSize) : 0))
+            }
         }
         func allowed(_ thread: String, model: String) -> Bool {
             guard let vendor else { return true }
@@ -377,7 +379,7 @@ struct ExecutionSnapshot: Sendable {
             firstTokenTurns: realTurns.filter { $0.firstTokenMs != nil }.count,
             responses: turns.reduce(0) { $0 + $1.totals.requests },
             linkedResponses: realTurns.reduce(0) { $0 + $1.totals.requests },
-            contextResponses: health.filter { $0.contextLimit != nil }.count,
+            contextResponses: health.filter { $0.occupancy != nil }.count,
             pricedResponses: turns.reduce(0) { $0 + $1.totals.requests - $1.totals.unpriced },
             activities: activities.count, positionedActivities: activities.filter { $0.startedAt != nil }.count)
     }

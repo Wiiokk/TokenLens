@@ -213,7 +213,7 @@ struct ModelsPage: View {
         let peakCost = max(0.000001, byCost.first?.cost ?? 1)
         ScrollView {
             VStack(spacing: 10) {
-                SummaryStrip(items: summary(s))
+                SummaryStrip(items: summary(s)).pageArrival(.heading)
 
                 HStack(alignment: .top, spacing: 10) {
                     GlassCard(spacing: 8) {
@@ -238,11 +238,13 @@ struct ModelsPage: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                .pageArrival()
 
                 GlassCard(padding: 8) {
                     ModelTable(rows: s.models)
                         .frame(height: CGFloat(min(12, max(3, s.models.count))) * 34 + 34)
                 }
+                .pageArrival(.fixed)
             }
             .padding(14)
         }
@@ -277,7 +279,7 @@ struct ProjectsPage: View {
         let peak = Double(max(1, s.projects.first?.tokens ?? 1))
         ScrollView {
             VStack(spacing: 10) {
-                SummaryStrip(items: summary(s))
+                SummaryStrip(items: summary(s)).pageArrival(.heading)
 
                 GlassCard(spacing: 8) {
                     CardHeader(title: "项目排行", subtitle: "按项目归并，前 12 个", symbol: "folder") {
@@ -300,11 +302,13 @@ struct ProjectsPage: View {
                     Text("色块表示来源：单一来源用该来源的颜色，多个来源用蓝色。")
                         .font(.mono(9.5)).foregroundStyle(.tertiary)
                 }
+                .pageArrival()
 
                 GlassCard(padding: 8) {
                     ProjectTable(rows: s.projects)
                         .frame(height: CGFloat(min(14, max(3, s.projects.count))) * 26 + 34)
                 }
+                .pageArrival(.fixed)
             }
             .padding(14)
         }

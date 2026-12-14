@@ -40,14 +40,6 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    /// Keep table cells, inspectors and the flow canvas anchored throughout rapid clicks.
-    var entranceOffset: CGFloat {
-        switch self {
-        case .requests, .models, .projects, .sessions, .flow: 0
-        case .overview, .trends, .execution, .activity, .budget, .sources: 6
-        }
-    }
-
     static let monitor: [Page] = [.overview, .requests]
     static let analysis: [Page] = [.trends, .flow, .execution, .models, .projects, .sessions, .activity]
     static let manage: [Page] = [.budget, .sources]
@@ -109,9 +101,14 @@ struct RootView: View {
         } detail: {
             // The split view owns the viewport; a wide table or segmented picker must not resize the window.
             GeometryReader { _ in
-                NavigationSurface(selection: page) { detail }
+                NavigationSurface(selection: page) {
+                    if page == .requests || page == .sessions {
+                        detail
+                    } else {
+                        detail.clipped()
+                    }
+                }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .modifier(PageEntrance(page: page))
             }
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
@@ -123,7 +120,6 @@ struct RootView: View {
         .frame(minWidth: 960, minHeight: 620)
         .background(WindowBackdrop(boosted: store.boost.enabled))
         .tint(store.boost.enabled ? BoostStyle.accent : nil)
-        .environment(\.boostCounting, store.boost.enabled)
         .background(WindowAccessor())
         .fontDesign(settings.codeFont ? .monospaced : .default)
         .id(settings.codeFont)
@@ -167,17 +163,17 @@ struct RootView: View {
                 requestQuery = RequestLogQuery()
                 recentRequestID = row.id
                 page = .requests
-            }
+            }.pageArrival()
         case .requests: RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser)
-        case .trends: TrendsPage()
+        case .trends: TrendsPage().pageArrival()
         case .flow: FlowPage()
-        case .execution: ExecutionPage()
+        case .execution: ExecutionPage().pageArrival()
         case .models: ModelsPage()
         case .projects: ProjectsPage()
         case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
-        case .activity: ActivityPage()
-        case .budget: BudgetPage()
-        case .sources: SourcesPage()
+        case .activity: ActivityPage().pageArrival()
+        case .budget: BudgetPage().pageArrival()
+        case .sources: SourcesPage().pageArrival()
         }
     }
 
@@ -291,11 +287,11 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) { SidebarSummary().padding(10) }
+        .safeAreaInset(edge: .bottom) { SidebarSummary().environment(\.boostCounting, store.boost.enabled).padding(10) }
     }
 }
 
-/// Only the newly selected symbol moves. The data remains fully opaque and immediately interactive.
+/// Play the sidebar symbol once, independently of the destination’s entrance.
 private struct SidebarPageLabel: View {
     let destination: Page
     let selected: Bool

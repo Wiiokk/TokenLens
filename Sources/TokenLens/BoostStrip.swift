@@ -1,6 +1,9 @@
 import SwiftUI
 
 enum BoostStyle {
+    static let shift = Animation.timingCurve(0.22, 0.78, 0.26, 1, duration: 0.34)
+    static let change = AnyTransition.offset(y: 9).combined(with: .opacity)
+    static let regular = AnyTransition.offset(y: -9).combined(with: .opacity)
     static let tint = Color(light: 0xAF4D05, dark: 0xFFAD54)
     static let amber = Color(hex: 0xF08826)
     static let accent = Color(light: 0xB65006, dark: 0xF08826)
@@ -29,6 +32,7 @@ struct BoostSwitch: View {
             .animation(disabled || reduced ? nil : .smooth(duration: 0.3), value: on)
         }
         .buttonStyle(.plain)
+        .background(BoostWave(on: on, animated: !reduced && !disabled))
         .help(on ? "停止本次 Boost 计数" : "开启 Boost，日志写入后立即累计新请求的 Token")
         .accessibilityLabel("Boost 实时计数")
         .accessibilityValue(on ? "已开启" : "已关闭")
@@ -37,19 +41,11 @@ struct BoostSwitch: View {
 
 struct BoostStrip: View {
     @Environment(UsageStore.self) private var store
-    @Environment(\.motionDisabled) private var disabled
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let boost = store.boost
         let value = boost.readout
-        HStack(spacing: 12) {
-            Image(systemName: "bolt.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(LinearGradient(colors: [Color(hex: 0xFFC658), BoostStyle.amber],
-                                                startPoint: .topLeading, endPoint: .bottomTrailing))
-                .symbolEffect(.bounce, options: .speed(1.5), value: disabled || reduced ? 0 : value.tokens)
-                .accessibilityHidden(true)
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text("本次新增")
@@ -57,13 +53,14 @@ struct BoostStrip: View {
                         Text(start, format: .dateTime.hour().minute().second())
                         Text("起")
                     }
-                }.font(.mono(9)).foregroundStyle(.secondary)
+                }.font(.mono(9.5)).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    RollingNumber("+" + Fmt.exact(value.tokens), value: Double(value.tokens), counting: { "+" + Fmt.exact(Int($0.rounded())) })
-                        .font(.mono(19, weight: .semibold)).foregroundStyle(BoostStyle.tint)
+                    RollingNumber("+" + Fmt.exact(value.tokens), value: Double(value.tokens), liftDigits: true, counting: { "+" + Fmt.exact(Int($0.rounded())) })
+                        .font(.mono(16, weight: .semibold)).foregroundStyle(BoostStyle.tint)
+                        .lineLimit(1).minimumScaleFactor(0.66)
                     Text("Token").font(.mono(10)).foregroundStyle(.secondary)
                 }
-            }.fixedSize()
+            }.frame(width: 185, alignment: .leading)
             Divider().frame(height: 26)
             VStack(alignment: .leading, spacing: 3) {
                 if let last = value.latest {
@@ -81,7 +78,9 @@ struct BoostStrip: View {
             }
             .lineLimit(1)
             Spacer(minLength: 0)
-            if boost.conserving { Text("节能刷新").font(.caption).foregroundStyle(.secondary) }
+            if boost.conserving {
+                Image(systemName: "leaf.fill").foregroundStyle(.secondary).help("节能刷新").accessibilityLabel("节能刷新")
+            }
             Menu {
                 Picker("跟踪项目", selection: Binding(get: { boost.project }, set: { boost.select($0) })) {
                     Text("全部项目").tag(String?.none)
@@ -94,10 +93,10 @@ struct BoostStrip: View {
                     .lineLimit(1).truncationMode(.middle)
             }
             .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
-            .frame(minWidth: 85, idealWidth: 125, maxWidth: 155)
+            .frame(minWidth: 85, idealWidth: 112, maxWidth: 141)
             .help("跟踪指定项目，本次计数从开启 Boost 或切换来源时开始")
         }
-        .background(BoostVisibility(monitor: boost))
+        .environment(\.boostCounting, true)
         .help("只累计开启以来、当前来源的实测请求。日志写入后更新数字，图表最快每秒同步一次。归档和压缩日志随常规扫描更新。")
     }
 
@@ -111,7 +110,7 @@ struct BoostStrip: View {
 
 /// Only keep the low-latency file descriptors while the readout can be seen.
 /// Switching to an editor beside Token Lens still lets the user watch the numbers.
-private struct BoostVisibility: NSViewRepresentable {
+struct BoostVisibility: NSViewRepresentable {
     let monitor: BoostMonitor
     func makeNSView(context: Context) -> Sensor { Sensor(monitor) }
     func updateNSView(_ view: Sensor, context: Context) {}

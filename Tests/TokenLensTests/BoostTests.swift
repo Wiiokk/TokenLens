@@ -59,6 +59,70 @@ struct BoostTests {
         #expect(BoostReading(row("a", client: .antigravity, vendor: .anthropic), scope: .antigravity, since: start) != nil)
     }
 
+    @Test func watchPlanSelectsSixDistinctNewestLogsFromTheEnabledScope() async throws {
+        let alias = "/tmp/boost-plan-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: alias, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: alias) }
+        var codex = SourceStatus(client: .codex, root: alias, enabled: true)
+        codex.locations = [.init(label: "Local", path: alias, exists: true)]
+        var cache: [String: FileParse] = [:]
+        for index in 0..<2_000 {
+            cache[alias + "/log-\(index).jsonl"] = FileParse(modified: start.addingTimeInterval(Double(index)), size: 0)
+        }
+        let physical = "/private" + alias
+        cache[physical + "/log-1999.jsonl"] = FileParse(modified: start.addingTimeInterval(2_001), size: 0)
+        cache[alias + "/other.jsonl.zst"] = FileParse(modified: start.addingTimeInterval(2_002), size: 0)
+        cache[alias + "-other/log.jsonl"] = FileParse(modified: start.addingTimeInterval(2_003), size: 0)
+        let tail = BoostTail()
+        let plan = await tail.prepare(sources: [codex], scope: .all, cache: cache)
+        let expected = (1_994...1_999).reversed().map { physical + "/log-\($0).jsonl" }
+        #expect(plan.recent == expected)
+        let other = await tail.prepare(sources: [codex], scope: .antigravity, cache: cache)
+        #expect(other.roots.isEmpty && other.recent.isEmpty)
+        codex.enabled = false
+        let disabled = await tail.prepare(sources: [codex], scope: .all, cache: cache)
+        #expect(disabled.roots.isEmpty && disabled.recent.isEmpty)
+    }
+
+    @Test func onlyNewUsageAdvancesTheRapidScan() throws {
+        var counter = BoostCounter(start: start, scope: .all)
+        let event = row("a")
+        let first = try #require(BoostReading(event, scope: .all, since: start))
+        let older = try #require(BoostReading(row("a", tokens: 50), scope: .all, since: start))
+        let stale = try #require(BoostReading(row("stale", at: -1), scope: .all, since: .distantPast))
+        let increased = try #require(BoostReading(row("a", tokens: 90), scope: .all, since: start))
+        let fresh = counter.append([first], at: start)
+        let replayed = counter.append([first, older, stale], at: start.addingTimeInterval(2))
+        #expect(fresh && !replayed)
+        counter.reconcile(sorted: [event], scannedFrom: start.addingTimeInterval(3))
+        let repeated = counter.append([first, older], at: start.addingTimeInterval(4))
+        let progressed = counter.append([first, increased, older], at: start.addingTimeInterval(5))
+        #expect(!repeated && progressed)
+        #expect(counter.readout(project: nil).tokens == 90 && counter.readout(project: nil).requests == 1)
+    }
+
+    @Test func incrementalReadoutsFollowCumulativeBlocksAndProjectCorrections() {
+        var counter = BoostCounter(start: start, scope: .all)
+        let first = row("a", at: 1), second = row("b", at: 2, project: "Orbit")
+        counter.reconcile(sorted: [first, second], scannedFrom: start)
+        let updates = [row("a", at: 1, tokens: 90), row("a", at: 1, tokens: 110),
+                       row("a", at: 1, tokens: 90), row("b", at: 2, tokens: 75, project: "Orbit")]
+        counter.append(updates.compactMap { BoostReading($0, scope: .all, since: start) }, at: start.addingTimeInterval(3))
+        #expect(counter.readout(project: nil).tokens == 185)
+        #expect(counter.readout(project: nil).requests == 2)
+        #expect(counter.readout(project: nil).latest?.tokens == 75)
+        #expect(counter.readout(project: "Atlas").latest?.tokens == 110)
+        let corrected = row("b", at: 0, tokens: 80, project: "Atlas")
+        counter.append([corrected].compactMap { BoostReading($0, scope: .all, since: start) }, at: start.addingTimeInterval(4))
+        #expect(counter.readout(project: "Orbit") == BoostCounter.Readout())
+        #expect(counter.readout(project: nil).latest?.id == "a")
+        #expect(counter.readout(project: "Atlas").tokens == 190 && counter.readout(project: "Atlas").requests == 2)
+        counter.reconcile(sorted: [corrected, updates[1]], scannedFrom: start.addingTimeInterval(5))
+        #expect(counter.outstanding.isEmpty)
+        #expect(counter.readout(project: nil) == counter.readout(project: "Atlas"))
+        #expect(counter.readout(project: nil).tokens == 190 && counter.readout(project: nil).requests == 2)
+    }
+
     @Test func headlinePreviewCannotDoubleCountOrLeakAcrossPeriods() throws {
         var snapshot = Snapshot()
         snapshot.interval = DateInterval(start: start, duration: 30)

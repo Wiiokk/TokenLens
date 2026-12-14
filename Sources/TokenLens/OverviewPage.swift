@@ -143,60 +143,86 @@ struct LiveStrip: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+
     var body: some View {
-        GlassCard(padding: 9, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                strip(statusWidth: 201, chartWidth: 76, showToday: true)
-                strip(statusWidth: 151, chartWidth: 44, showToday: true)
-                strip(statusWidth: 132, chartWidth: 32, showToday: false)
-            }
-            if store.boost.enabled {
-                Divider().overlay(BoostStyle.amber.opacity(0.2))
-                BoostStrip().padding(.horizontal, 4)
-            }
-        }.fixedSize(horizontal: false, vertical: true)
+        let on = store.boost.enabled
+        let motion = reduced || disabled ? nil : BoostStyle.shift
+        GlassCard(padding: 9, spacing: 0) {
+            GeometryReader { bounds in
+                HStack(spacing: 0) {
+                    status(width: bounds.size.width >= 880 ? 201 : 154)
+                    segmentDivider
+                    // Keep the status lamp, menu hit regions and pinned header at a constant height.
+                    ZStack(alignment: .leading) {
+                        if on {
+                            BoostStrip().transition(BoostStyle.change)
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                metrics(chartWidth: 76, showToday: true)
+                                metrics(chartWidth: 44, showToday: true)
+                                metrics(chartWidth: 32, showToday: false)
+                            }.transition(BoostStyle.regular)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .animation(motion, value: on)
+                }.frame(height: bounds.size.height)
+            }.frame(height: 34)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            // A fading-out readout must not keep a file subscription alive.
+            if on { BoostVisibility(monitor: store.boost) }
+        }
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(BoostStyle.amber.opacity(store.boost.enabled ? 0.44 : 0), lineWidth: pixel)
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            shape.strokeBorder(BoostStyle.amber.opacity(0.44), lineWidth: pixel)
+                .opacity(on ? 1 : 0)
+                .animation(motion, value: on)
                 .allowsHitTesting(false)
         }
     }
 
-    private func strip(statusWidth: CGFloat, chartWidth: CGFloat, showToday: Bool) -> some View {
+    private func status(width statusWidth: CGFloat) -> some View {
+        let p = store.pulse
+        return TimelineView(.periodic(from: p.last?.date ?? .now, by: 10)) { _ in
+            let now = Date.now
+            let latest = store.boost.readout.latest
+            let ahead = (latest?.date ?? .distantPast) > (p.last?.date ?? .distantPast)
+            let date = ahead ? latest?.date : p.last?.date
+            let model = ahead ? latest.map { Pricing.displayName($0.model) } : p.last?.model
+            let age = date.map { now.timeIntervalSince($0) } ?? .infinity
+            let live = StatusDot.isLive(date, at: now)
+            Button {
+                if let last = p.last { openRecentRequest(last) }
+            } label: {
+                HStack(spacing: 3) {
+                    StatusDot(active: live, boosted: store.boost.enabled)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text("实时用量").font(.system(size: 12, weight: .semibold))
+                            LiveStatusLabel(active: live, boosted: store.boost.enabled)
+                            Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary)
+                        }
+                        Text(model.map { Self.ago(age) + " · " + $0 } ?? "暂无请求")
+                            .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                }.frame(width: statusWidth, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(p.last == nil)
+                .accessibilityLabel("实时用量，查看最近请求")
+                .accessibilityValue((live ? "活跃，" : "空闲，") + (model.map { Self.ago(age) + "，" + $0 } ?? "暂无请求"))
+                .help(ahead ? "最新请求正在同步，点击查看上一条已入账的请求" : (p.last.map { "在请求流中定位 " + $0.model + " 最近一次请求" } ?? "当前来源暂无请求"))
+        }
+    }
+
+    private func metrics(chartWidth: CGFloat, showToday: Bool) -> some View {
         let p = store.pulse
         return HStack(spacing: 0) {
-            TimelineView(.periodic(from: p.last?.date ?? .now, by: 10)) { _ in
-                let now = Date.now
-                let latest = store.boost.readout.latest
-                let ahead = (latest?.date ?? .distantPast) > (p.last?.date ?? .distantPast)
-                let date = ahead ? latest?.date : p.last?.date
-                let model = ahead ? latest.map { Pricing.displayName($0.model) } : p.last?.model
-                let age = date.map { now.timeIntervalSince($0) } ?? .infinity
-                let live = StatusDot.isLive(date, at: now)
-                Button {
-                    if let last = p.last { openRecentRequest(last) }
-                } label: {
-                    HStack(spacing: 3) {
-                        StatusDot(active: live, boosted: store.boost.enabled)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
-                                Text("实时用量").font(.system(size: 12, weight: .semibold))
-                                LiveStatusLabel(active: live, boosted: store.boost.enabled)
-                                Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary)
-                            }
-                            Text(model.map { Self.ago(age) + " · " + $0 } ?? "暂无请求")
-                                .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        }
-                    }.frame(width: statusWidth, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(p.last == nil)
-                    .accessibilityLabel("实时用量，查看最近请求")
-                    .accessibilityValue((live ? "活跃，" : "空闲，") + (model.map { Self.ago(age) + "，" + $0 } ?? "暂无请求"))
-                    .help(ahead ? "最新请求正在同步，点击查看上一条已入账的请求" : (p.last.map { "在请求流中定位 " + $0.model + " 最近一次请求" } ?? "当前来源暂无请求"))
-            }
-            segmentDivider
             segment("速率 · 15 分钟均值", Fmt.tokens(p.ratePerMinute) + "/min", raw: Double(p.ratePerMinute),
                     counting: { Fmt.tokens(Int($0.rounded())) + "/min" }) {
-                Sparkline(values: p.perMinute, color: store.boost.enabled ? BoostStyle.accent : Palette.accent).frame(width: chartWidth, height: 22)
+                Sparkline(values: p.perMinute, color: Palette.accent).frame(width: chartWidth, height: 22)
                     .accessibilityHidden(true).help("近 60 分钟每分钟 Token")
             }
             segmentDivider
@@ -260,34 +286,54 @@ private struct HeroNumbers: View {
     let snapshot: Snapshot
     @Environment(UsageStore.self) private var store
 
+    @Environment(\.motionDisabled) private var disabled
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
     var body: some View {
         let boosted = store.boost.enabled
         let live = BoostProjection(snapshot: snapshot, pending: store.boost.outstanding)
         let amount = live.amount
         let total = live.tokens
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(boosted ? "Token · 实时" : "Token").font(.mono(10)).foregroundStyle(.secondary)
-                let (number, unit) = boosted ? (Fmt.exact(total), "") : Fmt.compactParts(Double(total))
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    RollingNumber(number, value: Double(total), counting: { Fmt.exact(Int($0.rounded())) })
-                        .font(.mono(boosted ? 25 : 32, weight: .semibold)).minimumScaleFactor(0.6)
-                    Text(unit).font(.mono(13, weight: .medium)).foregroundStyle(.secondary)
-                }.lineLimit(1).help(Fmt.exact(total) + " Token")
+        GeometryReader { bounds in
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(boosted ? "Token · 实时" : "Token").font(.mono(10)).foregroundStyle(.secondary)
+                    ZStack(alignment: .leading) {
+                        if boosted {
+                            RollingNumber(Fmt.exact(total), value: Double(total), liftDigits: true, counting: { Fmt.exact(Int($0.rounded())) })
+                                .font(.mono(25, weight: .semibold)).minimumScaleFactor(0.55)
+                                .foregroundStyle(BoostStyle.tint)
+                                .environment(\.boostCounting, true)
+                                .transition(BoostStyle.change)
+                        } else {
+                            let (number, unit) = Fmt.compactParts(Double(total))
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                RollingNumber(number, value: Double(total))
+                                    .font(.mono(32, weight: .semibold)).minimumScaleFactor(0.6)
+                                Text(unit).font(.mono(13, weight: .medium)).foregroundStyle(.secondary)
+                            }.transition(BoostStyle.regular)
+                        }
+                    }
+                    .frame(height: 39, alignment: .leading)
+                    .lineLimit(1).help(Fmt.exact(total) + " Token")
+                    .animation(disabled || reduced ? nil : BoostStyle.shift, value: boosted)
+                }
+                .frame(width: min(217, bounds.size.width * 0.51), alignment: .leading)
+                Divider().frame(height: 31)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text("API 等价金额")
+                        if amount.unpriced > 0 { Image(systemName: "info.circle") }
+                    }.font(.mono(10)).foregroundStyle(.secondary)
+                        .help(amount.unpriced > 0 ? "\(amount.unpriced) 条记录未定价，金额包含已定价的部分。" : "按当前 API 价格折算")
+                    RollingNumber(Fmt.coveredMoney(amount, approximate: true), value: amount.pricedRecords > 0 ? amount.value : nil,
+                                  counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) }).font(.mono(17, weight: .semibold))
+                        .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
+                }
+                .environment(\.boostCounting, boosted)
+                Spacer(minLength: 0)
             }
-            Divider().frame(height: 31)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text("API 等价金额")
-                    if amount.unpriced > 0 { Image(systemName: "info.circle") }
-                }.font(.mono(10)).foregroundStyle(.secondary)
-                    .help(amount.unpriced > 0 ? "\(amount.unpriced) 条记录未定价，金额包含已定价的部分。" : "按当前 API 价格折算")
-                RollingNumber(Fmt.coveredMoney(amount, approximate: true), value: amount.pricedRecords > 0 ? amount.value : nil,
-                              counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) }).font(.mono(17, weight: .semibold))
-                    .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
+        }.frame(height: 53)
     }
 }
 

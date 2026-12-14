@@ -147,7 +147,7 @@ private struct ExecutionTurnsCard: View {
         VStack(spacing: 10) {
             if let selected = current {
                 ExecutionScoreCard(turn: selected)
-                ExecutionHealthCard(snapshot: snapshot, sessionID: selected.threadID)
+                ExecutionHealthCard(snapshot: snapshot, sessionID: selected.threadID, turnID: selected.id)
             }
             GlassCard(padding: 12, spacing: 8) {
                 CardHeader(title: "任务轮次", subtitle: "一轮可包含多个模型请求与并行工具", symbol: "list.bullet.rectangle", tag: "turns") {
@@ -202,7 +202,6 @@ private struct ExecutionTurnsCard: View {
 
 struct ExecutionScoreCard: View {
     let turn: ExecutionTurn
-    var staticPreview = false
     @ViewState private var selectedActivityID: String?
     private var selectedActivity: ExecutionActivity? {
         selectedActivityID.flatMap { id in turn.activities.first { $0.id == id } }
@@ -215,7 +214,7 @@ struct ExecutionScoreCard: View {
                 TagLabel(text: turn.isPartial ? "部分轮次" : ExecutionFormat.status(turn.status))
             }
             readouts
-            ExecutionScore(layout: ExecutionScoreLayout(turn), selectedID: $selectedActivityID, staticPreview: staticPreview)
+            ExecutionScore(layout: ExecutionScoreLayout(turn), selectedID: $selectedActivityID)
             activityDetail
             Text(turn.isPartial ? "此轮跨出筛选范围，用量只含范围内响应；完整耗时不进入汇总。时间片段保留记录的起止时间。" : "时间轨道允许并行重叠；空白仅代表未归因，不等同于模型思考。首 Token 等待是轮次级读数。")
                 .font(.mono(9.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -265,9 +264,27 @@ struct ExecutionScoreCard: View {
 
 /// Layout metadata only. The visible spans retain their logged start and end times.
 struct ScoreLane: Identifiable {
-    var id: String
-    var label: String
+    let kind: ExecutionActivityKind
+    let ordinal: Int
+    var isParallel = false
     var activities: [ExecutionActivity]
+    var id: String { "\(kind.rawValue)|\(ordinal)" }
+    var label: String { isParallel ? "\(kind.label) \(ordinal)" : kind.label }
+}
+
+private extension ExecutionActivityKind {
+    var trackColor: Color {
+        switch self {
+        case .model, .command: Palette.accent
+        case .edit: Palette.series(2)
+        case .search, .compaction: Palette.series(3)
+        case .connector: Palette.series(6)
+        case .agent: Color(light: 0x078494, dark: 0x46BDCA)
+        case .image: Palette.series(4)
+        case .plan: Palette.series(1)
+        case .other: Palette.other
+        }
+    }
 }
 
 struct ExecutionScoreLayout {
@@ -280,29 +297,36 @@ struct ExecutionScoreLayout {
     init(_ turn: ExecutionTurn) {
         // Snapshot construction orders activities by start time. Only 240 spans are drawn,
         // but the window and missing count still cover every activity.
-        var lanes: [ScoreLane] = []
+        var order: [ExecutionActivityKind] = []
+        var tracks: [ExecutionActivityKind: [ScoreLane]] = [:]
         var first = turn.startedAt ?? turn.date, last = turn.endedAt ?? turn.date, count = 0
         for activity in turn.activities {
             guard let start = activity.startedAt, start <= activity.endedAt else { continue }
             first = min(first, start); last = max(last, activity.endedAt)
             count += 1
             guard count <= 240 else { continue }
-            let kind = activity.kind.label
-            if let lane = lanes.firstIndex(where: { $0.label == kind && ($0.activities.last?.endedAt ?? .distantPast) <= start }) {
-                lanes[lane].activities.append(activity)
+            let kind = activity.kind
+            if let lane = tracks[kind]?.firstIndex(where: { ($0.activities.last?.endedAt ?? .distantPast) <= start }) {
+                tracks[kind]?[lane].activities.append(activity)
             } else {
-                lanes.append(ScoreLane(id: "\(kind)|\(lanes.count)", label: kind, activities: [activity]))
+                let ordinal = (tracks[kind]?.count ?? 0) + 1
+                if ordinal == 1 { order.append(kind) }
+                if ordinal == 2 { tracks[kind]?[0].isParallel = true }
+                tracks[kind, default: []].append(ScoreLane(kind: kind, ordinal: ordinal,
+                    isParallel: ordinal > 1, activities: [activity]))
             }
         }
         self.start = first; self.end = max(first.addingTimeInterval(0.001), last)
-        self.timedCount = count; self.missing = turn.activities.count - count; self.lanes = lanes
+        self.timedCount = count; self.missing = turn.activities.count - count
+        self.lanes = order.flatMap { tracks[$0] ?? [] }
     }
 }
 
 private struct ExecutionScore: View {
     let layout: ExecutionScoreLayout
     @Binding var selectedID: String?
-    var staticPreview = false
+    private let labelWidth: CGFloat = 88
+    private let trackHeight: CGFloat = 17
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -310,17 +334,14 @@ private struct ExecutionScore: View {
                 Text("此轮没有同时记录起止时间的工具活动").font(.mono(10)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 48)
             } else {
-                if staticPreview {
-                    laneRows
-                } else {
-                    ScrollView(.vertical) { laneRows }
-                        .frame(height: min(170, CGFloat(layout.lanes.count * 20)))
-                }
+                // Both hosts scroll the entire card. An inner viewport used to cut
+                // through track nine and separate the time axis from the last row.
+                laneRows
                 HStack {
-                    Text(layout.start.formatted(.dateTime.hour().minute().second()))
+                    Text(axisTime(layout.start))
                     Spacer()
-                    Text(layout.end.formatted(.dateTime.hour().minute().second()))
-                }.font(.mono(9)).foregroundStyle(.tertiary).padding(.leading, 74)
+                    Text(axisTime(layout.end))
+                }.font(.mono(9.5)).foregroundStyle(.secondary).padding(.leading, labelWidth + 10)
             }
             let missing = layout.missing
             if missing > 0 || layout.timedCount > 240 {
@@ -331,24 +352,34 @@ private struct ExecutionScore: View {
     }
 
     private var laneRows: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 3) {
             ForEach(layout.lanes) { lane in
                 HStack(spacing: 10) {
-                    Text(lane.label).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1).frame(width: 64, alignment: .leading)
-                    laneTrack(lane).frame(height: 15)
+                    HStack(spacing: 5) {
+                        Circle().fill(lane.kind.trackColor).frame(width: 5, height: 5)
+                        Text(lane.label).font(.mono(10)).lineLimit(1).minimumScaleFactor(0.85)
+                    }.frame(width: labelWidth, alignment: .leading)
+                    laneTrack(lane).frame(height: trackHeight)
                 }
             }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func axisTime(_ date: Date) -> String {
+        if !Calendar.current.isDate(layout.start, inSameDayAs: layout.end) {
+            return date.formatted(.dateTime.month(.defaultDigits).day().hour().minute().second())
         }
+        return date.formatted(.dateTime.hour().minute().second())
     }
 
     private func laneTrack(_ lane: ScoreLane) -> some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Rectangle().fill(Color.primary.opacity(0.05)).frame(height: 1)
+                Rectangle().fill(Color.primary.opacity(0.09)).frame(height: 1)
                 ForEach(lane.activities) { activity in
                     activityBar(activity, width: geo.size.width)
                 }
-            }
+            }.frame(width: geo.size.width, height: trackHeight)
         }
     }
 
@@ -356,121 +387,261 @@ private struct ExecutionScore: View {
         let duration = layout.end.timeIntervalSince(layout.start)
         let x = (activity.startedAt ?? activity.endedAt).timeIntervalSince(layout.start) / duration * width
         let span = max(0, activity.endedAt.timeIntervalSince(activity.startedAt ?? activity.endedAt)) / duration * width
-        let targetWidth = max(8, span)
+        let targetWidth = min(width, max(8, span))
+        let targetX = min(max(0, x + (span - targetWidth) / 2), width - targetWidth)
+        let barWidth = min(width, max(0.8, span))
+        let barX = min(x, width - barWidth)
         let selected = selectedID == activity.id
         return Button { selectedID = activity.id } label: {
-            ZStack {
+            ZStack(alignment: .leading) {
                 Color.clear
-                RoundedRectangle(cornerRadius: 2).fill(Palette.accent.opacity(selected ? 1 : 0.55))
-                    .frame(width: max(0.7, span), height: selected ? 13 : 10)
-            }.frame(width: targetWidth, height: 15).contentShape(Rectangle())
+                RoundedRectangle(cornerRadius: 2).fill(activity.kind.trackColor.opacity(selected ? 1 : 0.80))
+                    .frame(width: barWidth, height: selected ? 13 : 10)
+                    .offset(x: barX - targetX)
+            }.frame(width: targetWidth, height: trackHeight).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).position(x: x + span / 2, y: 7.5)
+        .buttonStyle(.plain).position(x: targetX + targetWidth / 2, y: trackHeight / 2)
         .help(activity.kind.label + " · " + ExecutionFormat.duration(activity.durationMs))
         .accessibilityLabel(activity.kind.label + "、" + ExecutionFormat.duration(activity.durationMs) + "、" + ExecutionFormat.status(activity.status))
     }
 }
 
 struct ExecutionHealthCard: View {
-    private let threadID: String?
-    private let points: [ExecutionHealthPoint]
-    private let marks: [ExecutionCompaction]
-    private let measuredCount: Int
-    private let maximum: Double
-    private let drawn: [ExecutionHealthPoint]
+    private let series: ExecutionHealthSeries
+    private let turnID: String?
+    private let turnPoint: ExecutionHealthPoint?
+    private let staticPreview: Bool
+    private static let amber = Color(light: 0xA86406, dark: 0xFFBC56)
     @Environment(UsageStore.self) private var store
-    @ViewState private var selectedDate: Date?
+    @ViewState private var pinned: (index: Int, id: String)?
+    @ViewState private var showTokens = false
     @ViewState private var detail: AnalysisRecord?
+    @ViewState private var detailUnavailable = false
 
-    init(snapshot: ExecutionSnapshot, sessionID: String? = nil) {
-        let thread = sessionID ?? snapshot.health.last?.threadID
-        let points = snapshot.health.filter { $0.threadID == thread }
-        let measured = points.filter { $0.occupancy != nil }
-        self.threadID = thread
-        self.points = points
-        self.marks = snapshot.compactions.filter { $0.threadID == thread }
-        self.measuredCount = measured.count
-        self.maximum = max(100, (measured.compactMap(\.occupancy).max() ?? 1) * 100)
-        guard measured.count > 240 else { self.drawn = measured; return }
-        let strideSize = (measured.count + 79) / 80
-        var sampled: [ExecutionHealthPoint] = []
-        for start in stride(from: 0, to: measured.count, by: strideSize) {
-            let bucket = measured[start..<min(measured.count, start + strideSize)]
-            let candidates = [bucket.first!, bucket.max { $0.promptTokens < $1.promptTokens }!, bucket.last!]
-            var seen = Set<String>()
-            sampled += candidates.filter { seen.insert($0.id).inserted }.sorted { $0.date < $1.date }
-        }
-        self.drawn = sampled
+    init(snapshot: ExecutionSnapshot, sessionID: String? = nil, turnID: String? = nil, staticPreview: Bool = false) {
+        self.staticPreview = staticPreview
+        let series = ExecutionHealthSeries(snapshot: snapshot, sessionID: sessionID)
+        self.series = series
+        self.turnID = turnID
+        self.turnPoint = turnID.flatMap { id in series.points.last { $0.turnID == id } }
     }
 
-    private var selected: ExecutionHealthPoint? {
-        guard let selectedDate else { return points.last }
-        var lo = 0, hi = points.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if points[mid].date < selectedDate { lo = mid + 1 } else { hi = mid }
+    private var usesTokens: Bool { showTokens || series.occupancy.count == 0 }
+    private var plot: ExecutionHealthSeries.Plot { usesTokens ? series.tokens : series.occupancy }
+    private var tint: Color { usesTokens ? Palette.series(6) : Palette.accent }
+    private var pinnedPoint: ExecutionHealthPoint? {
+        guard let pinned else { return nil }
+        if series.points.indices.contains(pinned.index), series.points[pinned.index].id == pinned.id {
+            return series.points[pinned.index]
         }
-        if lo == 0 { return points.first }
-        if lo == points.count { return points.last }
-        let before = points[lo - 1], after = points[lo]
-        return selectedDate.timeIntervalSince(before.date) <= after.date.timeIntervalSince(selectedDate) ? before : after
+        // A refreshed ledger can insert earlier requests. Never replace the
+        // pinned request with another record that happens to share its date.
+        return series.points.first { $0.id == pinned.id }
     }
+    private var selected: ExecutionHealthPoint? { pinnedPoint ?? turnPoint ?? series.points.last }
 
     var body: some View {
-        GlassCard(padding: 12, spacing: 8) {
-            CardHeader(title: "上下文健康", subtitle: "当前会话 · 已记录窗口占用与真实压缩", symbol: "waveform.path", tag: "context") {
-                RollingNumber("\(marks.count) 次压缩", value: Double(marks.count)).font(.mono(10)).foregroundStyle(.secondary)
+        GlassCard(padding: 12, spacing: 9) {
+            CardHeader(title: "上下文健康", subtitle: "本会话 · \(series.points.count) 次请求", symbol: "waveform.path", tag: "context") {
+                if staticPreview {
+                    TagLabel(text: usesTokens ? "上下文 Token" : "窗口占用")
+                } else if series.occupancy.count > 0 {
+                    Picker("上下文纵轴", selection: $showTokens) {
+                        Text("窗口占用").tag(false)
+                        Text("Token").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 152)
+                } else if !series.points.isEmpty {
+                    TagLabel(text: "Token · 上限未知")
+                }
             }
-            if points.isEmpty {
-                Text("当前范围没有可关联的 Codex 请求上下文").font(.mono(10)).foregroundStyle(.secondary)
+            if let point = selected {
+                healthSummary(point)
+                healthChart(point).frame(height: 110)
+                HStack(spacing: 8) {
+                    Text(coverageNote)
+                    Spacer(minLength: 4)
+                    if !series.marks.isEmpty {
+                        VStack(spacing: 2) {
+                            ForEach(0..<3, id: \.self) { _ in Rectangle().fill(Self.amber).frame(width: 2, height: 3) }
+                        }.accessibilityHidden(true)
+                    }
+                    Text("实录压缩 \(series.marks.count) 次")
+                        .help("只标记当前会话的压缩事件，未根据上下文下降推断。密集事件在图中合并显示。")
+                }.font(.mono(10)).foregroundStyle(.secondary)
             } else {
-                healthSummary
-                if measuredCount > 0 { healthChart.frame(height: 76) }
-                else { Text("日志未返回上下文上限，不计算占用百分比。") .font(.mono(10)).foregroundStyle(.secondary) }
-                RollingNumber("窗口上限覆盖 \(measuredCount)/\(points.count) 请求 · 金色刻度仅来自真实压缩事件；不推断压缩率。")
-                    .font(.mono(9)).foregroundStyle(.secondary)
+                Text("当前范围没有可关联的 Codex 请求上下文 · 实录压缩 \(series.marks.count) 次")
+                    .font(.mono(10)).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
         .sheet(item: $detail) { RecordDetailSheet(record: $0) }
-        .onChange(of: threadID) { _, _ in selectedDate = nil }
+        .alert("当前筛选下找不到这条请求", isPresented: $detailUnavailable) { Button("好") {} }
+        .onChange(of: series.threadID) { pinned = nil }
+        .onChange(of: turnID) { pinned = nil }
     }
 
-    private var healthSummary: some View {
-        HStack(spacing: 12) {
-            if let point = selected {
-                RollingNumber("上下文 " + Fmt.tokens(point.promptTokens), value: Double(point.promptTokens)).font(.mono(11, weight: .medium))
-                RollingNumber("上限 " + (point.contextLimit.map(Fmt.tokens) ?? "—"), value: point.contextLimit.map(Double.init))
-                RollingNumber("缓存 " + Fmt.percent(point.cacheShare), value: point.cacheShare)
-                RollingNumber(point.occupancy.map { Fmt.percent($0) + " 占用" } ?? "占用未知", value: point.occupancy)
-                Spacer(minLength: 0)
-                Button("请求详情") { detail = store.exploration.records.first { $0.id == point.id } }
-                    .controlSize(.small).disabled(!store.exploration.records.contains { $0.id == point.id })
-            }
-        }.font(.mono(10)).foregroundStyle(.secondary)
+    private var coverageNote: String {
+        let known = series.occupancy.count
+        guard known > 0 else { return "未记录窗口上限，仅展示请求上下文 Token。" }
+        var note = "上限覆盖 \(known)/\(series.points.count)"
+        if !usesTokens, known < series.points.count { note += " · 未知占用留空" }
+        if plot.count > plot.samples.count { note += " · 图已抽样，读数保留全部请求" }
+        return note
     }
 
-    private var healthChart: some View {
-        Chart {
-            ForEach(drawn) { point in
-                PointMark(x: .value("请求时间", point.date), y: .value("上下文占用", (point.occupancy ?? 0) * 100))
-                    .foregroundStyle(Palette.accent.opacity(0.7)).symbolSize(8)
-            }
-            ForEach(marks) { mark in
-                RuleMark(x: .value("真实压缩", mark.date)).foregroundStyle(Palette.warning.opacity(0.8))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            }
-            if let selectedDate {
-                RuleMark(x: .value("选择", selectedDate)).foregroundStyle(Color.primary.opacity(0.4))
+    private func healthSummary(_ point: ExecutionHealthPoint) -> some View {
+        let occupancy = point.occupancy.map { Fmt.percent($0) } ?? "—"
+        let limit = point.occupancy == nil ? "—" : point.contextLimit.map(Fmt.tokens) ?? "—"
+        let context = Fmt.tokens(point.promptTokens)
+        let timestamp = point.date.formatted(.dateTime.month(.defaultDigits).day().hour().minute().second())
+        let source = point.id == pinned?.id ? "选中" : (turnPoint == nil ? "最新" : "本轮末次")
+        return HStack(spacing: 16) {
+            reading(usesTokens ? "上下文 Token" : "窗口占用", usesTokens ? context : occupancy, primary: true)
+            Divider().frame(height: 28)
+            reading(usesTokens ? "占用 / 上限" : "上下文 / 上限", (usesTokens ? occupancy : context) + " / " + limit)
+                .help("请求上下文 " + Fmt.exact(point.promptTokens) + " Token · 窗口上限 " +
+                      (point.occupancy == nil ? "未知" : point.contextLimit.map(Fmt.exact) ?? "未知"))
+            reading("缓存占比", point.promptTokens > 0 ? Fmt.percent(point.cacheShare) : "—")
+            reading("会话峰值", usesTokens ? Fmt.compact(plot.peak) : Fmt.percent(plot.peak))
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(source + " · " + timestamp).font(.mono(9.5)).foregroundStyle(.secondary)
+                if !staticPreview { detailButtons(for: point) }
             }
         }
-        .chartXSelection(value: $selectedDate)
-        .chartYScale(domain: 0...maximum)
-        .chartYAxis { AxisMarks(position: .leading, values: [0, 50, 100]) { value in
-            AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-            AxisValueLabel { if let n = value.as(Int.self) { Text("\(n)%").font(.mono(8)) } }
+    }
+
+    private func detailButtons(for point: ExecutionHealthPoint) -> some View {
+        HStack(spacing: 6) {
+            if point.id == pinned?.id {
+                Button(turnPoint == nil ? "回到最新" : "回到本轮") { pinned = nil }
+            }
+            Button("请求详情") {
+                detail = store.exploration.records.first { $0.id == point.id }
+                detailUnavailable = detail == nil
+            }
+        }.controlSize(.small)
+    }
+
+    private func reading(_ label: String, _ value: String, primary: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.mono(10)).foregroundStyle(.secondary)
+            Text(value).font(.mono(primary ? 18 : 12, weight: .semibold))
+                .foregroundStyle(primary ? tint : Color.primary).monospacedDigit()
+        }.lineLimit(1).minimumScaleFactor(0.85)
+    }
+
+    private func healthChart(_ selected: ExecutionHealthPoint) -> some View {
+        let plot = self.plot
+        let value = usesTokens ? Double(selected.promptTokens) : selected.occupancy
+        let title = usesTokens ? "请求上下文 Token" : "窗口占用"
+        let fill = LinearGradient(colors: [tint.opacity(0.22), tint.opacity(0.02)], startPoint: .top, endPoint: .bottom)
+        return Chart {
+            ForEach(plot.samples) { sample in
+                AreaMark(x: .value("时间", sample.date), y: .value(title, sample.value),
+                         series: .value("连续区段", sample.segment), stacking: .unstacked)
+                    .foregroundStyle(fill)
+                LineMark(x: .value("时间", sample.date), y: .value(title, sample.value),
+                         series: .value("连续区段", sample.segment))
+                    .foregroundStyle(tint).lineStyle(StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                    .symbol(.circle).symbolSize(plot.samples.count < 70 ? 14 : 7)
+            }
+            ForEach(series.tickMarks) { mark in
+                RuleMark(x: .value("实录压缩", mark.date)).foregroundStyle(Self.amber)
+                    .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+            }
+            RuleMark(x: .value("当前请求", selected.date)).foregroundStyle(Color.primary.opacity(0.42))
+                .lineStyle(StrokeStyle(lineWidth: 1))
+            if let value {
+                PointMark(x: .value("当前请求", selected.date), y: .value(title, value))
+                    .foregroundStyle(tint).symbolSize(48)
+            }
+        }
+        .chartXScale(domain: series.domain, range: .plotDimension(startPadding: 5, endPadding: 5))
+        .chartYScale(domain: 0...plot.ceiling, range: .plotDimension(startPadding: 5, endPadding: 6))
+        .chartOverlay { proxy in
+            if !staticPreview { selectionOverlay(proxy) }
+        }
+        .chartYAxis { AxisMarks(position: .leading, values: [0, plot.ceiling / 2, plot.ceiling]) { value in
+            AxisGridLine().foregroundStyle(Color.primary.opacity(0.12))
+            AxisValueLabel {
+                if let y = value.as(Double.self) {
+                    Text(usesTokens ? Fmt.compact(y) : Fmt.percent(y, digits: y * 100 == (y * 100).rounded() ? 0 : 1))
+                        .font(.mono(9.5)).foregroundStyle(.secondary)
+                }
+            }
         } }
-        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisValueLabel(format: .dateTime.month(.defaultDigits).day().hour()).font(.mono(8)) } }
-        .accessibilityLabel("本会话请求上下文占用散点；金色刻度为真实压缩事件")
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) { value in
+            AxisValueLabel {
+                if let date = value.as(Date.self) {
+                    Text(axisTime(date)).font(.mono(9.5)).foregroundStyle(.secondary)
+                }
+            }
+        } }
+        .accessibilityLabel("本会话\(title)随时间变化，金色虚线代表实录压缩事件")
+    }
+
+    private func selectionOverlay(_ proxy: ChartProxy) -> some View {
+        GeometryReader { geometry in
+            if let anchor = proxy.plotFrame {
+                let frame = geometry[anchor]
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .gesture(SpatialTapGesture().onEnded { tap in
+                        guard frame.contains(tap.location) else { return }
+                        pinRequest(at: tap.location, in: frame, proxy: proxy)
+                    })
+                    .simultaneousGesture(DragGesture(minimumDistance: 2)
+                        .onChanged { drag in
+                            guard frame.contains(drag.startLocation) else { return }
+                            pinRequest(at: drag.location, in: frame, proxy: proxy)
+                        }
+                        .onEnded { drag in
+                            guard frame.contains(drag.startLocation) else { return }
+                            pinRequest(at: drag.location, in: frame, proxy: proxy)
+                        })
+            }
+        }
+    }
+
+    private func pinRequest(at location: CGPoint, in frame: CGRect, proxy: ChartProxy) {
+        let x = min(frame.width, max(0, location.x - frame.minX))
+        let y = min(frame.height, max(0, location.y - frame.minY))
+        guard let date = proxy.value(atX: x, as: Date.self), let nearest = series.nearest(to: date) else { return }
+        let target = proxy.value(atY: y, as: Double.self)
+        let center = proxy.position(forX: nearest.date) ?? x
+        // Resolve records sharing a timestamp or a screen column by their
+        // plotted height. The search still includes every unsampled request.
+        let first = min(nearest.date, proxy.value(atX: center - 1, as: Date.self) ?? nearest.date)
+        let last = max(nearest.date, proxy.value(atX: center + 1, as: Date.self) ?? nearest.date)
+        let points = series.points
+        var lo = 0, hi = points.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if points[mid].date < first { lo = mid + 1 } else { hi = mid }
+        }
+        var best: Int?
+        var bestY = Double.infinity, bestTime = Double.infinity
+        while lo < points.count, points[lo].date <= last {
+            let point = points[lo]
+            let value = usesTokens ? Double(point.promptTokens) : point.occupancy
+            let dy = target.flatMap { t in value.map { abs($0 - t) } } ?? Double.infinity
+            let dt = abs(point.date.timeIntervalSince(date))
+            if dy < bestY || (dy == bestY && dt < bestTime) {
+                best = lo
+                bestY = dy
+                bestTime = dt
+            }
+            lo += 1
+        }
+        guard let best, points[best].id != pinned?.id else { return }
+        pinned = (best, points[best].id)
+    }
+
+    private func axisTime(_ date: Date) -> String {
+        let seconds = series.domain.upperBound.timeIntervalSince(series.domain.lowerBound)
+        if seconds < 300 { return date.formatted(.dateTime.hour().minute().second()) }
+        if seconds < 86_400 { return date.formatted(.dateTime.hour().minute()) }
+        if seconds < 3 * 86_400 { return date.formatted(.dateTime.month(.defaultDigits).day().hour()) }
+        return date.formatted(.dateTime.month(.defaultDigits).day())
     }
 }
 
@@ -812,8 +983,8 @@ struct ExecutionPreviewView: View {
         default:
             if let turn = snapshot.turns.first {
                 VStack(spacing: 10) {
-                    ExecutionScoreCard(turn: turn, staticPreview: true)
-                    ExecutionHealthCard(snapshot: snapshot, sessionID: turn.threadID)
+                    ExecutionScoreCard(turn: turn)
+                    ExecutionHealthCard(snapshot: snapshot, sessionID: turn.threadID, turnID: turn.id, staticPreview: true)
                 }
             } else { EmptyHint(text: "暂无合成轮次") }
         }

@@ -7,26 +7,34 @@ enum Motion {
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
     static let hover = Animation.spring(response: 0.25, dampingFraction: 0.9)
 
-    /// An interrupted entrance settles immediately instead of kicking the next page back down.
-    static func pageFrames(from position: CGFloat, enabled: Bool) -> some Keyframes<CGFloat> {
-        KeyframeTrack {
-            if enabled && position == 0 {
-                MoveKeyframe(CGFloat(1))
-                LinearKeyframe(CGFloat(0), duration: 0.20, timingCurve: .easeOut)
-            } else {
-                MoveKeyframe(CGFloat(0))
-            }
-        }
+    // The count is monotonic. Only the glyphs spring past their resting baseline.
+    static func digitLift(progress: Double, fromRight column: Int) -> Double {
+        let delay = Double(min(6, max(0, column))) * 0.035
+        let phase = (progress - delay) / (1 - delay)
+        guard phase > 0, phase < 1 else { return 0 }
+        return sin(phase * .pi * 2) * sin(phase * .pi) * exp(-2.8 * phase) * 2.9
     }
 
-    /// Retarget from the last number actually painted, even during a burst.
-    static func countFrames(from current: Double, to target: Double) -> some Keyframes<Double> {
-        KeyframeTrack {
-            if current != target && (target - current).isFinite {
-                LinearKeyframe(target, duration: 0.65, timingCurve: .easeOut)
-            } else {
-                MoveKeyframe(target)
-            }
+    /// The initial velocity is the largest. Each extra order of magnitude gets
+    /// another 160 ms to settle. Absolute time keeps the curve independent of Hz.
+    struct CountCurve {
+        let start: Double
+        let target: Double
+        let duration: TimeInterval
+
+        init(from start: Double, to target: Double) {
+            self.start = start
+            self.target = target
+            let distance = abs(target - start)
+            duration = distance > 0 && distance.isFinite
+                ? min(1.65, 0.28 + 0.16 * log10(1 + distance)) : 0
+        }
+
+        func value(time: TimeInterval) -> Double {
+            guard time < duration else { return target }
+            guard time > 0 else { return start }
+            let remaining = 1 - time / duration
+            return target + (start - target) * pow(remaining, 3.5)
         }
     }
 
@@ -83,26 +91,64 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
     }
 }
 
-/// Apply the presentation transform only to the incoming content. The toolbar and the
-/// split view retain their fixed frames. SwiftUI calls just the lightweight proxy closure per frame.
-struct PageEntrance: ViewModifier {
-    let page: Page
+/// Enter the new view once, after layout. The previous destination is removed immediately.
+/// Native tables, inspectors and the Sankey stay put while their controls rise around them.
+enum ArrivalRegion: CaseIterable {
+    case page, heading, fixed, footer
+
+    var offset: CGFloat {
+        switch self {
+        case .page: 16
+        case .heading: 10
+        case .fixed: 0
+        case .footer: 14
+        }
+    }
+
+    var opacity: Double { self == .fixed ? 0.50 : 0.60 }
+    var duration: Double {
+        switch self {
+        case .heading: 0.26
+        case .page, .fixed: 0.32
+        case .footer: 0.36
+        }
+    }
+
+    func animation(active: Bool, reduced: Bool, disabled: Bool) -> Animation? {
+        guard active, !reduced, !disabled else { return nil }
+        return .timingCurve(0.2, 0.74, 0.23, 1, duration: duration)
+    }
+}
+
+private struct PageArrival: ViewModifier {
+    let region: ArrivalRegion
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
     @Environment(\.appearsActive) private var active
+    @ViewState private var entered = false
 
     func body(content: Content) -> some View {
-        let enabled = active && !disabled && !reduced
-        let distance = page.entranceOffset
-        content.keyframeAnimator(initialValue: CGFloat.zero, trigger: page) { body, position in
-            let fraction = enabled ? position : 0
-            // Request rows have their own entrance. Other anchored screens can soften
-            // into place without moving their hit targets or lighting up the title bar.
-            body.offset(y: distance * fraction)
-                .opacity(1 - (distance == 0 && page != .requests ? 0.16 : 0) * fraction)
-        } keyframes: { position in
-            Motion.pageFrames(from: position, enabled: enabled && page != .requests)
-        }
+        let animation = region.animation(active: active, reduced: reduced, disabled: disabled)
+        let settled = entered || animation == nil
+        content
+            .animation(animation) { surface in
+                surface.offset(y: settled ? 0 : region.offset)
+                    .opacity(settled ? 1 : region.opacity)
+            }
+            .task {
+                guard !entered else { return }
+                // A yield alone can be coalesced into the initial layout, especially on Table.
+                // Only the incoming view waits one refresh interval, never the navigation action.
+                if animation != nil { try? await Task.sleep(for: .milliseconds(17)) }
+                guard !Task.isCancelled else { return }
+                entered = true
+            }
+    }
+}
+
+extension View {
+    func pageArrival(_ region: ArrivalRegion = .page) -> some View {
+        modifier(PageArrival(region: region))
     }
 }
 
@@ -112,11 +158,21 @@ private struct CountUp: View {
     let text: String
     let target: Double
     let format: (Double) -> String
+    let liftDigits: Bool
     @ViewState private var displayed: Double
+    @ViewState private var phase = 1.0
+    @ViewState private var fixedPrefix = 0
+    @ViewState private var run: Run?
 
-    init(_ text: String, target: Double, format: @escaping (Double) -> String) {
+    private struct Run {
+        let timeline: Motion.CountCurve
+        let began: CFTimeInterval
+    }
+
+    init(_ text: String, target: Double, liftDigits: Bool, format: @escaping (Double) -> String) {
         self.text = text
         self.target = target
+        self.liftDigits = liftDigits
         self.format = format
         _displayed = ViewState(initialValue: target)
     }
@@ -131,29 +187,64 @@ private struct CountUp: View {
                     let value = displayed == target ? text : format(displayed)
                     let label = context.resolve(Text(verbatim: value).monospacedDigit())
                     let natural = label.measure(in: CGSize(width: 10_000, height: 1_000))
-                    let scale = min(1, size.width / max(1, natural.width), size.height / max(1, natural.height))
+                    let height = max(1, size.height - (liftDigits ? 12 : 0))
+                    let scale = min(1, size.width / max(1, natural.width), height / max(1, natural.height))
                     context.scaleBy(x: scale, y: scale)
-                    context.draw(label, at: CGPoint(x: 0, y: size.height / (2 * scale)), anchor: .leading)
+                    let center = size.height / (2 * scale)
+                    guard liftDigits, phase < 1 else {
+                        context.draw(label, at: CGPoint(x: 0, y: center), anchor: .leading)
+                        return
+                    }
+                    var x = CGFloat.zero
+                    let count = value.count
+                    // Stable leading digits and separators stay on their baseline. The last
+                    // few changing places lift first, then settle in a short stagger.
+                    for (index, character) in value.enumerated() {
+                        let lift = index >= fixedPrefix && character.isNumber
+                            ? Motion.digitLift(progress: phase, fromRight: count - 1 - index) : 0
+                        let glyph = context.resolve(Text(verbatim: String(character)).monospacedDigit())
+                        let y = center - lift * min(5, natural.height * 0.17)
+                        context.draw(glyph, at: CGPoint(x: x, y: y), anchor: .leading)
+                        x += glyph.measure(in: CGSize(width: 1000, height: 1000)).width
+                    }
                 }
+                .padding(.vertical, liftDigits ? -6 : 0)
                 .allowsHitTesting(false)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: text))
-            .task(id: target) {
-                guard displayed != target else { return }
-                guard format(displayed) != text else { displayed = target; return }
+            .onChange(of: target) { _, next in
                 let start = displayed
-                let timeline = KeyframeTimeline(initialValue: start) {
-                    Motion.countFrames(from: start, to: target)
+                guard start != next, format(start) != text else {
+                    run = nil
+                    displayed = next
+                    phase = 1
+                    return
                 }
-                // Numeric readouts do not need a 120 Hz layout pass. Sleep until the
-                // next sample, skipping missed frames and stopping on cancellation.
-                let began = ProcessInfo.processInfo.systemUptime
-                while !Task.isCancelled {
-                    let elapsed = ProcessInfo.processInfo.systemUptime - began
-                    if elapsed >= timeline.duration { displayed = target; return }
-                    displayed = timeline.value(time: elapsed)
-                    do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                if liftDigits {
+                    let from = format(start)
+                    fixedPrefix = from.count == text.count ? from.commonPrefix(with: text).count : 0
+                }
+                run = Run(timeline: Motion.CountCurve(from: start, to: next), began: CACurrentMediaTime())
+            }
+            .background {
+                if let run {
+                    CountDisplayLink { timestamp in
+                        // A newer target may already have replaced this animation.
+                        guard self.run?.began == run.began else { return false }
+                        let elapsed = max(0, timestamp - run.began)
+                        guard elapsed < run.timeline.duration else {
+                            displayed = target
+                            phase = 1
+                            self.run = nil
+                            return false
+                        }
+                        // Keep the initial kick short even when the last few places take
+                        // longer to settle. Only the number slows down over the full run.
+                        if liftDigits { phase = min(1, elapsed / min(0.42, run.timeline.duration)) }
+                        displayed = run.timeline.value(time: elapsed)
+                        return true
+                    }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
     }
@@ -164,14 +255,16 @@ struct RollingNumber: View {
     let text: String
     let value: Double?
     let counting: ((Double) -> String)?
+    let liftDigits: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
     @Environment(\.boostCounting) private var boostCounting
 
-    init(_ text: String, value: Double? = nil, counting: ((Double) -> String)? = nil) {
+    init(_ text: String, value: Double? = nil, liftDigits: Bool = false, counting: ((Double) -> String)? = nil) {
         self.text = text
         self.value = value
         self.counting = counting
+        self.liftDigits = liftDigits
     }
 
     private var transition: ContentTransition {
@@ -184,7 +277,7 @@ struct RollingNumber: View {
         Group {
             if boostCounting {
                 if !reduced, !disabled, let counting, let value, value.isFinite, !ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    CountUp(text, target: value, format: counting)
+                    CountUp(text, target: value, liftDigits: liftDigits, format: counting)
                 } else {
                     Text(verbatim: text).monospacedDigit().contentTransition(.identity)
                 }

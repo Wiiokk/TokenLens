@@ -4,6 +4,7 @@ import SwiftUI
 enum ExecutionDiagnostics {
     static func fixture(events: inout [UsageEvent]) -> ExecutionLedger {
         var ledger = ExecutionLedger()
+        let latest = events.indices.filter { events[$0].client == .codex }.max { events[$0].date < events[$1].date }
         let parents = ["demo-session-2": "demo-session-1", "demo-session-4": "demo-session-1", "demo-session-5": "demo-session-2"]
         for i in events.indices where events[i].client == .codex {
             let e = events[i]
@@ -26,6 +27,20 @@ enum ExecutionDiagnostics {
                     startedAt: j == 2 && i % 7 == 0 ? nil : begin, endedAt: end,
                     durationMs: Double(24 + j * 3) * 1000, status: i % 17 == 0 && j == 0 ? "failed" : "completed",
                     exitCode: j == 0 ? (i % 17 == 0 ? 1 : 0) : nil, fileChanges: j == 2 ? 2 : 0)
+            }
+            if i == latest {
+                // The newest demo turn must reach the former clipping boundary
+                // even when one edit lacks its start. Keep the image track last.
+                let extra: [(ExecutionActivityKind, Double, Double)] = [
+                    (.command, 26, 58), (.command, 30, 52), (.search, 45, 67),
+                    (.plan, 75, 87), (.other, 91, 118), (.image, 120, 150)
+                ]
+                for (j, span) in extra.enumerated() {
+                    let id = "demo-extra-\(i)-\(j)"
+                    ledger.activities[id] = ExecutionActivity(id: id, threadID: e.sessionId, turnID: turnID,
+                        kind: span.0, startedAt: start.addingTimeInterval(span.1), endedAt: start.addingTimeInterval(span.2),
+                        durationMs: (span.2 - span.1) * 1000, status: "completed")
+                }
             }
             if i % 20 == 1 {
                 let id = "demo-compact-\(i)"

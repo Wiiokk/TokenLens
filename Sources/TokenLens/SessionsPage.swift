@@ -82,13 +82,14 @@ struct SessionsPage: View {
         let result = browser.result
         let rows = loaded ? result.rows : []
         VStack(spacing: 10) {
-            SummaryStrip(items: summary(loaded ? result : nil))
+            SummaryStrip(items: summary(loaded ? result : nil)).pageArrival(.heading)
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $filter.client)
                 Spacer()
                 Text("拖动表头调整列宽，右键表头可隐藏列")
                     .font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
             }
+            .pageArrival(.heading)
             GlassCard(padding: 8) {
                 SessionTable(rows: rows, selection: $browser.selection, sortOrder: $filter.sort)
                     .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
@@ -106,11 +107,13 @@ struct SessionsPage: View {
                         if let id = ids.first { browser.selection = id; browser.showInspector = true }
                     }
             }
+            .pageArrival(.fixed)
             HStack {
                 PageSearchField(text: $filter.query, prompt: "搜索会话、项目、分支或模型")
                     .frame(minWidth: 100, idealWidth: 205, maxWidth: 240)
                 Spacer()
             }
+            .pageArrival(.footer)
         }
         .padding(14)
         .task(id: key) {
