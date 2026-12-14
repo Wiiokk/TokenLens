@@ -182,8 +182,8 @@ struct SourceSettings: View {
             Section("Codex（ChatGPT）") {
                 Toggle("读取 Codex 记录", isOn: $settings.codexEnabled)
                 PathRow(title: ".codex 目录", path: $settings.codexPath, defaultPath: AppSettings.home + "/.codex")
-                Toggle("包含已归档会话（.jsonl.zst）", isOn: $settings.codexArchived)
-                Text(Zstd.binary.map { "使用 \($0) 解压归档。" } ?? "未找到 zstd，可用 Homebrew 安装：brew install zstd")
+                Toggle("读取压缩会话（.zst / .zstd）", isOn: $settings.codexArchived)
+                Text(Zstd.binary.map { "使用 \($0) 读取会话与归档目录的压缩日志。" } ?? "未找到 zstd，可用 Homebrew 安装：brew install zstd")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("DeepSeek Harness") {

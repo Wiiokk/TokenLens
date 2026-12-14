@@ -54,12 +54,12 @@ struct RangePicker: View {
             Picker("时间范围", selection: Binding(
                 get: { store.range },
                 set: { r in
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.select(r) }
                     if r == .custom { editing = true }
+                    else { withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.select(r) } }
                 }
             )) {
                 ForEach(TimeRange.allCases) { r in
-                    Text(r == .custom && store.range == .custom ? "\(TimeRange.customDays) 天" : r.label).tag(r)
+                    Text(r.label).tag(r)
                 }
             }
             .pickerStyle(.segmented)
@@ -67,45 +67,11 @@ struct RangePicker: View {
             .help("时间范围")
             if store.range == .custom {
                 Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
-                    .help("修改天数")
+                    .help("修改日期范围")
                     .transition(.scale.combined(with: .opacity))
             }
         }
-        .popover(isPresented: $editing, arrowEdge: .bottom) { CustomDaysEditor() }
-    }
-}
-
-struct CustomDaysEditor: View {
-    @Environment(UsageStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @ViewState private var days = TimeRange.customDays
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("自定义天数").font(.mono(12.5, weight: .semibold))
-            HStack(spacing: 6) {
-                ForEach([3, 14, 60, 90, 180, 365], id: \.self) { n in
-                    Button("\(n)") { days = n; apply() }.controlSize(.small)
-                }
-            }
-            HStack(spacing: 8) {
-                Text("最近").font(.mono(11)).foregroundStyle(.secondary)
-                TextField("天数", value: $days, format: .number)
-                    .frame(width: 64).multilineTextAlignment(.trailing)
-                    .onSubmit { apply() }
-                Stepper("", value: $days, in: 1...3650).labelsHidden()
-                Text("天（含今天）").font(.mono(11)).foregroundStyle(.secondary)
-                Spacer()
-                Button("应用") { apply() }.keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(14)
-        .frame(width: 340)
-    }
-
-    private func apply() {
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { store.setCustomDays(days) }
-        dismiss()
+        .popover(isPresented: $editing, arrowEdge: .bottom) { CustomPeriodEditor(period: store.customPeriod) }
     }
 }
 
@@ -116,6 +82,9 @@ struct RootView: View {
     @Environment(\.motionDisabled) private var motionDisabled
     @AppStorage("page", store: AppPreferences.defaults) private var page: Page = .overview
     @ViewState private var showWeeklyReport = false
+    @ViewState private var requestQuery = RequestLogQuery()
+    @ViewState private var requestResult = RequestLogResult()
+    @ViewState private var sessionFilter = SessionLogFilter()
 
     var body: some View {
         NavigationSplitView {
@@ -146,15 +115,28 @@ struct RootView: View {
     }
 
     @ViewBuilder private var detail: some View {
+        if !store.hasLoaded && page != .sources {
+            VStack(alignment: .center, spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("正在读取本机用量").font(.headline)
+                Text("首次读取压缩会话可能需要一些时间。").font(.caption).foregroundStyle(.secondary)
+                Button("查看数据源") { page = .sources }.controlSize(.small)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            pageContent
+        }
+    }
+
+    @ViewBuilder private var pageContent: some View {
         switch page {
         case .overview: OverviewPage(page: $page, showWeeklyReport: $showWeeklyReport)
-        case .requests: RequestsPage()
+        case .requests: RequestsPage(query: $requestQuery, result: $requestResult)
         case .trends: TrendsPage()
         case .flow: FlowPage()
         case .execution: ExecutionPage()
         case .models: ModelsPage()
         case .projects: ProjectsPage()
-        case .sessions: SessionsPage()
+        case .sessions: SessionsPage(filter: $sessionFilter)
         case .activity: ActivityPage()
         case .budget: BudgetPage()
         case .sources: SourcesPage()
@@ -197,10 +179,20 @@ struct RootView: View {
             Menu {
                 Button("生成用量周报…") { showWeeklyReport = true }
                 Divider()
-                Button("导出请求流 (CSV)…") { export(store.csvRequests(), name: "TokenLens-请求") }
-                Button("导出当前会话列表 (CSV)…") { export(store.csvSessions(), name: "TokenLens-会话") }
+                if page == .requests {
+                    let ready = requestResult.query == requestQuery && requestResult.generation == store.analysisGeneration
+                    Button(ready ? "导出筛选结果（\(requestResult.rows.count) 条）…" : "正在筛选…") {
+                        export(UsageStore.requestCSV(rows: requestResult.rows, currency: settings.currency), name: "TokenLens-请求")
+                    }.disabled(!ready || requestResult.rows.isEmpty)
+                } else {
+                    Button("导出范围内请求 (CSV)…") { export(store.csvRequests(), name: "TokenLens-请求") }
+                }
+                Button(page == .sessions ? "导出筛选后的会话 (CSV)…" : "导出范围内会话 (CSV)…") {
+                    let rows = page == .sessions ? sessionFilter.apply(to: store.snapshot.sessions) : store.snapshot.sessions
+                    export(UsageStore.csvSessions(rows, currency: settings.currency), name: "TokenLens-会话")
+                }
                 Button("导出按\(store.snapshot.unit == .hour ? "小时" : "天")明细 (CSV)…") {
-                    export(store.csvDaily(), name: "TokenLens-明细")
+                    export(UsageStore.csvDaily(store.snapshot.buckets, unit: store.snapshot.unit, currency: settings.currency), name: "TokenLens-明细")
                 }
             } label: {
                 Label("导出", systemImage: "square.and.arrow.up")
@@ -220,13 +212,17 @@ struct RootView: View {
         }
     }
 
-    private func export(_ csv: String, name: String) {
+    private func export(_ csv: @autoclosure () -> String, name: String) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "\(name)-\(store.range.label).csv"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         // BOM so Excel opens the Chinese headers as UTF-8.
-        try? ("\u{FEFF}" + csv).write(to: url, atomically: true, encoding: .utf8)
+        do {
+            try ("\u{FEFF}" + csv()).write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
     }
 }
 
@@ -266,7 +262,7 @@ struct SidebarSummary: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 AppIconView().frame(width: 18, height: 18)
-                Text(store.range.longLabel).font(.mono(11.5, weight: .semibold)).lineLimit(1)
+                Text(store.snapshot.rangeTitle).font(.mono(11.5, weight: .semibold)).lineLimit(1)
                 Spacer()
                 Text(Fmt.span(store.snapshot.interval)).font(.mono(9.5)).foregroundStyle(.tertiary).lineLimit(1)
             }
@@ -338,6 +334,8 @@ struct TrendPoint: Identifiable {
 struct SeriesKey: Hashable {
     let name: String
     let color: Color
+    var modelID: String? = nil
+    var chartKey: String { modelID ?? name }
 }
 
 /// Stacked bar chart over the snapshot's buckets with a hover tooltip.
@@ -355,12 +353,17 @@ struct StackedTrendChart: View {
     /// Series in fixed order; colour follows the entity.
     var series: [SeriesKey] {
         switch (metric, stack) {
-        case (.tokens, .kind): TokenKind.allCases.map { SeriesKey(name: $0.label, color: $0.color) }
-        case (_, .vendor): snapshot.vendors.map { SeriesKey(name: $0.vendor.label, color: $0.vendor.color) }
+        case (.tokens, .kind): return TokenKind.allCases.map { SeriesKey(name: $0.label, color: $0.color) }
+        case (_, .vendor): return snapshot.vendors.map { SeriesKey(name: $0.vendor.label, color: $0.vendor.color) }
         case (_, .model):
-            Array(snapshot.models.prefix(7)).map { SeriesKey(name: $0.name, color: $0.color) }
+            let models = snapshot.models.prefix(7)
+            let byLabel = Dictionary(grouping: models, by: \.name)
+            return models.map { model in
+                let label = byLabel[model.name]?.count == 1 ? model.name : model.model
+                return SeriesKey(name: label, color: model.color, modelID: model.model)
+            }
                 + (snapshot.models.count > 7 ? [SeriesKey(name: "其他模型", color: Palette.other)] : [])
-        default: [SeriesKey(name: metric.label, color: Palette.accent)]
+        default: return [SeriesKey(name: metric.label, color: Palette.accent)]
         }
     }
 
@@ -374,14 +377,14 @@ struct StackedTrendChart: View {
         case (.cost, .vendor):
             return b.costByVendor[vendor(key)]?.value ?? 0
         case (.tokens, .model), (.cost, .model):
-            let top = Set(snapshot.models.prefix(7).map(\.model))
-            let perModel: [String: Double] = metric == .cost
-                ? b.costByModel : b.tokensByModel.mapValues(Double.init)
-            if key.name == "其他模型" {
-                return perModel.filter { !top.contains($0.key) }.values.reduce(0, +)
+            if let model = key.modelID {
+                return metric == .cost ? b.costByModel[model, default: 0] : Double(b.tokensByModel[model, default: 0])
             }
-            let model = snapshot.models.first { $0.name == key.name }?.model ?? ""
-            return perModel[model] ?? 0
+            let top = Set(snapshot.models.prefix(7).map(\.model))
+            if metric == .cost {
+                return b.costByModel.filter { !top.contains($0.key) }.values.reduce(0, +)
+            }
+            return Double(b.tokensByModel.filter { !top.contains($0.key) }.values.reduce(0, +))
         default:
             return scalar(b)
         }
@@ -414,7 +417,7 @@ struct StackedTrendChart: View {
         let keys = effectiveSeries
         return snapshot.buckets.flatMap { b in
             keys.map { k in
-                TrendPoint(id: "\(b.date.timeIntervalSince1970)-\(k.name)", date: b.date, series: k.name,
+                TrendPoint(id: "\(b.date.timeIntervalSince1970)-\(k.chartKey)", date: b.date, series: k.chartKey,
                            value: keys.count == 1 ? scalar(b) : value(b, k))
             }
         }
@@ -454,7 +457,7 @@ struct StackedTrendChart: View {
             ForEach(points) { p in
                 BarMark(x: .value("时间", p.date, unit: unit),
                         y: .value("值", p.value * Motion.stagger(elapsed, index: order[p.date] ?? 0, count: count)),
-                        width: .ratio(0.62))
+                        width: count <= 8 ? .fixed(min(34, 180.0 / Double(count))) : .ratio(0.64))
                     .foregroundStyle(by: .value("系列", p.series))
                     .cornerRadius(2.5)
                     .opacity(selected == nil || selected?.date == p.date ? 1 : 0.4)
@@ -468,12 +471,12 @@ struct StackedTrendChart: View {
                     }
             }
         }
-        .chartForegroundStyleScale(domain: keys.map(\.name), range: keys.map(\.color))
+        .chartForegroundStyleScale(domain: keys.map(\.chartKey), range: keys.map(\.color))
         .chartLegend(.hidden)
         .chartXSelection(value: $rawSelection)
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.primary.opacity(0.07))
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.65, dash: [3, 4])).foregroundStyle(Color.primary.opacity(0.16))
                 AxisValueLabel {
                     if let d = v.as(Double.self) { Text(metric.axis(d)).font(.mono(9.5)).monospacedDigit() }
                 }
@@ -498,7 +501,7 @@ struct StackedTrendChart: View {
                                                 : .dateTime.month().day().weekday(.abbreviated)))
                 .font(.mono(11, weight: .semibold))
             if keys.count > 1 {
-                ForEach(keys, id: \.name) { k in
+                ForEach(keys, id: \.chartKey) { k in
                     let v = value(b, k)
                     if v > 0 { TooltipRow(color: k.color, label: k.name, value: metric.format(v)) }
                 }

@@ -41,6 +41,7 @@ struct ActivityPage: View {
     @AppStorage("heatMetric") private var metric: HeatMetric = .tokens
     @ViewState private var hovered: HeatCell?
     @ViewState private var hoveredDay: DayCell?
+    @ViewState private var replayDay: DayCell?
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     var body: some View {
@@ -80,9 +81,13 @@ struct ActivityPage: View {
                     CardHeader(title: "每日热力图", subtitle: "最近一年，每格一天", symbol: "calendar") {
                         let active = days.filter { $0.requests > 0 }.count
                         Text("活跃 \(active) 天").font(.mono(11)).foregroundStyle(.secondary)
+                        Button {
+                            replayDay = days.last(where: { $0.requests > 0 }) ?? DayCell(date: .now)
+                        } label: { Label("回放一天", systemImage: "play.rectangle") }
+                            .controlSize(.small)
                     }
                     Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)") { elapsed in
-                        CalendarCanvas(days: days, metric: metric, peak: dayPeak, hovered: $hoveredDay, elapsed: elapsed)
+                        CalendarCanvas(days: days, metric: metric, peak: dayPeak, hovered: $hoveredDay, elapsed: elapsed) { replayDay = $0 }
                     }
                         .frame(height: 14 + 7 * CalendarCanvas.cell)
                     HStack {
@@ -90,7 +95,7 @@ struct ActivityPage: View {
                             Text(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)) + " · \(Fmt.tokens(d.tokens)) · \(d.requests) 次 · \(Fmt.money(d.cost))")
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else {
-                            Text("把指针放在格子上查看当天用量").font(.mono(11)).foregroundStyle(.secondary)
+                            Text("点击日期回放当天的项目与会话").font(.mono(11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()
@@ -112,6 +117,7 @@ struct ActivityPage: View {
             }
             .padding(16)
         }
+        .sheet(item: $replayDay) { DayReplayView(day: $0.date) }
     }
 }
 
@@ -198,6 +204,7 @@ struct CalendarCanvas: View {
     let peak: Double
     @Binding var hovered: DayCell?
     var elapsed = Double.infinity
+    var openDay: (DayCell) -> Void
     static let cell: CGFloat = 13
     private let labelWidth: CGFloat = 22
     private let top: CGFloat = 14
@@ -229,16 +236,21 @@ struct CalendarCanvas: View {
                 }
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { point in if let day = hit(point) { openDay(day) } }
         .onContinuousHover { phase in
-            guard case .active(let p) = phase else { hovered = nil; return }
-            let col = Int((p.x - labelWidth) / Self.cell), row = Int((p.y - top) / Self.cell)
-            let i = col * 7 + row
-            if p.x >= labelWidth, p.y >= top, (0..<7).contains(row), days.indices.contains(i) {
-                if hovered?.id != days[i].id { hovered = days[i] }
-            } else {
-                hovered = nil
-            }
+            guard case .active(let point) = phase else { hovered = nil; return }
+            let day = hit(point)
+            if hovered?.id != day?.id { hovered = day }
         }
+    }
+
+    private func hit(_ p: CGPoint) -> DayCell? {
+        guard p.x >= labelWidth, p.y >= top else { return nil }
+        let col = Int((p.x - labelWidth) / Self.cell), row = Int((p.y - top) / Self.cell)
+        let i = col * 7 + row
+        guard row < 7, days.indices.contains(i) else { return nil }
+        return days[i]
     }
 }
 

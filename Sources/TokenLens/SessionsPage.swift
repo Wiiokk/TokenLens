@@ -1,19 +1,34 @@
 import SwiftUI
 import Charts
 
+struct SessionLogFilter {
+    var query = ""
+    var client: Client?
+    var sort = [KeyPathComparator(\SessionRow.end, order: .reverse)]
+
+    func apply(to rows: [SessionRow]) -> [SessionRow] {
+        rows.filter { s in
+            (client == nil || s.client == client)
+                && (query.isEmpty || s.title.localizedCaseInsensitiveContains(query)
+                    || s.project.localizedCaseInsensitiveContains(query)
+                    || (s.branch?.localizedCaseInsensitiveContains(query) ?? false)
+                    || s.models.contains { $0.localizedCaseInsensitiveContains(query) })
+        }.sorted(using: sort)
+    }
+}
+
 struct SessionsPage: View {
     @Environment(UsageStore.self) private var store
     @ViewState private var selection: SessionRow.ID?
-    @ViewState private var query = ""
-    @ViewState private var client: Client?
+    @Binding var filter: SessionLogFilter
     @ViewState private var showInspector = false
 
     var body: some View {
-        let rows = filtered
+        let rows = filter.apply(to: store.snapshot.sessions)
         VStack(spacing: 10) {
             SummaryStrip(items: summary(rows))
             HStack(spacing: 10) {
-                Picker("工具", selection: $client) {
+                Picker("工具", selection: $filter.client) {
                     Text("全部工具").tag(Client?.none)
                     ForEach(Client.allCases, id: \.self) { Text($0.short).tag(Client?.some($0)) }
                 }
@@ -24,7 +39,7 @@ struct SessionsPage: View {
                 Text("拖动表头调整列宽，右键表头可隐藏列").font(.mono(9.5)).foregroundStyle(.tertiary)
             }
             GlassCard(padding: 8) {
-                SessionTable(rows: rows, selection: $selection)
+                SessionTable(rows: rows, selection: $selection, sortOrder: $filter.sort)
                     .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
                         if let id = ids.first {
                             Button("查看详情") { selection = id; showInspector = true }
@@ -42,27 +57,17 @@ struct SessionsPage: View {
             }
         }
         .padding(14)
-        .searchable(text: $query, placement: .toolbar, prompt: "搜索会话、项目、分支或模型")
+        .searchable(text: $filter.query, placement: .toolbar, prompt: "搜索会话、项目、分支或模型")
         .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
         .inspector(isPresented: $showInspector) {
             Group {
-                if let id = selection, let row = store.snapshot.sessions.first(where: { $0.id == id }) {
+                if let id = selection, let row = rows.first(where: { $0.id == id }) {
                     SessionInspector(row: row)
                 } else {
                     ContentUnavailableView("选择一个会话", systemImage: "sidebar.right", description: Text("在列表中选中会话即可查看请求明细。"))
                 }
             }
             .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
-        }
-    }
-
-    private var filtered: [SessionRow] {
-        store.snapshot.sessions.filter { s in
-            (client == nil || s.client == client)
-                && (query.isEmpty || s.title.localizedCaseInsensitiveContains(query)
-                    || s.project.localizedCaseInsensitiveContains(query)
-                    || (s.branch?.localizedCaseInsensitiveContains(query) ?? false)
-                    || s.models.contains { $0.localizedCaseInsensitiveContains(query) })
         }
     }
 
@@ -87,7 +92,7 @@ struct SessionsPage: View {
 struct SessionTable: View {
     let rows: [SessionRow]
     @Binding var selection: SessionRow.ID?
-    @ViewState private var sortOrder = [KeyPathComparator(\SessionRow.end, order: .reverse)]
+    @Binding var sortOrder: [KeyPathComparator<SessionRow>]
     @ViewState private var columns = ColumnStore<SessionRow>(key: "sessions").load()
 
     var body: some View {
@@ -122,7 +127,7 @@ struct SessionTable: View {
                     .width(min: 50, ideal: 72).customizationID("cost")
             }
         } rows: {
-            ForEach(rows.sorted(using: sortOrder)) { TableRow($0) }
+            ForEach(rows) { TableRow($0) }
         }
         .font(.mono(11))
         .monospacedDigit()
@@ -156,6 +161,9 @@ struct SessionInspector: View {
     @ViewState private var hovered: Date?
     @ViewState private var showTimeline = false
     @ViewState private var showExecution = false
+    @ViewState private var showModelComparison = false
+    @ViewState private var loadedScope = ""
+    private var scope: String { "\(row.id)|\(store.analysisGeneration)" }
     @ViewState private var timeline = SessionTimeline()
 
     var body: some View {
@@ -178,11 +186,16 @@ struct SessionInspector: View {
                     inspectorStat("命中率", Fmt.percent(timeline.totals.hitRate))
                 }
 
-                if row.client == .codex {
-                    Button { showExecution = true } label: {
-                        Label("执行乐谱与协作", systemImage: "chart.bar.doc.horizontal")
-                    }.buttonStyle(.glass).controlSize(.small)
-                }
+                HStack {
+                    Button { showModelComparison = true } label: {
+                        Label("换模型试算", systemImage: "arrow.left.arrow.right")
+                    }
+                    if row.client == .codex {
+                        Button { showExecution = true } label: {
+                            Label("执行乐谱与协作", systemImage: "chart.bar.doc.horizontal")
+                        }
+                    }
+                }.buttonStyle(.glass).controlSize(.small)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Token 构成").font(.mono(12, weight: .semibold))
@@ -288,10 +301,16 @@ struct SessionInspector: View {
             }
             .padding(16)
         }
-        .task(id: "\(row.id)|\(store.analysisGeneration)") {
+        .task(id: scope) {
+            let requestedScope = scope
             let result = await store.timeline(for: row.id, fullSession: false)
             guard !Task.isCancelled else { return }
             timeline = result
+            loadedScope = requestedScope
+        }
+        .sheet(isPresented: $showModelComparison) {
+            ModelSimulationSheet(title: row.title, timeline: timeline, revision: loadedScope,
+                                 isCurrent: loadedScope == scope)
         }
         .sheet(isPresented: $showTimeline) { SessionTimelineView(sessionID: row.id, title: row.title) }
         .sheet(isPresented: $showExecution) { ExecutionSessionView(sessionID: row.id) }

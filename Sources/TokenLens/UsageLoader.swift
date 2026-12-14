@@ -75,7 +75,12 @@ struct ScanLocation: Sendable, Identifiable {
     let label: String
     let path: String
     var exists = false
+    var discovered = 0
     var files = 0
+    var compressed = 0
+    var skipped = 0
+    var failed = 0
+    var duplicates = 0
     var events = 0
     var latest: Date?
     var id: String { label + path }
@@ -92,6 +97,7 @@ struct SourceStatus: Sendable, Identifiable {
     var latest: Date?
     var note: String?
     var locations: [ScanLocation] = []
+    var failed: Int { locations.reduce(0) { $0 + $1.failed } }
     var id: String { client.rawValue }
 }
 
@@ -230,7 +236,7 @@ struct LoadResult: Sendable {
 /// Reads Claude Code (~/.claude/projects/**/*.jsonl and Cowork tasks), Codex (~/.codex/sessions, archived_sessions),
 /// DeepSeek Harness (~/.dsh/sessions/**/session.v4.jsonl.zstd) transcripts and the synced Claude chat ledger.
 enum UsageLoader {
-    static func load(config: LoadConfig, cache old: [String: FileParse]) -> LoadResult {
+    static func load(config: LoadConfig, cache old: [String: FileParse], codexRoots: [String]? = nil) -> LoadResult {
         var cache: [String: FileParse] = [:]
         var owner: [String: Client] = [:]
 
@@ -243,6 +249,8 @@ enum UsageLoader {
         var seenFiles = Set<String>()
         var locationOf: [String: String] = [:]
 
+        let zstd = config.codexArchived || config.harnessEnabled ? Zstd.binary : nil
+
         /// Adds one folder's files; a file reachable from two roots is read once, under the first.
         func add(_ status: inout SourceStatus, label: String, path: String, suffixes: [String],
                  roots: [String]? = nil) {
@@ -251,6 +259,14 @@ enum UsageLoader {
                 let url = URL(fileURLWithPath: root, isDirectory: true)
                 location.exists = location.exists || FileManager.default.fileExists(atPath: root)
                 for found in files(under: url, suffixes: suffixes) where seenFiles.insert(found.0.path).inserted {
+                    location.discovered += 1
+                    if isCompressed(found.0) {
+                        location.compressed += 1
+                        if status.client == .codex && !config.codexArchived || zstd == nil {
+                            location.skipped += 1
+                            continue
+                        }
+                    }
                     targets.append((found.0, found.1, found.2, status.client))
                     locationOf[found.0.path] = location.id
                 }
@@ -267,20 +283,21 @@ enum UsageLoader {
             add(&claude, label: "Cowork 任务", path: SourceLocator.coworkRoot, suffixes: [".jsonl"],
                 roots: SourceLocator.coworkProjectRoots())
         }
-        let zstd = config.codexArchived || config.harnessEnabled ? Zstd.binary : nil
         if config.codexEnabled {
-            for root in SourceLocator.codexRoots(config) {
+            let suffixes = [".jsonl", ".jsonl.zst", ".jsonl.zstd"]
+            for root in codexRoots ?? SourceLocator.codexRoots(config) {
                 codexTitles.merge(CodexParser.threadNames(URL(fileURLWithPath: root + "/session_index.jsonl"))) { a, _ in a }
-                add(&codex, label: "会话", path: root + "/sessions", suffixes: [".jsonl"])
-                add(&codex, label: "归档", path: root + "/archived_sessions",
-                    suffixes: zstd == nil || !config.codexArchived ? [".jsonl"] : [".jsonl", ".jsonl.zst"])
+                add(&codex, label: "会话", path: root + "/sessions", suffixes: suffixes)
+                add(&codex, label: "归档", path: root + "/archived_sessions", suffixes: suffixes)
             }
-            if config.codexArchived && zstd == nil { codex.note = "未找到 zstd，已跳过压缩的归档会话" }
+            if codex.locations.contains(where: { $0.skipped > 0 }) {
+                codex.note = config.codexArchived ? "读取压缩会话需要 zstd" : "可在数据源设置中开启压缩会话"
+            }
         }
         if config.harnessEnabled {
             let root = URL(fileURLWithPath: config.harnessPath, isDirectory: true).appending(path: "sessions").path
-            add(&harness, label: "会话", path: root, suffixes: zstd == nil ? [".jsonl"] : [".jsonl", ".jsonl.zstd"])
-            if harness.exists && zstd == nil { harness.note = "未找到 zstd，无法读取压缩的会话记录" }
+            add(&harness, label: "会话", path: root, suffixes: [".jsonl", ".jsonl.zstd", ".jsonl.zst"])
+            if harness.locations.contains(where: { $0.skipped > 0 }) { harness.note = "读取压缩会话需要 zstd" }
         }
         if config.chatEnabled {
             add(&chat, label: "同步账本", path: ChatLedger.directory.path, suffixes: [".jsonl"])
@@ -290,15 +307,26 @@ enum UsageLoader {
         // Files are independent: parse them across cores.
         var parsed = [FileParse?](repeating: nil, count: targets.count)
         let lock = NSLock()
+        let largeFileSlots = DispatchSemaphore(value: 3)
         DispatchQueue.concurrentPerform(iterations: targets.count) { i in
             let t = targets[i]
-            let p = refresh(t.url, modified: t.modified, size: t.size, old: old[t.url.path], kind: t.kind, zstd: zstd)
+            let p = autoreleasepool {
+                refresh(t.url, modified: t.modified, size: t.size, old: old[t.url.path], kind: t.kind,
+                        zstd: zstd, slots: largeFileSlots)
+            }
             lock.lock()
             parsed[i] = p
             lock.unlock()
         }
+        var failedByLocation: [String: Int] = [:]
         for (i, t) in targets.enumerated() {
-            if let p = parsed[i] { cache[t.url.path] = p }
+            let path = t.url.path
+            if let p = parsed[i] {
+                cache[path] = p
+            } else {
+                failedByLocation[locationOf[path] ?? "", default: 0] += 1
+                cache[path] = old[path] // Keep a prior successful parse; retry on the next scan.
+            }
         }
 
         // Merge: the same API response can be logged on several lines (and files), count it once.
@@ -306,6 +334,7 @@ enum UsageLoader {
         var events: [UsageEvent] = []
         var metas: [String: SessionMeta] = [:]
         var perClient: [Client: (files: Int, events: Int, today: Int, latest: Date?)] = [:]
+        var duplicatesByLocation: [String: Int] = [:]
         var perLocation: [String: (files: Int, events: Int, latest: Date?)] = [:]
         let startOfToday = Calendar.current.startOfDay(for: .now)
         var execution = ExecutionLedger()
@@ -330,7 +359,11 @@ enum UsageLoader {
             place.files += 1
             let rows = client == .codex && !file.hasRecords ? file.fallback : file.events
             let firstModel = file.codex?.firstModel
-            for (key, raw) in rows where seen.insert(key).inserted {
+            for (key, raw) in rows {
+                guard seen.insert(key).inserted else {
+                    duplicatesByLocation[locationOf[path] ?? "", default: 0] += 1
+                    continue
+                }
                 var event = raw
                 event.recordID = key
                 // Codex records logged before the first turn_context belong to the file's first model.
@@ -383,7 +416,10 @@ enum UsageLoader {
                 s.latest = stat.latest
             }
             for i in s.locations.indices {
-                guard let place = perLocation[s.locations[i].id] else { continue }
+                let id = s.locations[i].id
+                s.locations[i].failed = failedByLocation[id, default: 0]
+                s.locations[i].duplicates = duplicatesByLocation[id, default: 0]
+                guard let place = perLocation[id] else { continue }
                 s.locations[i].files = place.files
                 s.locations[i].events = place.events
                 s.locations[i].latest = place.latest
@@ -407,18 +443,23 @@ enum UsageLoader {
                           signature: signature + "|\(limitHits.count)")
     }
 
-    /// Reuses, extends or re-reads one file's parse.
+    private static func isCompressed(_ url: URL) -> Bool {
+        url.pathExtension == "zst" || url.pathExtension == "zstd"
+    }
+
+    /// Reuses, extends or re-reads one file's parse. Returns nil on failure so callers can report it.
     private static func refresh(_ url: URL, modified: Date, size: Int, old: FileParse?, kind: Client,
-                                zstd: String?) -> FileParse? {
+                                zstd: String?, slots: DispatchSemaphore) -> FileParse? {
         if let old, old.modified == modified, old.size == size { return old }
-        let compressed = url.path.hasSuffix(".zst") || url.path.hasSuffix(".zstd")
+        let compressed = isCompressed(url)
 
         // A chat ledger is rewritten whole (an edited message changes earlier lines), so it is never read from an offset.
         if !compressed, kind != .chat, var p = old, size > p.size, p.offset > 0, p.offset <= size {
-            guard let chunk = readTail(url, from: p.offset) else { return old }
+            guard readPlain(url, from: p.offset, bytes: size - p.offset, slots: slots,
+                            consume: { consume($0, into: &p, kind: kind) }) else { return nil }
             p.modified = modified
             p.size = size
-            consume(chunk, into: &p, kind: kind)
+            if kind == .codex { p.executionFingerprint = p.execution.fingerprint }
             return p
         }
 
@@ -430,15 +471,17 @@ enum UsageLoader {
         case .harness: p.harness = HarnessState()
         case .chat: break
         }
-        let data: Data?
-        if compressed, let zstd {
-            data = Zstd.decompress(url, binary: zstd)
+        if compressed {
+            guard let zstd else { return nil }
+            slots.wait()
+            defer { slots.signal() }
+            guard Zstd.readLines(url, binary: zstd, consume: { consume($0, into: &p, kind: kind) }) else { return nil }
+            p.offset = 0
         } else {
-            data = try? Data(contentsOf: url, options: .mappedIfSafe)
+            guard readPlain(url, from: 0, bytes: size, slots: slots,
+                            consume: { consume($0, into: &p, kind: kind) }) else { return nil }
         }
-        guard let data else { return old }
-        consume(data, into: &p, kind: kind)
-        if compressed { p.offset = 0 }
+        if kind == .codex { p.executionFingerprint = p.execution.fingerprint }
         return p
     }
 
@@ -448,24 +491,26 @@ enum UsageLoader {
         let complete = data[data.startIndex...lastNewline]
         switch kind {
         case .claudeCode: ClaudeParser.parse(complete, into: &p)
-        case .codex:
-            CodexParser.parse(complete, into: &p)
-            // Reuse this digest across warm scans, which otherwise sort every execution record.
-            p.executionFingerprint = p.execution.fingerprint
+        case .codex: CodexParser.parse(complete, into: &p)
         case .harness: HarnessParser.parse(complete, into: &p)
         case .chat: ChatLedger.parse(complete, into: &p)
         }
         p.offset += complete.count
     }
 
-    private static func readTail(_ url: URL, from offset: Int) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    private static func readPlain(_ url: URL, from offset: Int, bytes: Int, slots: DispatchSemaphore,
+                                  consume: (Data) -> Void) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
+        let large = bytes > 1024 * 1024
+        if large { slots.wait() }
+        defer { if large { slots.signal() } }
         do {
             try handle.seek(toOffset: UInt64(offset))
-            return try handle.readToEnd()
+            try JSONLStream.read(handle, consumeFinal: false, consume: consume)
+            return true
         } catch {
-            return nil
+            return false
         }
     }
 
@@ -564,7 +609,7 @@ enum ClaudeParser {
             (obj["timestamp"] as? String).flatMap { isoFrac.date(from: $0) ?? iso.date(from: $0) }
         }
 
-        for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
+        for line in data.jsonLines() {
             guard let kind = classify(line),
                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let sid = obj["sessionId"] as? String
@@ -849,7 +894,7 @@ enum CodexParser {
             return e
         }
 
-        for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
+        for line in data.jsonLines() {
             let isRecord = line.has(recordMark)
             let isCount = !isRecord && line.has(countMark)
             let isContext = !isRecord && !isCount && line.has(contextMark)
@@ -885,7 +930,7 @@ enum CodexParser {
                 if let c = payload["cwd"] as? String { st.cwd = c }
                 continue
             }
-            guard let ts = obj["timestamp"] as? String, let date = isoFrac.date(from: ts) ?? iso.date(from: ts) else { continue }
+            guard let ts = obj["timestamp"] as? String, let date = parsedDate else { continue }
 
             if type == "event_msg", payload["type"] as? String == "token_count",
                let limits = payload["rate_limits"] as? [String: Any],
@@ -965,7 +1010,7 @@ enum HarnessParser {
         var st = out.harness ?? HarnessState()
         defer { out.harness = st }
 
-        for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
+        for line in data.jsonLines() {
             let isAssistant = line.has(assistantMark)
             let isStep = !isAssistant && line.has(stepMark)
             let isSearch = !isAssistant && !isStep && line.has(searchMark)
@@ -1074,21 +1119,61 @@ enum Zstd {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }()
 
-    static func decompress(_ url: URL, binary: String) -> Data? {
+    static func readLines(_ url: URL, binary: String, consume: (Data) -> Void) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = ["-dcq", url.path]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        do { try process.run() } catch { return false }
+        do {
+            try JSONLStream.read(pipe.fileHandleForReading, consumeFinal: true, consume: consume)
+        } catch {
+            process.terminate()
+            process.waitUntilExit()
+            return false
+        }
         process.waitUntilExit()
-        return process.terminationStatus == 0 ? data : nil
+        return process.terminationStatus == 0
+    }
+}
+
+private enum JSONLStream {
+    /// Pass whole rows to the parser while keeping the largest row as the only unbounded buffer.
+    static func read(_ handle: FileHandle, consumeFinal: Bool, consume: (Data) -> Void) throws {
+        var pending = Data()
+        while let chunk = try handle.read(upToCount: 512 * 1024), !chunk.isEmpty {
+            guard let last = chunk.lastIndex(of: 0x0A) else { pending.append(chunk); continue }
+            pending.append(chunk.prefix(through: last))
+            autoreleasepool { consume(pending) }
+            pending = Data(chunk.suffix(from: last + 1))
+        }
+        // Archives are sealed. An active plain log may still be appending to its final row.
+        if consumeFinal && !pending.isEmpty {
+            pending.append(0x0A)
+            consume(pending)
+        }
     }
 }
 
 extension Data {
+    /// Find JSONL delimiters directly in the byte buffer, including on long rows with embedded media.
+    fileprivate func jsonLines() -> [Data] {
+        withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return [] }
+            var lines: [Data] = []
+            var start = 0
+            while start < buffer.count {
+                let newline = memchr(base + start, 0x0A, buffer.count - start)
+                let end = newline.map { base.distance(to: $0) } ?? buffer.count
+                if end > start { lines.append(self[(startIndex + start)..<(startIndex + end)]) }
+                start = end + 1
+            }
+            return lines
+        }
+    }
+
     /// Substring test via memmem; much faster than `range(of:)` for scanning large transcripts.
     func has(_ needle: Data) -> Bool {
         withUnsafeBytes { hay in

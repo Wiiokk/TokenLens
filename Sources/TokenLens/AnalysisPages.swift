@@ -8,43 +8,61 @@ struct TrendsPage: View {
     @AppStorage("trendMetric") private var metric: TrendMetric = .tokens
     @AppStorage("trendStack") private var stack: StackMode = .kind
 
+    @ViewState private var comparing = false
+
     var body: some View {
         let s = store.snapshot
         ScrollView {
             VStack(spacing: 10) {
                 SummaryStrip(items: summary(s)).reveal(0)
 
-                GlassCard {
-                    CardHeader(title: "用量趋势", subtitle: subtitle, symbol: "chart.bar.xaxis", tag: "usage") {
-                        HStack(spacing: 8) {
-                            Picker("指标", selection: $metric) {
-                                ForEach(TrendMetric.allCases) { Text($0.label).tag($0) }
-                            }
-                            .pickerStyle(.segmented).labelsHidden().frame(width: 210)
-                            Picker("堆叠", selection: $stack) {
-                                ForEach(StackMode.allCases) { Text($0.label).tag($0) }
-                            }
-                            .pickerStyle(.menu).labelsHidden().fixedSize()
-                        }
+                GlassCard(spacing: 12) {
+                    HStack {
+                        Text("用量趋势").font(.system(size: 17, weight: .semibold))
+                        Spacer()
+                        Button { comparing = true } label: {
+                            Label("对比时段", systemImage: "rectangle.split.2x1")
+                        }.controlSize(.small)
                     }
-                    if metric == .cost && s.totals.amount.entirelyUnpriced {
-                        EmptyHint(text: "当前范围的记录均未定价").frame(height: 250)
+                    HStack(spacing: 9) {
+                        Picker("指标", selection: $metric) {
+                            ForEach(TrendMetric.allCases) { Text($0.label).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 225)
+                        if metric == .tokens || metric == .cost {
+                            Picker("分组", selection: $stack) {
+                                ForEach(StackMode.allCases) { mode in
+                                    Text(metric == .cost && mode == .kind ? "合计" : mode.label).tag(mode)
+                                }
+                            }.pickerStyle(.menu).labelsHidden().fixedSize()
+                        }
+                        Spacer()
+                        Text(s.unit == .hour ? "按小时" : "按天")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if s.totals.pricedRecords + s.totals.unpriced == 0 {
+                        EmptyHint(text: "所选时段没有记录").frame(height: 190)
+                    } else if metric == .cost && s.totals.amount.entirelyUnpriced {
+                        EmptyHint(text: "当前范围的记录均未定价").frame(height: 190)
                     } else {
-                        StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 250)
+                        if metric == .cost && s.totals.unpriced > 0 {
+                            Text("已计费用 · " + String(s.totals.unpriced) + " 条缺价")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 190)
                     }
                 }
                 .reveal(1)
 
                 HStack(spacing: 10) {
-                    CumulativeCard(title: "累计 Token", tag: "Σ tokens", snapshot: s, value: { Double($0.tokens) },
+                    CumulativeCard(title: "累计 Token", color: Palette.accent, snapshot: s, value: { Double($0.tokens) },
                                    format: Fmt.compact, axisFormat: Fmt.compact)
                     if s.totals.amount.entirelyUnpriced {
                         GlassCard {
-                            CardHeader(title: "累计费用", symbol: "sum", tag: "Σ cost")
+                            CardHeader(title: "累计费用", symbol: "sum")
                             EmptyHint(text: "当前范围的记录均未定价").frame(height: 140)
                         }
                     } else {
-                        CumulativeCard(title: s.totals.unpriced > 0 ? "累计已计费用" : "累计费用", tag: "Σ cost",
+                        CumulativeCard(title: s.totals.unpriced > 0 ? "累计已计费用" : "累计费用", color: Palette.series(6),
                                        snapshot: s, value: { $0.cost },
                                        format: { Fmt.money($0) }, axisFormat: { Fmt.money($0, digits: 0) })
                     }
@@ -62,11 +80,7 @@ struct TrendsPage: View {
             }
             .padding(14)
         }
-    }
-
-    private var subtitle: String {
-        let label = metric == .cost && store.snapshot.totals.unpriced > 0 ? "已计费用" : metric.label
-        return (store.snapshot.unit == .hour ? "按小时" : "按天") + " · " + label + " · " + stack.label
+        .sheet(isPresented: $comparing) { PeriodComparisonSheet(current: s.interval) }
     }
 
     private func summary(_ s: Snapshot) -> [SummaryStrip.Item] {
@@ -79,7 +93,7 @@ struct TrendsPage: View {
             return (c >= 0 ? "+" : "−") + Fmt.percent(abs(c), digits: 0)
         }()
         return [
-            .init(label: s.range.longLabel + "总量", value: Fmt.tokens(t.total), note: "\(t.requests) 次"),
+            .init(label: s.rangeTitle + "总量", value: Fmt.tokens(t.total), note: "\(t.requests) 次"),
             .init(label: s.unit == .hour ? "活跃小时均值" : "活跃日均", value: Fmt.tokens(t.total / active),
                   note: Fmt.unitCost(t, per: active, unit: "")),
             .init(label: "峰值", value: peak.map { Fmt.tokens($0.tokens) } ?? "—",
@@ -93,7 +107,7 @@ struct TrendsPage: View {
 struct CumulativeCard: View {
     @Environment(UsageStore.self) private var store
     let title: String
-    let tag: String
+    let color: Color
     let snapshot: Snapshot
     let value: (Bucket) -> Double
     let format: (Double) -> String
@@ -105,26 +119,35 @@ struct CumulativeCard: View {
         let last = points.last?.1 ?? 0
         let selected = selection.flatMap { sel in points.min { abs($0.0.timeIntervalSince(sel)) < abs($1.0.timeIntervalSince(sel)) } }
         GlassCard {
-            CardHeader(title: title, subtitle: selected.map { $0.0.formatted(.dateTime.month().day()) } ?? "区间内逐步累加",
-                       symbol: "sum", tag: tag) {
-                Text(format(selected?.1 ?? last))
-                    .font(.mono(14, weight: .semibold)).monospacedDigit()
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Spacer()
+                if let selected {
+                    Text(selected.0.formatted(snapshot.unit == .hour ? .dateTime.hour() : .dateTime.month().day()))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
+            Text(format(selected?.1 ?? last))
+                .font(.mono(20, weight: .semibold)).monospacedDigit()
             Chart {
                 ForEach(points, id: \.0) { p in
                     AreaMark(x: .value("时间", p.0), y: .value("累计", p.1))
-                        .foregroundStyle(LinearGradient(colors: [Palette.accent.opacity(0.2), Palette.accent.opacity(0.02)],
+                        .foregroundStyle(LinearGradient(colors: [color.opacity(0.23), color.opacity(0.015)],
                                                         startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(.stepEnd)
                     LineMark(x: .value("时间", p.0), y: .value("累计", p.1))
-                        .foregroundStyle(Palette.accent)
+                        .foregroundStyle(color)
                         .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(.stepEnd)
+                }
+                if let endpoint = points.last, selected == nil {
+                    PointMark(x: .value("时间", endpoint.0), y: .value("累计", endpoint.1))
+                        .foregroundStyle(color).symbolSize(24)
                 }
                 if let selected {
                     RuleMark(x: .value("时间", selected.0)).foregroundStyle(Color.primary.opacity(0.12))
                     PointMark(x: .value("时间", selected.0), y: .value("累计", selected.1))
-                        .foregroundStyle(Palette.accent).symbolSize(50)
+                        .foregroundStyle(color).symbolSize(50)
                 }
             }
             .drawOn(trigger: store.appliedRevision)
@@ -141,7 +164,9 @@ struct CumulativeCard: View {
                         .font(.mono(9.5))
                 }
             }
-            .frame(height: 140)
+            .chartYScale(domain: 0...max(0.001, last * 1.12))
+            .padding(.top, 5)
+            .frame(height: 108)
         }
     }
 

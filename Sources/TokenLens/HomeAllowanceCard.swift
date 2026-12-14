@@ -15,9 +15,19 @@ struct HomeAllowanceCard: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            GlassCard(padding: 12, spacing: 9) {
-                header(now: context.date)
-                quotaRows(now: context.date)
+            GlassCard(padding: 10, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 15) {
+                        identity(now: context.date).fixedSize(horizontal: true, vertical: false)
+                        Divider().frame(height: 26)
+                        quotaRows(now: context.date)
+                        controls
+                    }
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack { identity(now: context.date); Spacer(); controls }
+                        quotaRows(now: context.date)
+                    }
+                }
                 if expanded {
                     Divider().opacity(0.5)
                     details
@@ -28,21 +38,27 @@ struct HomeAllowanceCard: View {
         .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: store.plan) }
     }
 
-    private func header(now: Date) -> some View {
-        CardHeader(title: isChatGPT ? "ChatGPT 额度" : "Claude 套餐",
-                   symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
-            HStack(spacing: 12) {
-                Text(sourceNote(now: now)).font(.mono(9.5)).foregroundStyle(.secondary)
-                    .lineLimit(1).help(sourceNote(now: now))
-                Button { expanded.toggle() } label: {
-                    Label(expanded ? "收起" : "详情", systemImage: expanded ? "chevron.up" : "chevron.down")
-                }.font(.mono(10)).buttonStyle(.plain)
-                    .accessibilityLabel(expanded ? "收起额度详情" : "展开额度详情")
-                Button { Task { await store.reload() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).disabled(store.isLoading).help("刷新本机记录")
-                    .accessibilityLabel("刷新额度记录")
+    private func identity(now: Date) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "gauge.with.dots.needle.33percent")
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isChatGPT ? "ChatGPT 额度" : "Claude 套餐").font(.mono(11, weight: .semibold))
+                Text(sourceNote(now: now)).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1)
             }
         }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 11) {
+            Button { expanded.toggle() } label: {
+                Label(expanded ? "收起" : "详情", systemImage: expanded ? "chevron.up" : "chevron.down")
+            }.font(.mono(10)).buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "收起额度详情" : "展开额度详情")
+            Button { Task { await store.reload() } } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.plain).disabled(store.isLoading).help("刷新本机记录")
+                .accessibilityLabel("刷新额度记录")
+        }.fixedSize()
     }
 
     @ViewBuilder private func quotaRows(now: Date) -> some View {
@@ -50,7 +66,7 @@ struct HomeAllowanceCard: View {
             if settings.codexEnabled, let quota = store.codexQuota, !quota.windows.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 20) {
-                        ForEach(quota.windows) { codexWindow($0, now: now).frame(minWidth: 220) }
+                        ForEach(quota.windows) { codexWindow($0, now: now).frame(minWidth: 173) }
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(quota.windows) { codexWindow($0, now: now) }
@@ -62,8 +78,8 @@ struct HomeAllowanceCard: View {
         } else if store.plan.active {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 20) {
-                    claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now).frame(minWidth: 220)
-                    claudeWindow("每周额度", store.plan.week, resetKnown: store.plan.weekResetKnown, now: now).frame(minWidth: 220)
+                    claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now).frame(minWidth: 173)
+                    claudeWindow("每周额度", store.plan.week, resetKnown: store.plan.weekResetKnown, now: now).frame(minWidth: 173)
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     claudeWindow("5 小时窗口", store.plan.session, resetKnown: true, now: now)
@@ -85,15 +101,20 @@ struct HomeAllowanceCard: View {
 
     private func windowStrip(_ title: String, share: Double?, basis: String, reset: String,
                              extra: String? = nil, expired: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(title).font(.mono(10.5, weight: .semibold)).lineLimit(1)
                 Text(expired ? "待更新" : share.map { Fmt.percent($0, digits: 0) } ?? "—")
                     .font(.mono(17, weight: .semibold)).monospacedDigit().lineLimit(1)
                 Text(basis).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 4)
-                MeterBar(fraction: share ?? 0, color: meterColor(share), height: 3)
-                    .frame(width: 64).opacity(share == nil ? 0.25 : 1).accessibilityHidden(true)
+                GeometryReader { geo in
+                    Capsule().fill(meterColor(share).opacity(0.15)).overlay(alignment: .leading) {
+                        if let share {
+                            Capsule().fill(meterColor(share)).frame(width: geo.size.width * min(1, max(0, share)))
+                        }
+                    }
+                }.frame(width: 44, height: 3).accessibilityHidden(true)
+                Spacer(minLength: 0)
             }
             Text(reset).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).help(reset)
             if expanded, let extra {

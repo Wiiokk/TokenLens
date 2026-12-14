@@ -279,6 +279,14 @@ struct SourceCard: View {
                     .help(place.path)
                 }
             }
+            if source.client == .codex || source.failed > 0 {
+                let found = source.locations.reduce(0) { $0 + $1.discovered }
+                let packed = source.locations.reduce(0) { $0 + $1.compressed }
+                let skipped = source.locations.reduce(0) { $0 + $1.skipped }
+                let duplicates = source.locations.reduce(0) { $0 + $1.duplicates }
+                Text("发现 \(found) 个文件，含 \(packed) 个压缩文件 · 跳过 \(skipped) · 读取失败 \(source.failed) · 重复记录 \(duplicates)")
+                    .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let note = source.note {
                 Label(note, systemImage: "info.circle").font(.mono(10.5)).foregroundStyle(.secondary)
             }
@@ -305,12 +313,14 @@ struct SourceCard: View {
     }
 
     private var statusColor: Color {
+        if source.failed > 0 { return Palette.warning }
         if source.client == .chat, !store.account.isConnected { return Palette.warning }
         return !source.enabled ? Palette.other : (source.exists && source.events > 0 ? Color(hex: 0x0ca30c) : Palette.warning)
     }
 
     private var statusText: String {
         if !source.enabled { return "已停用" }
+        if source.failed > 0 { return "部分文件读取失败（已有记录保留上次结果）" }
         if source.client == .chat {
             guard store.account.isConnected else { return "未连接 claude.ai，无法读取对话" }
             switch store.account.chatSync {

@@ -16,6 +16,13 @@ struct SessionTimelineView: View {
     @ViewState private var detail: AnalysisRecord?
     @ViewState private var loading = true
 
+    init(sessionID: String, title: String, fullSession: Bool = false, recordID: String? = nil) {
+        self.sessionID = sessionID
+        self.title = title
+        _fullSession = ViewState(initialValue: fullSession)
+        _selectedID = ViewState(initialValue: recordID)
+    }
+
     private var requests: [AnalysisRecord] { timeline.requests }
     private var selected: AnalysisRecord? { requests.first { $0.id == selectedID } }
     private var domain: ClosedRange<Date> {
@@ -104,7 +111,7 @@ struct SessionTimelineView: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text((fullSession ? "完整会话" : store.snapshot.range.longLabel) + " · " + (store.vendorFilter?.label ?? "全部来源")
+            Text((fullSession ? "完整会话" : store.snapshot.rangeTitle) + " · " + (store.vendorFilter?.label ?? "全部来源")
                  + " · " + timeline.interval.start.formatted(.dateTime.month().day().hour().minute())
                  + " — " + timeline.interval.end.formatted(.dateTime.month().day().hour().minute()))
                 .font(.mono(10)).foregroundStyle(.secondary)

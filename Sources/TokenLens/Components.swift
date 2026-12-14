@@ -171,7 +171,7 @@ struct CardHeader<Accessory: View>: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(title).font(.mono(12.5, weight: .semibold))
+                    Text(title).font(.system(size: 13, weight: .semibold))
                     if let tag {
                         Text(tag.uppercased()).font(.mono(9, weight: .medium)).kerning(1.2).foregroundStyle(.tertiary)
                     }
@@ -439,15 +439,15 @@ struct SummaryStrip: View {
             HStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     if i > 0 {
-                        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.75, height: 26).padding(.horizontal, 12)
+                        Rectangle().fill(Color.primary.opacity(0.09)).frame(width: 0.75, height: 30).padding(.horizontal, 10)
                     }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(item.label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text(item.value).font(.mono(13, weight: .semibold)).monospacedDigit().lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.label).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.value).font(.mono(15, weight: .semibold)).monospacedDigit().lineLimit(1)
                                 .minimumScaleFactor(0.7)
                             if let note = item.note {
-                                Text(note).font(.mono(10)).foregroundStyle(.tertiary).lineLimit(1)
+                                Text(note).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
                     }

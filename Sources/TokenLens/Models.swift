@@ -482,12 +482,6 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    /// Length of the custom range. Written on the main actor before a rebuild reads it.
-    nonisolated(unsafe) static var customDays: Int = {
-        let saved = UserDefaults.standard.integer(forKey: "customDays")
-        return saved > 0 ? saved : 14
-    }()
-
     var label: String {
         switch self {
         case .today: "今天"
@@ -506,12 +500,12 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
         case .month: "本月"
         case .days30: "近 30 天"
         case .all: "累计"
-        case .custom: "近 \(Self.customDays) 天"
+        case .custom: "自定义"
         }
     }
 
     /// Half-open interval [start, end) for this range.
-    func interval(now: Date, earliest: Date?, calendar cal: Calendar = .current) -> DateInterval {
+    func interval(now: Date, earliest: Date?, calendar cal: Calendar = .current, custom: CustomPeriod = .recent(14)) -> DateInterval {
         let todayStart = cal.startOfDay(for: now)
         let tomorrow = cal.date(byAdding: .day, value: 1, to: todayStart)!
         let start: Date
@@ -521,7 +515,7 @@ enum TimeRange: String, CaseIterable, Identifiable, Sendable {
         case .month: start = cal.dateInterval(of: .month, for: now)!.start
         case .days30: start = cal.date(byAdding: .day, value: -29, to: todayStart)!
         case .all: start = cal.startOfDay(for: min(earliest ?? todayStart, todayStart))
-        case .custom: start = cal.date(byAdding: .day, value: 1 - Self.customDays, to: todayStart)!
+        case .custom: return custom.interval(now: now, calendar: cal)
         }
         return DateInterval(start: start, end: tomorrow)
     }

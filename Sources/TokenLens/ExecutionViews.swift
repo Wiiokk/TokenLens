@@ -52,7 +52,7 @@ struct ExecutionPage: View {
     @Environment(UsageStore.self) private var store
 
     var body: some View {
-        ExecutionWorkspace(snapshot: store.execution, scope: store.snapshot.range.longLabel + " · " + (store.vendorFilter?.label ?? "全部来源"))
+        ExecutionWorkspace(snapshot: store.execution, scope: store.snapshot.rangeTitle + " · " + (store.vendorFilter?.label ?? "全部来源"))
     }
 }
 
@@ -77,7 +77,7 @@ struct ExecutionSessionView: View {
             if loading {
                 ProgressView("正在整理执行记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ExecutionWorkspace(snapshot: snapshot, scope: "当前筛选 · " + store.snapshot.range.longLabel)
+                ExecutionWorkspace(snapshot: snapshot, scope: "当前筛选 · " + store.snapshot.rangeTitle)
             }
         }
         .frame(width: 900, height: 640)

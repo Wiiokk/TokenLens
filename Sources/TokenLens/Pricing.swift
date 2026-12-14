@@ -394,6 +394,7 @@ enum Pricing {
     /// "claude-opus-5-5" -> "Opus 5.5", "gpt-6.1-sol" -> "GPT-6.1 Sol", "deepseek-v4-pro" -> "DeepSeek V4 Pro".
     static func displayName(_ model: String) -> String {
         let m = model.lowercased()
+        if m == "codex-auto-review" { return "Codex 自动审查" }
         if m.hasPrefix("gpt-") {
             var parts = m.dropFirst(4).split(separator: "-").map(String.init)
             guard !parts.isEmpty else { return model }

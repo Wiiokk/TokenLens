@@ -1,21 +1,64 @@
 import SwiftUI
 import Charts
 
-/// Every API response in the range, newest first: a sortable, searchable log.
+struct RequestLogQuery: Equatable {
+    var search = ""
+    var client: Client?
+    var sort = [KeyPathComparator(\FeedItem.date, order: .reverse)]
+}
+
+struct RequestLogResult {
+    var query = RequestLogQuery()
+    var generation = -1
+    var rows: [FeedItem] = []
+    var tokens = 0
+    var amount = PricedAmount()
+    static let pageSize = 100
+
+    static func build(records: [AnalysisRecord], book: PriceBook, query: RequestLogQuery, generation: Int) -> Self {
+        var result = Self(query: query, generation: generation)
+        let term = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (index, record) in records.enumerated() {
+            if Task.isCancelled { break }
+            let e = record.event
+            if let client = query.client, e.client != client { continue }
+            if !term.isEmpty {
+                let fields = [e.model, Pricing.displayName(e.model), e.project, e.branch ?? "", e.kind.label,
+                              e.sessionId, record.title]
+                guard fields.contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { continue }
+            }
+            let row = UsageStore.feedItem(e, index: index, cost: record.cost, saved: book.savings(e))
+            result.rows.append(row)
+            result.tokens += row.total
+            result.amount.add(row.cost)
+        }
+        if !Task.isCancelled { result.rows.sort(using: query.sort) }
+        return result
+    }
+
+    var pageCount: Int { max(1, (rows.count + Self.pageSize - 1) / Self.pageSize) }
+    func page(_ number: Int) -> [FeedItem] {
+        let start = min(max(0, number), pageCount - 1) * Self.pageSize
+        return Array(rows[start..<min(start + Self.pageSize, rows.count)])
+    }
+}
+
 struct RequestsPage: View {
     @Environment(UsageStore.self) private var store
-    @ViewState private var sortOrder = [KeyPathComparator(\FeedItem.date, order: .reverse)]
-    @ViewState private var query = ""
-    @ViewState private var client: Client?
+    @Binding var query: RequestLogQuery
+    @Binding var result: RequestLogResult
+    @ViewState private var page = 0
     @ViewState private var selection: FeedItem.ID?
     @ViewState private var showInspector = false
 
     var body: some View {
-        let rows = filtered.sorted(using: sortOrder)
+        let ready = result.query == query && result.generation == store.analysisGeneration
+        let currentPage = min(page, result.pageCount - 1)
+        let rows = ready ? result.page(currentPage) : []
         let selected = selection.flatMap { id in rows.first { $0.id == id } }
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                Picker("工具", selection: $client) {
+                Picker("工具", selection: $query.client) {
                     Text("全部工具").tag(Client?.none)
                     ForEach(Client.allCases, id: \.self) { Text($0.short).tag(Client?.some($0)) }
                 }
@@ -23,17 +66,12 @@ struct RequestsPage: View {
                 .labelsHidden()
                 .fixedSize()
                 Spacer()
-                Text(summary(rows)).font(.mono(10.5)).foregroundStyle(.secondary)
-            }
-
-            if store.snapshot.feed.count == 3000 {
-                Text("界面显示最近 3,000 条；工具栏 CSV 导出包含当前时间与来源范围的全部请求。")
-                    .font(.mono(10)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                Text(ready ? summary : "正在筛选…").font(.mono(10.5)).foregroundStyle(.secondary)
             }
 
             GlassCard(padding: 8) {
                 // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
-                RequestTable(rows: rows, selection: $selection, sortOrder: $sortOrder)
+                RequestTable(rows: rows, selection: $selection, sortOrder: $query.sort)
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                 .contextMenu(forSelectionType: FeedItem.ID.self) { ids in
                     if let id = ids.first, let r = rows.first(where: { $0.id == id }) {
@@ -45,9 +83,27 @@ struct RequestsPage: View {
                 }
             }
 
+            HStack(spacing: 10) {
+                Spacer()
+                Button { page = currentPage - 1 } label: { Image(systemName: "chevron.left") }
+                    .disabled(!ready || currentPage == 0).accessibilityLabel("上一页")
+                Text("\(currentPage + 1) / \(result.pageCount)").font(.mono(11)).monospacedDigit()
+                Button { page = currentPage + 1 } label: { Image(systemName: "chevron.right") }
+                    .disabled(!ready || currentPage + 1 >= result.pageCount).accessibilityLabel("下一页")
+            }.controlSize(.small)
         }
         .padding(14)
-        .searchable(text: $query, placement: .toolbar, prompt: "搜索模型、项目、分支或类型")
+        .searchable(text: $query.search, placement: .toolbar, prompt: "搜索全部记录的模型、项目或会话")
+        .onChange(of: query) { page = 0 }
+        .task(id: SearchKey(query: query, generation: store.analysisGeneration)) {
+            let input = (store.exploration.records, store.settings.priceBook, query, store.analysisGeneration)
+            let worker = Task.detached(priority: .userInitiated) {
+                RequestLogResult.build(records: input.0, book: input.1, query: input.2, generation: input.3)
+            }
+            let output = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, output.query == query, output.generation == store.analysisGeneration else { return }
+            result = output
+        }
         .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
         .inspector(isPresented: $showInspector) {
             Group {
@@ -75,21 +131,14 @@ struct RequestsPage: View {
         return Fmt.money(cost, digits: cost < 0.1 ? 4 : (cost < 10 ? 3 : 2))
     }
 
-    private var filtered: [FeedItem] {
-        store.snapshot.feed.filter { r in
-            (client == nil || r.client == client)
-                && (query.isEmpty || r.model.localizedCaseInsensitiveContains(query)
-                    || r.project.localizedCaseInsensitiveContains(query)
-                    || r.kindName.localizedCaseInsensitiveContains(query)
-                    || (r.branch?.localizedCaseInsensitiveContains(query) ?? false))
-        }
+    private struct SearchKey: Equatable {
+        let query: RequestLogQuery
+        let generation: Int
     }
 
-    private func summary(_ rows: [FeedItem]) -> String {
-        let tokens = rows.reduce(0) { $0 + $1.total }
-        let cost = rows.reduce(0) { $0 + $1.costValue }
-        let capped = store.snapshot.feed.count >= 3000 ? "（最近 3000 条）" : ""
-        return "\(rows.count) 条\(capped) · \(Fmt.tokens(tokens)) tok · \(Fmt.money(cost))"
+    private var summary: String {
+        let missing = result.amount.unpriced > 0 ? " · \(result.amount.unpriced) 条缺价" : ""
+        return "\(result.rows.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))" + missing
     }
 
     private func copy(_ s: String) {
