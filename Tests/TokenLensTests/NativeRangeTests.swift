@@ -38,6 +38,8 @@ struct NativeRangeTests {
                 window.toolbarStyle = .unified
                 let host = NSHostingView(rootView: RangePicker(compact: compact).environment(settings).environment(store))
                 let first = host.fittingSize
+                let expectedWidth: ClosedRange<CGFloat> = compact ? 310...330 : 340...360
+                #expect(expectedWidth.contains(first.width))
                 host.setFrameSize(first)
                 let fixture = RangeToolbarFixture(host: host)
                 let bar = NSToolbar(identifier: "RangeSizing")

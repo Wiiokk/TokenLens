@@ -121,10 +121,10 @@ final class NativeRangeSegments: NSSegmentedControl {
             // Automatic tab widths change when AppKit resolves the toolbar style
             // after attachment. Measure once per layout size, before its first frame.
             let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: size))
-            let padding: CGFloat = compact ? 10 : 14
+            let horizontalInset: CGFloat = compact ? 9.5 : 12
             for (index, option) in TimeRange.allCases.enumerated() {
                 let width = (option.label as NSString).size(withAttributes: [.font: font]).width
-                setWidth(ceil(width) + padding, forSegment: index)
+                setWidth(ceil(width) + 2 * horizontalInset, forSegment: index)
             }
             measuredSize = size
         }
