@@ -8,6 +8,7 @@ struct CodexState: Sendable {
     var model = "gpt-unknown"
     var firstModel: String?
     var providerHint: Vendor = .openai
+    var quota: CodexQuota?
 }
 
 /// Everything parsed out of one transcript file. Transcripts are append-only JSONL,
@@ -210,6 +211,7 @@ struct LoadResult: Sendable {
     var errors: [ApiError]
     var limitHits: [LimitHit]
     var plan: ClaudePlan
+    var codexQuota: CodexQuota?
     var planSamples: [PlanSample]
     var subscriptionStart: Date?
     var reconciliation: Reconciliation
@@ -350,7 +352,7 @@ enum UsageLoader {
         errors = errors.filter { seenErrors.insert("\($0.date.timeIntervalSince1970)|\($0.category)").inserted }
 
         var sources: [SourceStatus] = []
-        for var s in [claude, chat, codex, harness] {
+        for var s in [codex, claude, chat, harness] {
             if let stat = perClient[s.client] {
                 s.files = stat.files
                 s.events = stat.events
@@ -372,6 +374,7 @@ enum UsageLoader {
         let plan = config.claudeEnabled ? ClaudePlan.detect() : .api
         return LoadResult(events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
                           errors: errors, limitHits: limitHits, plan: plan,
+                          codexQuota: CodexQuota.latest(cache.values.compactMap { $0.codex?.quota }),
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
                           reconciliation: reconciliation,
@@ -798,10 +801,10 @@ enum CodexParser {
         defer { out.codex = st }
 
         func usageEvent(_ u: [String: Any], date: Date, sid: String) -> UsageEvent? {
-            let input = u["input_tokens"] as? Int ?? 0
-            let cached = u["cached_input_tokens"] as? Int ?? 0
-            let write = u["cache_write_input_tokens"] as? Int ?? 0
-            let output = u["output_tokens"] as? Int ?? 0
+            let input = max(0, u["input_tokens"] as? Int ?? 0)
+            let cached = min(input, max(0, u["cached_input_tokens"] as? Int ?? 0))
+            let write = min(input - cached, max(0, u["cache_write_input_tokens"] as? Int ?? 0))
+            let output = max(0, u["output_tokens"] as? Int ?? 0)
             guard input + output > 0 else { return nil }
             var e = UsageEvent(
                 date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: st.model,
@@ -809,7 +812,7 @@ enum CodexParser {
                 input: max(0, input - cached - write), output: output, write5m: write, write1h: 0,
                 cacheRead: cached, fast: false
             )
-            e.thinking = u["reasoning_output_tokens"] as? Int ?? 0
+            e.thinking = min(output, max(0, u["reasoning_output_tokens"] as? Int ?? 0))
             return e
         }
 
@@ -844,15 +847,22 @@ enum CodexParser {
             }
             guard let ts = obj["timestamp"] as? String, let date = isoFrac.date(from: ts) ?? iso.date(from: ts) else { continue }
 
+            if type == "event_msg", payload["type"] as? String == "token_count",
+               let limits = payload["rate_limits"] as? [String: Any],
+               let quota = CodexQuota.parse(limits, at: date),
+               st.quota == nil || quota.observedAt >= st.quota!.observedAt {
+                st.quota = quota
+            }
+
             if type == "token_usage_record" {
                 out.hasRecords = true
                 guard let u = payload["usage"] as? [String: Any],
                       let sid = payload["session_id"] as? String ?? payload["thread_id"] as? String ?? st.sessionId,
                       let event = usageEvent(u, date: date, sid: sid)
                 else { continue }
-                let rid = payload["response_id"] as? String ?? "\(sid)#\(obj["ordinal"] ?? UUID().uuidString)"
+                let rid = payload["response_id"] as? String ?? "\(sid)#\(ts)#\(obj["ordinal"] ?? "unknown")"
                 out.events.append(("cx|" + rid, event))
-            } else if isCount, payload["type"] as? String == "token_count",
+            } else if type == "event_msg", isCount, payload["type"] as? String == "token_count",
                       let info = payload["info"] as? [String: Any],
                       let last = info["last_token_usage"] as? [String: Any],
                       let total = info["total_token_usage"] as? [String: Any],

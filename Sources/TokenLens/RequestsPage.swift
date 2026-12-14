@@ -26,6 +26,11 @@ struct RequestsPage: View {
                 Text(summary(rows)).font(.mono(10.5)).foregroundStyle(.secondary)
             }
 
+            if store.snapshot.feed.count == 3000 {
+                Text("界面显示最近 3,000 条；工具栏 CSV 导出包含当前时间与来源范围的全部请求。")
+                    .font(.mono(10)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             GlassCard(padding: 8) {
                 // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
                 RequestTable(rows: rows, selection: $selection, sortOrder: $sortOrder)

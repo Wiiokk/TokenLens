@@ -9,6 +9,8 @@ let package = Package(
             name: "TokenLens",
             path: "Sources/TokenLens",
             swiftSettings: [.swiftLanguageMode(.v5)]
-        )
+        ),
+        .testTarget(name: "TokenLensTests", dependencies: ["TokenLens"],
+                    swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

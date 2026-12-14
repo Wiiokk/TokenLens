@@ -219,6 +219,8 @@ private struct BuildOutput: Sendable {
     var today: Totals
     var month: MonthBudget
     var pulse: Pulse
+    var scopedToday: Totals
+    var scopedMonth: Totals
     var plan: PlanStatus
     var untracked: [UntrackedQuota]
 }
@@ -287,6 +289,10 @@ final class UsageStore {
     private(set) var vendorFilter: Vendor?
     private(set) var snapshot = Snapshot()
     private(set) var today = Totals()
+    private(set) var scopedToday = Totals()
+    private(set) var scopedMonth = Totals()
+    private(set) var codexQuota: CodexQuota?
+    @ObservationIgnored private var selectedHomeProvider: HomeProvider
     private(set) var month = MonthBudget()
     private(set) var pulse = Pulse()
     private(set) var lastWeek: [Bucket] = []
@@ -342,6 +348,8 @@ final class UsageStore {
 
     init(settings: AppSettings) {
         self.settings = settings
+        selectedHomeProvider = settings.homeProvider
+        vendorFilter = settings.homeProvider.vendor
         settings.onChange = { [weak self] in self?.settingsChanged() }
         Task {
             await reload()
@@ -426,6 +434,11 @@ final class UsageStore {
     }
 
     private func settingsChanged() {
+        if selectedHomeProvider != settings.homeProvider {
+            selectedHomeProvider = settings.homeProvider
+            vendorFilter = selectedHomeProvider.vendor
+            revision += 1
+        }
         scheduleTimer()
         if loadConfig != lastConfig && hasLoaded {
             startWatching()
@@ -498,10 +511,11 @@ final class UsageStore {
         lastUpdated = .now
         scanMillis = Int(Date().timeIntervalSince(started) * 1000)
         planSamples = result.planSamples
+        codexQuota = result.codexQuota
         // A folder that didn't exist may have appeared: watch it directly from now on.
         if config.watchedPaths != watchedPaths { startWatching() }
         // Nothing new on disk: skip the rebuild entirely.
-        let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)"
+        let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)|\(result.codexQuota?.fingerprint ?? "")"
         guard fingerprint != signature || configChanged || !hasLoaded else { return }
         signature = fingerprint
 
@@ -619,10 +633,15 @@ final class UsageStore {
             }
             let untracked = UsageStore.untrackedQuota(samples: samples, events: events, costs: costs,
                                                       costPerPoint: perPoint, now: now)
+            let scopedToday = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:],
+                                               range: .today, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
+            let scopedMonth = range == .month ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings,
+                                               metas: [:], range: .month, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             return BuildOutput(snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
                                month: UsageStore.budget(events: events, costs: costs, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
                                                        vendor: vendor, now: now),
+                               scopedToday: scopedToday, scopedMonth: scopedMonth,
                                plan: plan, untracked: untracked)
         }.value
         guard generation == buildGeneration else { return }
@@ -630,6 +649,8 @@ final class UsageStore {
             self.snapshot = output.snapshot
             self.lastWeek = output.week
             self.today = output.today
+            self.scopedToday = output.scopedToday
+            self.scopedMonth = output.scopedMonth
             self.month = output.month
             self.pulse = output.pulse
             self.plan = output.plan
@@ -681,9 +702,19 @@ final class UsageStore {
     }
 
     func csvRequests() -> String {
-        var lines = ["时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),费用(\(settings.currency.rawValue))"]
+        Self.requestCSV(events: events, costs: costs, interval: snapshot.interval,
+                        vendor: vendorFilter, currency: settings.currency)
+    }
+
+    /// Export the complete filtered ledger, independently of the on-screen 3,000-row tail.
+    nonisolated static func requestCSV(events: [UsageEvent], costs: [Double?], interval: DateInterval,
+                                       vendor: Vendor?, currency: Currency) -> String {
+        var lines = ["时间,类型,工具,厂商,模型,会话,项目,分支,上下文,新输入,缓存读取,缓存写入,输出,思考,联网,耗时(ms),费用(\(currency.rawValue))"]
         let df = ISO8601DateFormatter()
-        for r in snapshot.feed {
+        for i in events.indices.reversed() {
+            let e = events[i]
+            guard e.date >= interval.start, e.date < interval.end, vendor == nil || e.vendor == vendor else { continue }
+            let r = feedItem(e, index: i, cost: costs[i], saved: 0)
             let cells: [String] = [df.string(from: r.date), r.kind.rawValue, r.client.rawValue, r.vendor.label, r.model,
                                    r.sessionId, r.project, r.branch ?? "", "\(r.prompt)", "\(r.input)", "\(r.cacheRead)",
                                    "\(r.cacheWrite)", "\(r.output)", "\(r.thinking)", "\(r.webCalls)",
@@ -693,7 +724,7 @@ final class UsageStore {
         return lines.joined(separator: "\n")
     }
 
-    private static func csvCell(_ s: String) -> String {
+    nonisolated private static func csvCell(_ s: String) -> String {
         s.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
     }
 
@@ -1035,8 +1066,10 @@ final class UsageStore {
             s.heat[cell].requests += 1
             s.heat[cell].cost += c ?? 0
 
-            prompts.append(e.promptSize)
-            if let bin = bins.firstIndex(where: { e.promptSize < $0.upper }) { bins[bin].count += 1 }
+            if !e.kind.isHidden {
+                prompts.append(e.promptSize)
+                if let bin = bins.firstIndex(where: { e.promptSize < $0.upper }) { bins[bin].count += 1 }
+            }
 
             byModel[e.model, default: Totals()].add(e, cost: c, saved: sv)
             byVendor[e.vendor, default: Totals()].add(e, cost: c, saved: sv)

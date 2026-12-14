@@ -39,7 +39,9 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class AppSettings {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+
+    var homeProvider: HomeProvider { didSet { save("homeProvider", homeProvider.rawValue) } }
 
     var currency: Currency { didSet { save("currency", currency.rawValue) } }
     var usdToCny: Double { didSet { save("usdToCny", usdToCny) } }
@@ -90,8 +92,10 @@ final class AppSettings {
 
     static var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
 
-    init() {
-        let d = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let d = defaults
+        homeProvider = HomeProvider(rawValue: d.string(forKey: "homeProvider") ?? "") ?? .chatgpt
         currency = Currency(rawValue: d.string(forKey: "currency") ?? "") ?? .cny
         usdToCny = d.object(forKey: "usdToCny") as? Double ?? 6.6774
         autoUpdateRate = d.object(forKey: "autoUpdateRate") as? Bool ?? true

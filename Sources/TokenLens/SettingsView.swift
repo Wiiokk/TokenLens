@@ -24,6 +24,13 @@ struct GeneralSettings: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
+            Section("首页") {
+                Picker("主要显示", selection: $settings.homeProvider) {
+                    ForEach(HomeProvider.allCases) { Text($0.label).tag($0) }
+                }
+                Text("首页和菜单栏优先显示所选服务的额度。切换时统计筛选同步切换；所有已启用来源仍在后台扫描。ChatGPT 额度读取 Codex 的官方返回快照，无需额外登录。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Claude 套餐") {
                 Picker("套餐", selection: $settings.planOverride) {
                     ForEach(ClaudePlan.allCases) { Text($0.label).tag($0) }

@@ -66,6 +66,10 @@ struct Entry {
             print("\(s.client.rawValue): files=\(s.files) events=\(s.events) today=\(s.today) latest=\(s.latest.map { "\($0)" } ?? "-") \(s.note ?? "")")
             for l in s.locations { print("  [\(l.exists ? "ok" : "--")] \(l.label) \(l.path) files=\(l.files) events=\(l.events)") }
         }
+        if let quota = result.codexQuota {
+            print("codex quota: plan=\(quota.planLabel) observed=\(quota.observedAt) windows=\(quota.windows.count)")
+            for w in quota.windows { print("  \(w.label): \(w.usedPercent)% reset=\(w.resetsAt.map { String(describing: $0) } ?? "unknown")") }
+        }
         let book = settings.priceBook
         let start = Date()
         let snap = UsageStore.build(events: result.events, costs: result.events.map { book.cost($0) },
@@ -188,7 +192,8 @@ struct MenuBarPanel: View {
             header
             todayBlock
             vendorBar
-            if store.plan.active { planBlock }
+            if settings.homeProvider == .chatgpt { codexPlanBlock }
+            else if store.plan.active { planBlock }
             liveBlock
             weekBlock
             monthBlock
@@ -235,7 +240,7 @@ struct MenuBarPanel: View {
         let yesterday = store.lastWeek.dropLast().last?.totals.total
         return HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("TODAY").font(.mono(9, weight: .bold)).kerning(1.4).foregroundStyle(Palette.accent)
+                Text("TODAY · 全部来源").font(.mono(9, weight: .bold)).kerning(1.4).foregroundStyle(Palette.accent)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(number).font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                     Text(unit.isEmpty ? "tok" : unit).font(.mono(15, weight: .medium)).foregroundStyle(.secondary)
@@ -299,6 +304,26 @@ struct MenuBarPanel: View {
 
     // MARK: Plan
 
+    private var codexPlanBlock: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            VStack(alignment: .leading, spacing: 7) {
+                sectionTitle("CHATGPT", trailing: store.codexQuota?.planLabel)
+                if settings.codexEnabled, let quota = store.codexQuota, !quota.windows.isEmpty {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(quota.windows) { window in
+                            CodexQuotaGauge(window: window, now: context.date, compact: true)
+                        }
+                    }
+                    Text((quota.stale(at: context.date) ? "读数较旧 · " : "官方快照 · ") + LiveStrip.ago(context.date.timeIntervalSince(quota.observedAt)))
+                        .font(.mono(9.5)).foregroundStyle(.secondary)
+                } else {
+                    Text(settings.codexEnabled ? "暂无额度快照 · 使用 Codex 后自动更新" : "Codex 数据源已停用")
+                        .font(.mono(10)).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     private var planBlock: some View {
         let p = store.plan
         return VStack(alignment: .leading, spacing: 6) {
@@ -333,7 +358,7 @@ struct MenuBarPanel: View {
         let age = p.last.map { Date().timeIntervalSince($0.date) } ?? .infinity
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("速率").font(.mono(10)).foregroundStyle(.tertiary)
+                Text("速率 · " + (store.vendorFilter?.label ?? "全部来源")).font(.mono(10)).foregroundStyle(.tertiary)
                 Text(Fmt.tokens(p.ratePerMinute) + "/min").font(.mono(12, weight: .semibold)).monospacedDigit()
             }
             Sparkline(values: p.perMinute).frame(height: 24)

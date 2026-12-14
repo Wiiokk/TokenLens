@@ -20,6 +20,7 @@ struct PriceRule: Codable, Identifiable, Hashable, Sendable {
     var longInput: Double? = nil
     var longOutput: Double? = nil
     var longCacheRead: Double? = nil
+    var longCacheWrite: Double? = nil
     /// Multiplier outside peak hours (DeepSeek: 0.5). Listed prices are peak prices.
     var offPeakFactor: Double? = nil
     var note: String = ""
@@ -53,7 +54,7 @@ struct PriceBook: Sendable {
         let pread = long ? (r.longCacheRead ?? r.cacheRead) : r.cacheRead
 
         var amount = Double(e.input) * pin + Double(e.output) * pout + Double(e.cacheRead) * pread
-        if let w = r.cacheWrite {
+        if let w = long ? (r.longCacheWrite ?? r.cacheWrite) : r.cacheWrite {
             amount += Double(e.cacheWrite) * w
         } else if r.vendor == .anthropic {
             amount += Double(e.write5m) * pin * 1.25 + Double(e.write1h) * pin * 2
@@ -64,11 +65,11 @@ struct PriceBook: Sendable {
         if e.fast { amount *= 2 }
         if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { amount *= f }
         // Off-peak discounts cover tokens only, not per-search fees.
-        amount += Double(e.searches) * Self.searchPrice(r.vendor)
         return convert(amount, from: r.currency)
+            + convert(Double(e.searches) * Self.searchPrice(r.vendor), from: Self.searchCurrency(r.vendor))
     }
 
-    /// Per web search, in the rule's currency: Anthropic $10 / 1,000 searches, DeepSeek ¥5 / 1,000 requests.
+    /// Per web search, in the vendor's billing currency (independent of a custom token rule): Anthropic $10 / 1,000 searches, DeepSeek ¥5 / 1,000 requests.
     /// Web fetch is billed only as tokens.
     static func searchPrice(_ vendor: Vendor) -> Double {
         switch vendor {
@@ -78,6 +79,8 @@ struct PriceBook: Sendable {
         }
     }
 
+    static func searchCurrency(_ vendor: Vendor) -> Currency { vendor == .deepseek ? .cny : .usd }
+
     /// Cost split by token kind plus web searches, in the display currency (sums to `cost`).
     func breakdown(_ e: UsageEvent) -> [(label: String, amount: Double)]? {
         guard let r = rule(for: e.model) else { return nil }
@@ -85,7 +88,7 @@ struct PriceBook: Sendable {
         let pin = long ? (r.longInput ?? r.input) : r.input
         let pout = long ? (r.longOutput ?? r.output) : r.output
         let pread = long ? (r.longCacheRead ?? r.cacheRead) : r.cacheRead
-        let write: Double = if let w = r.cacheWrite {
+        let write: Double = if let w = long ? (r.longCacheWrite ?? r.cacheWrite) : r.cacheWrite {
             Double(e.cacheWrite) * w
         } else if r.vendor == .anthropic {
             Double(e.write5m) * pin * 1.25 + Double(e.write1h) * pin * 2
@@ -102,7 +105,7 @@ struct PriceBook: Sendable {
         ]
         var out = parts.map { (label: $0.0, amount: convert($0.1 / 1_000_000 * factor, from: r.currency)) }
         if e.searches > 0 {
-            out.append((label: "联网搜索", amount: convert(Double(e.searches) * Self.searchPrice(r.vendor), from: r.currency)))
+            out.append((label: "联网搜索", amount: convert(Double(e.searches) * Self.searchPrice(r.vendor), from: Self.searchCurrency(r.vendor))))
         }
         return out
     }
@@ -169,15 +172,23 @@ enum Pricing {
                                    longThreshold: 100_000, longInput: 0.5, longOutput: 2.5, longCacheRead: 0.05,
                                    note: "超过 100K 输入按 $0.50 / $2.50")
 
+    /// Verified 2026-11-14: developers.openai.com/api/docs/models/gpt-6.1-terra.
+    static let terra61 = PriceRule(pattern: "gpt-6.1-terra", vendor: .openai, input: 1, output: 5, cacheRead: 0.05,
+                                   cacheWrite: 1.25, longThreshold: 272_000, longInput: 2, longOutput: 7.5,
+                                   longCacheRead: 0.10, longCacheWrite: 2.5,
+                                   note: "标准 API 等价；缓存写入按 30 分钟留存估算，未含区域溢价")
+
     /// Brings saved price tables up to date with fixes to the defaults the user never changed.
     static func migrate(_ saved: [PriceRule]) -> [PriceRule] {
-        saved.map { r in
+        var updated = saved.map { r in
             guard r.pattern == haiku55.pattern, r.longThreshold == nil, r.input == haiku55.input,
                   r.output == haiku55.output else { return r }
             var fixed = haiku55
             fixed.id = r.id
             return fixed
         }
+        if !updated.contains(where: { $0.pattern == terra61.pattern }) { updated.append(terra61) }
+        return updated
     }
 
     /// Official list prices (Anthropic, OpenAI developers pricing page, DeepSeek zh-cn pricing page), checked 2026-10-30.
@@ -205,6 +216,7 @@ enum Pricing {
             haiku55, a("claude-haiku-4-5", 1, 5, 0.1),
             // OpenAI (USD, Standard tier; >272K prompt uses long-context prices)
             g("gpt-6-astra", 10, 1, 50, long: (20, 2, 75)),
+            terra61,
             g("gpt-6.1-sol", 2, 0.10, 10, long: (4, 0.20, 15)),
             g("gpt-6-sol", 2, 0.20, 10, long: (4, 0.40, 15)),
             g("gpt-6-luna", 0.10, 0.01, 0.50, long: (0.20, 0.02, 0.75)),

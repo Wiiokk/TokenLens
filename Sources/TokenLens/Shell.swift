@@ -432,8 +432,7 @@ struct StackedTrendChart: View {
     private func chart(elapsed: Double, points: [TrendPoint], keys: [SeriesKey], selected: Bucket?,
                        order: [Date: Int], top: Double, stride: Int) -> some View {
         let count = max(1, snapshot.buckets.count)
-        return
-        Chart {
+        return Chart {
             ForEach(points) { p in
                 BarMark(x: .value("时间", p.date, unit: unit),
                         y: .value("值", p.value * Motion.stagger(elapsed, index: order[p.date] ?? 0, count: count)),

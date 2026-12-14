@@ -169,7 +169,7 @@ struct SourcesPage: View {
                         SettingsLink { Text("编辑价格表…") }.buttonStyle(.glass).controlSize(.small)
                     }
                     if unpriced.isEmpty {
-                        Label("当前区间内所有模型都有官方单价", systemImage: "checkmark.seal.fill")
+                        Label("当前筛选内所有模型均已配置价格（API 等价估算）", systemImage: "checkmark.seal.fill")
                             .font(.mono(12)).foregroundStyle(.secondary)
                             .symbolRenderingMode(.multicolor)
                     } else {
@@ -192,7 +192,7 @@ struct SourcesPage: View {
                     VStack(alignment: .leading, spacing: 5) {
                         note("Claude Code：读取 ~/.claude/projects（以及 ~/.config/claude、CLAUDE_CONFIG_DIR、Cowork 任务和你添加的目录）下每条 API 响应的 usage，按消息 ID 去重。")
                         note("Claude 对话：网页和 App 的对话不在本机留记录，服务器也不返回 token 数。连接 claude.ai 后，Token Lens 按文字长度估算每条回复（不含系统提示），标为「估算」，不计入套餐价值和额度估算；只保存数字和标题。")
-                        note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除。")
+                        note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除，思考已包含在输出中。额度读取 token_count 的官方快照，按实际窗口显示；普通 ChatGPT 网页对话不在本机 Token 统计范围内。")
                         note("DeepSeek Harness：解压 ~/.dsh/sessions 下的 session.v4.jsonl.zstd，读取每条 assistant/message 的 usage；子代理计入父会话。联网搜索内部的模型调用不记录用量，只统计次数。")
                         note("DeepSeek：Harness 之外，通过 CC Switch 等工具在 Claude Code 或 Codex 中使用 DeepSeek 模型时也会自动识别。")
                         note("压缩与后台：Claude Code 不把会话压缩、后台调用写成响应记录。Token Lens 用记录里的累计用量（cost-state）减去已记录的响应，把差额补回；还没有下一条累计时，按压缩前上下文估算，并标为「估算」。")
@@ -245,6 +245,10 @@ struct SourceCard: View {
                 GridRow { label(source.client == .chat ? "回复数" : "API 响应"); value(Fmt.exact(source.events)) }
                 GridRow { label("今天"); value(source.today > 0 ? "\(source.today) 次" : "暂无") }
                 GridRow { label("最近活动"); value(source.latest?.formatted(.relative(presentation: .named)) ?? "—") }
+            }
+            if source.client == .codex, source.enabled {
+                Text(store.codexQuota.map { "额度快照：" + $0.planLabel + " · " + LiveStrip.ago(Date().timeIntervalSince($0.observedAt)) } ?? "额度快照：暂无，使用 Codex 后自动读取")
+                    .font(.mono(10.5)).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("扫描位置").font(.mono(10.5)).foregroundStyle(.secondary)
@@ -342,11 +346,11 @@ struct ScanStatusCard: View {
                 }
             }
             if store.untracked.isEmpty {
-                Label("最近两周没有发现明显找不到来源的官方额度增长", systemImage: "checkmark.seal.fill")
+                Label("Claude 额度对账：最近两周未发现明显未归因增长（取决于可用样本）", systemImage: "checkmark.seal.fill")
                     .font(.mono(11)).foregroundStyle(.secondary).symbolRenderingMode(.multicolor)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("这些额度增长在已扫描的记录里找不到来源", systemImage: "exclamationmark.triangle.fill")
+                    Label("Claude 额度增长在已扫描的记录里找不到来源", systemImage: "exclamationmark.triangle.fill")
                         .font(.mono(11.5, weight: .medium)).symbolRenderingMode(.multicolor)
                     ForEach(store.untracked) { u in
                         HStack(spacing: 10) {

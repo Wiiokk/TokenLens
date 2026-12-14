@@ -5,6 +5,7 @@ import Charts
 struct OverviewPage: View {
     @Binding var page: Page
     @Environment(UsageStore.self) private var store
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         let s = store.snapshot
@@ -15,12 +16,20 @@ struct OverviewPage: View {
             let side = min(360, max(260, width * 0.34))
             ScrollView {
                 VStack(spacing: 10) {
+                    providerPicker
+                    if settings.homeProvider == .chatgpt {
+                        ChatGPTUsageCard(compact: width < 720) { page = .sources }.reveal(0)
+                    } else if store.plan.active {
+                        PlanCard(status: store.plan, compact: width < 780).reveal(0)
+                    } else {
+                        GlassCard {
+                            CardHeader(title: "Claude 用量", subtitle: "未检测到订阅套餐；下方仍显示本机记录", symbol: Vendor.anthropic.symbol)
+                        }
+                    }
                     if store.hasLoaded && store.eventCount == 0 {
                         NoDataCard().reveal(0)
                     } else {
-                        LiveStrip(goToBudget: { page = .budget }).reveal(0)
-
-                        if store.plan.active { PlanCard(status: store.plan, compact: width < 620).reveal(1) }
+                        LiveStrip(goToBudget: { page = .budget }).reveal(1)
 
                         pair(wide: wide, side: side) {
                             HeroCard(snapshot: s)
@@ -43,17 +52,39 @@ struct OverviewPage: View {
                         }
                         .reveal(3)
 
-                        pair(wide: wide, side: side) {
-                            CompactionCard(rows: s.compactions)
-                        } right: {
-                            ErrorCard(snapshot: s)
+                        if store.vendorFilter == nil || store.vendorFilter == .anthropic {
+                            pair(wide: wide, side: side) {
+                                CompactionCard(rows: s.compactions)
+                            } right: {
+                                ErrorCard(snapshot: s)
+                            }
+                            .reveal(4)
                         }
-                        .reveal(4)
                     }
                 }
                 .padding(14)
             }
         }
+    }
+
+    private var providerPicker: some View {
+        @Bindable var settings = settings
+        return HStack(spacing: 12) {
+            Picker("主要用量", selection: $settings.homeProvider) {
+                ForEach(HomeProvider.allCases) { provider in
+                    Text(provider.label).tag(provider)
+                }
+            }
+            .pickerStyle(.segmented).frame(width: 230)
+            .accessibilityLabel("首页主要显示的服务")
+            Spacer(minLength: 0)
+            Text("本地统计 · " + (store.vendorFilter?.label ?? "全部来源"))
+                .font(.mono(10.5)).foregroundStyle(.secondary)
+            if store.vendorFilter != settings.homeProvider.vendor {
+                Button("仅看 " + settings.homeProvider.label) { store.filter(settings.homeProvider.vendor) }
+                    .buttonStyle(.glass).controlSize(.small)
+            }
+        }.padding(.horizontal, 2).padding(.bottom, 2)
     }
 
     @ViewBuilder
@@ -121,11 +152,11 @@ struct LiveStrip: View {
                     segment("近 1 小时", "\(p.requestsLastHour) 次请求") { EmptyView() }
                     segmentDivider
                 }
-                segment("今日", Fmt.tokens(store.today.total) + " · " + Fmt.money(store.today.cost)) { EmptyView() }
+                segment("今日", Fmt.tokens(store.scopedToday.total) + " · " + Fmt.money(store.scopedToday.cost)) { EmptyView() }
                 segmentDivider
                 Button(action: goToBudget) {
-                    segment("本月费用", monthText) {
-                        if settings.monthlyBudget > 0 {
+                    segment("本月 API 等价", monthText) {
+                        if settings.monthlyBudget > 0 && store.vendorFilter == nil {
                             let f = store.month.spent / settings.monthlyBudget
                             MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
                                 .frame(width: 60)
@@ -133,13 +164,13 @@ struct LiveStrip: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("预算")
+                .help("查看全部来源的预算；金额为 API 等价估算，并非订阅账单")
         }
     }
 
     private var monthText: String {
-        let spent = Fmt.money(store.month.spent, digits: 0)
-        return settings.monthlyBudget > 0 ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
+        let spent = Fmt.money(store.scopedMonth.cost, digits: 0)
+        return settings.monthlyBudget > 0 && store.vendorFilter == nil ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
     }
 
     private var segmentDivider: some View {
@@ -183,7 +214,7 @@ struct HeroCard: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text("TOKENS").font(.mono(9.5, weight: .bold)).kerning(1.5).foregroundStyle(Palette.accent)
-                        Text(snapshot.range.longLabel + "总量").font(.mono(11)).foregroundStyle(.secondary)
+                        Text(snapshot.range.longLabel + " · " + (store.vendorFilter?.label ?? "全部来源")).font(.mono(11)).foregroundStyle(.secondary)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(number)
@@ -235,6 +266,8 @@ struct HeroCard: View {
     private func heroChart(elapsed: Double, peak: Bucket?) -> some View {
         let count = snapshot.buckets.count
         let top = max(Double(peak?.tokens ?? 0), 1) * 1.06
+        let start = snapshot.interval.start
+        let end = max(snapshot.interval.end, start.addingTimeInterval(1))
         return Chart(Array(snapshot.buckets.enumerated()), id: \.element.id) { i, b in
             ForEach(vendors) { v in
                 if let tokens = b.tokensByVendor[v], tokens > 0 {
@@ -248,10 +281,11 @@ struct HeroCard: View {
         }
         .chartForegroundStyleScale(domain: vendors.map(\.label), range: vendors.map(\.color))
         .chartLegend(.hidden)
+        .chartXScale(domain: start...end)
         .chartYScale(domain: 0...top)
         .chartYAxis(.hidden)
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 6)) { _ in
+            AxisMarks(values: .stride(by: snapshot.unit, count: max(1, Int(ceil(Double(count) / 6))))) { _ in
                 AxisValueLabel(format: snapshot.unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
                     .font(.mono(9))
             }
@@ -293,7 +327,7 @@ struct PlanCard: View {
             CardHeader(title: "Claude 套餐", subtitle: subtitle, symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
                 HStack(spacing: 6) {
                     if let at = status.officialAt {
-                        Text((status.officialFromDesktop ? "桌面端 · " : "官方 · ") + LiveStrip.ago(Date().timeIntervalSince(at)))
+                        Text((status.officialFromDesktop ? "桌面快照 · " : "已核对 · ") + LiveStrip.ago(Date().timeIntervalSince(at)))
                             .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
                         Button { Task { await store.account.refresh(manual: true) } } label: {
                             Image(systemName: "arrow.clockwise")
@@ -343,10 +377,10 @@ struct PlanCard: View {
         default: break
         }
         if status.officialFromDesktop {
-            return "百分比来自 Claude 桌面端保存的官方读数，已包含网页端、App 和 Claude Code；重置时间按本机估算。连接 claude.ai 可获得准确的重置时间。"
+            return "标为「官方」的百分比来自 Claude 桌面端快照；其余窗口仍为本机估算。桌面快照没有重置时间，连接 claude.ai 可核对。"
         }
         if status.officialAt != nil {
-            var parts = ["百分比和重置时间来自 claude.ai，已包含网页端、App 和 Claude Code。费用与 token 只统计 Claude Code，对话用量见「数据源」。"]
+            var parts = ["标为「官方」的窗口来自 claude.ai；未返回有效读数的窗口仍标明估算来源。费用与 Token 只统计 Claude Code，对话用量见「数据源」。"]
             if let o = status.opusWeek { parts.append("Opus 周限额 " + Fmt.percent(o, digits: 0) + "。") }
             if let s = status.sonnetWeek { parts.append("Sonnet 周限额 " + Fmt.percent(s, digits: 0) + "。") }
             return parts.joined()
@@ -390,7 +424,7 @@ struct PlanCard: View {
         let reset: String? = if let end = w?.end, resetKnown { "重置 " + Self.resetText(end) } else if w != nil { "近 7 天" } else { nil }
         let basis: String = if let w {
             if w.source == .official {
-                "官方 · 含网页/App"
+                status.officialFromDesktop ? "官方快照 · 重置估算" : "官方 · 含网页/App"
             } else {
                 share == nil ? "未校准" : w.source.label
             }
@@ -478,6 +512,7 @@ struct CalibrationPopover: View {
 
 struct ReadoutCard: View {
     let snapshot: Snapshot
+    @Environment(UsageStore.self) private var store
 
     var body: some View {
         let t = snapshot.totals
@@ -488,7 +523,7 @@ struct ReadoutCard: View {
                            note: Fmt.percent(t.share(k), digits: t.share(k) < 0.001 ? 2 : 1), color: k.color)
             }
             Divider().opacity(0.4)
-            ReadoutRow(key: "费用", value: Fmt.money(t.cost), note: Fmt.money(t.blendedRate) + "/M")
+            ReadoutRow(key: "API 等价", value: Fmt.money(t.cost), note: Fmt.money(t.blendedRate) + "/M")
             ReadoutRow(key: "缓存节省", value: Fmt.money(t.saved), note: "按未缓存价")
             ReadoutRow(key: "命中率", value: Fmt.percent(t.hitRate), note: "读取÷输入侧")
             ReadoutRow(key: "请求", value: Fmt.exact(t.requests), note: Fmt.money(t.requests > 0 ? t.cost / Double(t.requests) : 0) + "/次")
@@ -496,11 +531,13 @@ struct ReadoutCard: View {
             ReadoutRow(key: "思考", value: Fmt.tokens(t.thinking), note: "占输出 " + Fmt.percent(t.thinkingShare, digits: 0))
             ReadoutRow(key: "平均耗时", value: t.latencyCount > 0 ? String(format: "%.1fs", t.avgLatency) : "—",
                        note: t.latencyCount > 0 ? "\(Int(t.outputSpeed)) tok/s" : nil)
-            Divider().opacity(0.4)
-            ReadoutRow(key: "压缩与后台", value: Fmt.tokens(t.hiddenTokens),
-                       note: t.compactions > 0 ? "压缩 \(t.compactions) 次" : "无压缩", color: Palette.series[4])
-            ReadoutRow(key: "API 错误", value: "\(snapshot.errorCount)",
-                       note: snapshot.errorKinds.first.map { "\($0.0) \($0.1)" })
+            if store.vendorFilter == nil || store.vendorFilter == .anthropic {
+                Divider().opacity(0.4)
+                ReadoutRow(key: "压缩与后台", value: Fmt.tokens(t.hiddenTokens),
+                           note: t.compactions > 0 ? "压缩 \(t.compactions) 次" : "无压缩", color: Palette.series[4])
+                ReadoutRow(key: "API 错误", value: "\(snapshot.errorCount)",
+                           note: snapshot.errorKinds.first.map { "\($0.0) \($0.1)" })
+            }
         }
     }
 }

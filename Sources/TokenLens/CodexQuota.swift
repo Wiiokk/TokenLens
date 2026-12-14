@@ -1,0 +1,77 @@
+import Foundation
+import CoreFoundation
+
+/// A preference, not a data source: switching it never disables background scanning.
+enum HomeProvider: String, CaseIterable, Identifiable, Sendable {
+    case chatgpt, claude
+    var id: String { rawValue }
+    var label: String { self == .chatgpt ? "ChatGPT" : "Claude" }
+    var vendor: Vendor { self == .chatgpt ? .openai : .anthropic }
+}
+
+/// Server-reported limits preserved as one atomic snapshot. `primary` is NOT always five hours:
+/// Pro can report its weekly limit there, with no secondary limit at all.
+struct CodexQuota: Equatable, Sendable {
+    struct Window: Equatable, Identifiable, Sendable {
+        let id: String
+        let usedPercent: Double
+        let minutes: Int?
+        let resetsAt: Date?
+
+        var fraction: Double { usedPercent / 100 }
+        var remainingPercent: Double { max(0, 100 - usedPercent) }
+        var label: String {
+            guard let minutes else { return id == "primary" ? "主额度" : "附加额度" }
+            if minutes == 10080 { return "每周额度" }
+            if minutes % 1440 == 0 { return "\(minutes / 1440) 天窗口" }
+            if minutes % 60 == 0 { return "\(minutes / 60) 小时窗口" }
+            return "\(minutes) 分钟窗口"
+        }
+        func expired(at now: Date) -> Bool { resetsAt.map { $0 <= now } ?? false }
+    }
+
+    let observedAt: Date
+    let planType: String?
+    let windows: [Window]
+
+    var planLabel: String {
+        guard let planType, !planType.isEmpty else { return "套餐未识别" }
+        return planType.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+    func stale(at now: Date) -> Bool { now.timeIntervalSince(observedAt) > 15 * 60 }
+
+    /// Ignore code-review/model-specific pools. They must never replace the general Codex allowance.
+    static func parse(_ object: [String: Any], at date: Date) -> CodexQuota? {
+        if let id = object["limit_id"] as? String, id != "codex" { return nil }
+        let windows = ["primary", "secondary"].compactMap { key -> Window? in
+            guard let raw = object[key] as? [String: Any],
+                  let percent = number(raw["used_percent"]), (0...100).contains(percent) else { return nil }
+            let duration = number(raw["window_minutes"]).flatMap {
+                $0 > 0 && $0 <= 525600 && $0.rounded() == $0 ? Int($0) : nil
+            }
+            let reset = number(raw["resets_at"]).flatMap {
+                $0 > 0 && $0 < 253402300800 ? Date(timeIntervalSince1970: $0) : nil
+            }
+            return Window(id: key, usedPercent: percent, minutes: duration, resetsAt: reset)
+        }
+        // A valid empty snapshot replaces older windows; absence does not mean 0% or unlimited.
+        guard object.keys.contains("primary") || object.keys.contains("secondary") else { return nil }
+        return CodexQuota(observedAt: date, planType: object["plan_type"] as? String, windows: windows)
+    }
+
+    static func latest(_ samples: [CodexQuota]) -> CodexQuota? {
+        samples.max { $0.observedAt < $1.observedAt }
+    }
+
+    private static func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+
+    /// Includes values as well as time, so quota-only writes invalidate the UI cache.
+    var fingerprint: String {
+        "\(observedAt.timeIntervalSince1970)|\(planType ?? "")|" + windows.map {
+            "\($0.id):\($0.usedPercent):\($0.minutes ?? 0):\($0.resetsAt?.timeIntervalSince1970 ?? 0)"
+        }.joined(separator: "|")
+    }
+}
