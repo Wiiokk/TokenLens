@@ -3,10 +3,34 @@ import CoreFoundation
 
 /// A preference, not a data source: switching it never disables background scanning.
 enum HomeProvider: String, CaseIterable, Identifiable, Sendable {
-    case chatgpt, claude
+    case chatgpt, claude, antigravity, deepseek
     var id: String { rawValue }
-    var label: String { self == .chatgpt ? "ChatGPT" : "Claude" }
-    var vendor: Vendor { self == .chatgpt ? .openai : .anthropic }
+    var scope: UsageScope {
+        switch self {
+        case .chatgpt: .vendor(.openai)
+        case .claude: .vendor(.anthropic)
+        case .deepseek: .vendor(.deepseek)
+        case .antigravity: .antigravity
+        }
+    }
+    var label: String { scope.label }
+    var vendor: Vendor? { scope.vendor }
+}
+
+enum UsageScope: Hashable, Sendable {
+    case all, vendor(Vendor), antigravity
+
+    var vendor: Vendor? {
+        if case let .vendor(value) = self { value } else { nil }
+    }
+    var client: Client? { self == .antigravity ? .antigravity : nil }
+    var label: String {
+        switch self {
+        case .all: "全部来源"
+        case .vendor(let value): value.label
+        case .antigravity: "Antigravity"
+        }
+    }
 }
 
 /// Server-reported limits preserved as one atomic snapshot. `primary` is NOT always five hours:

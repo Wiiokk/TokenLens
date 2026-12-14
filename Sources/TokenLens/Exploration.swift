@@ -293,7 +293,7 @@ struct ExplorationSnapshot: Sendable {
     var weekly = WeeklyReport()
 
     static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta],
-                      interval: DateInterval, vendor: Vendor?, book: PriceBook, now: Date) -> ExplorationSnapshot {
+                      interval: DateInterval, vendor: Vendor?, book: PriceBook, now: Date, client: Client? = nil) -> ExplorationSnapshot {
         var result = ExplorationSnapshot()
         var current: [String: Int] = [:], previous: [String: Int] = [:]
         var amount = PricedAmount()
@@ -309,7 +309,7 @@ struct ExplorationSnapshot: Sendable {
         }
         result.recordTokens = current.values.reduce(0, +)
         result.newestRequests = .newestFirst(records: result.records, tokens: result.recordTokens, amount: amount,
-                                              book: book, scope: .init(interval: interval, vendor: vendor))
+                                              book: book, scope: .init(interval: interval, vendor: vendor, client: client))
         let projects = Set(current.keys).union(previous.keys)
         result.insight = projects.map {
             ChangeInsight(project: $0, current: current[$0, default: 0], previous: previous[$0, default: 0])
@@ -319,6 +319,7 @@ struct ExplorationSnapshot: Sendable {
         result.tokenFlow = FlowGraph.build(records: result.records, metric: .tokens)
         result.costFlow = FlowGraph.build(records: result.records, metric: .cost)
         result.weekly = WeeklyReport.build(events: events, costs: costs, metas: metas, vendor: vendor, book: book, now: now)
+        if let client { result.weekly.scope = client.rawValue }
         return result
     }
 
@@ -338,7 +339,10 @@ struct SessionTimeline: Sendable {
     var compactions: [Compaction] = []
     var totals = Totals()
     var interval = DateInterval()
-    var requests: [AnalysisRecord] { records.filter { !$0.event.kind.isHidden } }
+    var estimatedReplies = 0
+    var estimatedReplyTokens = 0
+    var requests: [AnalysisRecord] { records.filter { !$0.event.kind.isHidden && $0.event.client != .chat } }
+    var measuredRequests: Int { totals.requests - estimatedReplies }
 
     static func build(events: [UsageEvent], costs: [Double?], metas: [String: SessionMeta], compactions: [Compaction],
                       sessionID: String, interval: DateInterval?, vendor: Vendor?, book: PriceBook) -> SessionTimeline {
@@ -348,6 +352,10 @@ struct SessionTimeline: Sendable {
                   interval.map({ e.date >= $0.start && e.date < $0.end }) ?? true else { continue }
             result.records.append(ExplorationSnapshot.record(e, index: i, cost: costs[i], metas: metas, book: book))
             result.totals.add(e, cost: costs[i])
+            if e.client == .chat && !e.kind.isHidden {
+                result.estimatedReplies += 1
+                result.estimatedReplyTokens += e.total
+            }
         }
         let ownCompactions = compactions.filter { $0.sessionId == sessionID }
         let dates = result.records.map { $0.event.date } + ownCompactions.map(\.date)

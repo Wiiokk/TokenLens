@@ -68,7 +68,7 @@ struct QuotaHistoryData: Sendable {
     static func build(readings: [QuotaReading], events: [UsageEvent], interval: DateInterval, vendor: Vendor) -> Self {
         let observations = readings.filter { $0.date >= interval.start && $0.date < interval.end }
         var days: [Date: QuotaActivity] = [:]
-        for event in events where event.vendor == vendor && event.kind == .request && event.client != .chat &&
+        for event in events where event.vendor == vendor && event.kind == .request && ((vendor == .anthropic && event.client == .claudeCode) || (vendor == .openai && event.client == .codex)) &&
             event.date >= interval.start && event.date < interval.end {
             let day = Calendar.current.startOfDay(for: event.date)
             days[day, default: QuotaActivity(date: day)].projects[event.project, default: 0] += 1

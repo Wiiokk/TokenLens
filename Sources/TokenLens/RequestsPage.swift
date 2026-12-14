@@ -11,6 +11,7 @@ struct RequestLogQuery: Equatable {
 struct RequestLogScope: Equatable {
     var interval: DateInterval
     var vendor: Vendor?
+    var client: Client? = nil
 }
 
 struct RequestLogResult {
@@ -300,7 +301,10 @@ struct RequestInspector: View {
                         logLine("stop", d?.stopReason.map(Self.stopLabel) ?? "—")
                         if let id = d?.requestId { logLine("id", id) }
                         if let tier = d?.serviceTier { logLine("tier", tier) }
-                        if let e, e.webCalls > 0 { logLine("web", "\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取", numeric: Double(e.webCalls)) }
+                        if let e, e.webCalls > 0 {
+                            let description = e.client == .harness ? "\(e.webCalls) 次搜索模型请求" : "\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取"
+                            logLine("web", description, numeric: Double(e.webCalls))
+                        }
                         if let chars = d?.reasoningChars, chars > 0 { logLine("reasoning", "\(chars) 字", numeric: Double(chars)) }
                         if let tools = d?.tools, !tools.isEmpty {
                             RollingNumber("tools (\(tools.count))", value: Double(tools.count)).foregroundStyle(.tertiary).padding(.top, 4)

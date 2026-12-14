@@ -9,7 +9,7 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 
 /// Who served the model. Colour follows the vendor, never its rank.
 enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
-    case anthropic, openai, deepseek, other
+    case anthropic, openai, deepseek, google, other
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
         case .anthropic: "Claude"
         case .openai: "ChatGPT"
         case .deepseek: "DeepSeek"
+        case .google: "Gemini"
         case .other: "其他"
         }
     }
@@ -27,6 +28,7 @@ enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
         case .anthropic: "Anthropic"
         case .openai: "OpenAI"
         case .deepseek: "DeepSeek"
+        case .google: "Google"
         case .other: "其他厂商"
         }
     }
@@ -36,6 +38,7 @@ enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
         case .anthropic: "asterisk"
         case .openai: "circle.hexagongrid"
         case .deepseek: "fish"
+        case .google: "sparkles"
         case .other: "cube"
         }
     }
@@ -45,12 +48,14 @@ enum Vendor: String, CaseIterable, Identifiable, Codable, Sendable {
         case .anthropic: Palette.series[1]
         case .openai: Palette.series[2]
         case .deepseek: Palette.series[0]
+        case .google: Palette.series[3]
         case .other: Palette.series[6]
         }
     }
 
     static func detect(model: String, hint: Vendor? = nil) -> Vendor {
-        let m = model.lowercased()
+        let m = model.lowercased().split(separator: "/").last.map(String.init) ?? ""
+        if m == "gemini" || m.hasPrefix("gemini-") || m.hasPrefix("gemini ") { return .google }
         if m.contains("deepseek") { return .deepseek }
         if m.hasPrefix("claude") || ["opus", "sonnet", "haiku", "fable", "mythos"].contains(where: m.contains) {
             return .anthropic
@@ -68,12 +73,14 @@ enum Client: String, CaseIterable, Codable, Sendable {
     case claudeCode = "Claude Code"
     case codex = "Codex"
     case harness = "DeepSeek Harness"
+    case antigravity = "Antigravity"
     case chat = "Claude 对话"
 
     var symbol: String {
         switch self {
         case .claudeCode: "terminal"
         case .codex: "chevron.left.forwardslash.chevron.right"
+        case .antigravity: "paperplane"
         case .harness: "point.3.connected.trianglepath.dotted"
         case .chat: "bubble.left.and.text.bubble.right"
         }
@@ -319,6 +326,8 @@ struct CostState: Sendable, Codable {
     let usage: [String: [Int]]
     /// Number of responses parsed from the same file before this line.
     var eventIndex = 0
+    /// Boundaries already written when this snapshot was observed. Older indexes omit the cursor.
+    var compactionCount: Int?
     /// model -> web searches, and Claude Code's own cost for that model (USD).
     var searches: [String: Int] = [:]
     var costUSD: [String: Double] = [:]

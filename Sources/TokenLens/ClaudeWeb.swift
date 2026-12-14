@@ -19,15 +19,23 @@ struct OfficialUsage: Sendable, Equatable {
 
     /// `{"five_hour":{"utilization":12.0,"resets_at":"2026-11-07T09:00:00.123+00:00"},"seven_day":{…}}`
     static func parse(_ data: Data, at now: Date) -> OfficialUsage? {
-        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              obj["five_hour"] != nil || obj["seven_day"] != nil else { return nil }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         func window(_ key: String) -> Window? {
-            guard let w = obj[key] as? [String: Any], let u = w["utilization"] as? Double else { return nil }
+            guard let w = obj[key] as? [String: Any], let u = percent(w["utilization"]) else { return nil }
             return Window(percent: u, resetsAt: (w["resets_at"] as? String).flatMap(date))
         }
-        return OfficialUsage(fiveHour: window("five_hour"), sevenDay: window("seven_day"),
-                             sevenDayOpus: window("seven_day_opus"), sevenDaySonnet: window("seven_day_sonnet"),
-                             fetchedAt: now)
+        let result = OfficialUsage(fiveHour: window("five_hour"), sevenDay: window("seven_day"),
+                                   sevenDayOpus: window("seven_day_opus"), sevenDaySonnet: window("seven_day_sonnet"),
+                                   fetchedAt: now)
+        guard [result.fiveHour, result.sevenDay, result.sevenDayOpus, result.sevenDaySonnet].contains(where: { $0 != nil })
+        else { return nil }
+        return result
+    }
+
+    static func percent(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, (0...100).contains(number.doubleValue) else { return nil }
+        return number.doubleValue
     }
 
     /// The fraction can have six digits, which ISO8601DateFormatter refuses; it doesn't matter here, so drop it.

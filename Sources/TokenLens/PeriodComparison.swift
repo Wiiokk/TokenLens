@@ -199,7 +199,7 @@ struct PeriodComparisonSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("时段对比", systemImage: "rectangle.split.2x1").font(.title3.weight(.semibold))
-                Text(store.vendorFilter?.label ?? "全部来源").font(.caption).foregroundStyle(.secondary)
+                Text(store.scope.label).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }

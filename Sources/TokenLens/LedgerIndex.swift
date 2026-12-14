@@ -25,7 +25,7 @@ struct LedgerIndex: Sendable {
     static let standard: Self = {
         let base = ProcessInfo.processInfo.environment["TOKENLENS_INDEX_DIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "local.tokenlens.app/LedgerIndex")
-        return Self(directory: base.appending(path: "v1"))
+        return Self(directory: base.appending(path: "v2"))
     }()
 
     static func key(_ value: String) -> String {

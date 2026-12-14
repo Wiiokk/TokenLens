@@ -38,6 +38,7 @@ struct FileParse: Sendable {
     var execution = ExecutionLedger()
     var executionFingerprint = ""
     var claude: ClaudeState?
+    var antigravitySession: String?
     var harness: HarnessState?
     var compactions: [Compaction] = []
     var costStates: [CostState] = []
@@ -49,8 +50,11 @@ struct FileParse: Sendable {
 struct ClaudeState: Sendable {
     var pendingRequest: Date?
     var lastTimestamp: Date?
-    var lastModel: String?
-    var pendingSummary: (date: Date, chars: Int)?
+    var lastModel: (session: String, model: String)?
+    var pendingSummary: (session: String, date: Date, chars: Int)?
+    // Content blocks can be interleaved with other requests or replayed on resume.
+    var responses: [String: (index: Int, started: Date?)] = [:]
+    var blockIDs: Set<String> = []
 }
 
 /// Checks against Claude Code's own running totals (`cost-state`), one per conversation file.
@@ -117,6 +121,8 @@ struct LoadConfig: Sendable, Equatable, Codable {
     var harnessEnabled: Bool
     var harnessPath: String
     var chatEnabled = true
+    var antigravityEnabled = false
+    var antigravityPath = SourceLocator.home + "/.gemini"
 
     /// Every folder a change should trigger a reload for. A folder that doesn't exist yet is watched through
     /// its nearest existing parent so it is noticed when it appears; the home folder itself would be too noisy.
@@ -129,7 +135,12 @@ struct LoadConfig: Sendable, Equatable, Codable {
         if codexEnabled {
             for root in SourceLocator.codexRoots(self) { paths += [root + "/sessions", root + "/archived_sessions"] }
         }
-        if harnessEnabled { paths.append(harnessPath + "/sessions") }
+        if harnessEnabled { paths.append(SourceLocator.harnessSessions(self)) }
+        if antigravityEnabled {
+            for product in AntigravityFiles.products(antigravityPath) {
+                paths += ["brain", "tokenlens-usage"].map { product.url.appending(path: $0).path }
+            }
+        }
         if chatEnabled { paths.append(ChatLedger.directory.path) }
         var out: [String] = []
         for path in paths {
@@ -150,7 +161,7 @@ enum SourceLocator {
     /// Apps opened from the Dock don't inherit the shell's variables, so launchd is asked as well. Asked once.
     private static let environment: [String: String] = {
         var out: [String: String] = [:]
-        for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+        for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DSH_HOME"] {
             if let v = ProcessInfo.processInfo.environment[name], !v.isEmpty { out[name] = v; continue }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
@@ -214,6 +225,13 @@ enum SourceLocator {
         return out
     }
 
+    static func harnessSessions(_ config: LoadConfig) -> String {
+        let configured = resolved(config.harnessPath)
+        let root = configured == resolved(home + "/.dsh") ? environment["DSH_HOME"].map(resolved) ?? configured : configured
+        let url = URL(fileURLWithPath: root)
+        return url.lastPathComponent == "sessions" ? root : url.appending(path: "sessions").path
+    }
+
     static func codexRoots(_ config: LoadConfig) -> [String] {
         var roots = [config.codexPath, home + "/.codex"]
         if let dir = environment["CODEX_HOME"] { roots.append(dir) }
@@ -251,6 +269,7 @@ enum UsageLoader {
         var claude = SourceStatus(client: .claudeCode, root: config.claudePath, enabled: config.claudeEnabled)
         var codex = SourceStatus(client: .codex, root: config.codexPath, enabled: config.codexEnabled)
         var harness = SourceStatus(client: .harness, root: config.harnessPath, enabled: config.harnessEnabled)
+        var antigravity = SourceStatus(client: .antigravity, root: config.antigravityPath, enabled: config.antigravityEnabled)
         var chat = SourceStatus(client: .chat, root: ChatLedger.directory.path, enabled: config.chatEnabled)
         var codexTitles: [String: String] = [:]
         var targets: [(url: URL, modified: Date, size: Int, kind: Client)] = []
@@ -262,12 +281,14 @@ enum UsageLoader {
 
         /// Adds one folder's files; a file reachable from two roots is read once, under the first.
         func add(_ status: inout SourceStatus, label: String, path: String, suffixes: [String],
-                 roots: [String]? = nil) {
+                 roots: [String]? = nil, selected: [(URL, Date, Int)]? = nil) {
             var location = ScanLocation(label: label, path: path)
             for root in roots ?? [path] {
                 let url = URL(fileURLWithPath: root, isDirectory: true)
                 location.exists = location.exists || FileManager.default.fileExists(atPath: root)
-                for found in files(under: url, suffixes: suffixes) where seenFiles.insert(found.0.path).inserted {
+                let candidates = selected ?? files(under: url, suffixes: suffixes)
+                let current = status.client == .harness ? HarnessParser.currentFiles(candidates) : candidates
+                for found in current where seenFiles.insert(found.0.path).inserted {
                     location.discovered += 1
                     if isCompressed(found.0) {
                         location.compressed += 1
@@ -305,9 +326,15 @@ enum UsageLoader {
             }
         }
         if config.harnessEnabled {
-            let root = URL(fileURLWithPath: config.harnessPath, isDirectory: true).appending(path: "sessions").path
+            let root = SourceLocator.harnessSessions(config)
             add(&harness, label: "会话", path: root, suffixes: [".jsonl", ".jsonl.zstd", ".jsonl.zst"])
             if harness.locations.contains(where: { $0.skipped > 0 }) { harness.note = "读取压缩会话需要 zstd" }
+        }
+        if config.antigravityEnabled {
+            for product in AntigravityFiles.products(config.antigravityPath) {
+                add(&antigravity, label: product.label, path: product.url.path, suffixes: [],
+                    selected: AntigravityFiles.records(in: product.url))
+            }
         }
         if config.chatEnabled {
             add(&chat, label: "同步账本", path: ChatLedger.directory.path, suffixes: [".jsonl"])
@@ -353,7 +380,15 @@ enum UsageLoader {
         var errors: [ApiError] = []
         var limitHits: [LimitHit] = []
         var revisions = Hasher()
-        for path in cache.keys.sorted() {
+        let captures = cache.keys.filter { owner[$0] == .antigravity && AntigravityFiles.isCapture($0) }.sorted()
+        var captured: [String: UsageEvent] = [:]
+        for path in captures {
+            for (key, event) in cache[path]!.events { captured[key] = event }
+        }
+        // Prefer the transcript's recorded date and model when the same step was also captured live.
+        let capturePaths = Set(captures)
+        let ordered = captures.isEmpty ? cache.keys.sorted() : cache.keys.filter { !capturePaths.contains($0) }.sorted() + captures
+        for path in ordered {
             let file = cache[path]!
             revisions.combine(path)
             revisions.combine(file.revision)
@@ -378,6 +413,9 @@ enum UsageLoader {
                 }
                 var event = raw
                 event.recordID = key
+                if client == .antigravity, let extra = captured[key] {
+                    AntigravityParser.enrich(&event, from: extra)
+                }
                 // Codex records logged before the first turn_context belong to the file's first model.
                 if event.model == "gpt-unknown", let firstModel {
                     event.model = firstModel
@@ -420,7 +458,7 @@ enum UsageLoader {
         errors = errors.filter { seenErrors.insert("\($0.date.timeIntervalSince1970)|\($0.category)").inserted }
 
         var sources: [SourceStatus] = []
-        for var s in [codex, claude, chat, harness] {
+        for var s in [codex, claude, chat, harness, antigravity] {
             if let stat = perClient[s.client] {
                 s.files = stat.files
                 s.events = stat.events
@@ -435,6 +473,15 @@ enum UsageLoader {
                 s.locations[i].files = place.files
                 s.locations[i].events = place.events
                 s.locations[i].latest = place.latest
+            }
+            if s.client == .antigravity && s.enabled {
+                if s.failed > 0 {
+                    s.note = "部分日志读取失败，用量覆盖不完整"
+                } else if s.events == 0 {
+                    s.note = s.files == 0 ? "未发现可计量日志；可采集 Antigravity CLI 的逐步用量" : "检测到日志，尚无带 Token 计数的已完成步骤"
+                } else {
+                    s.note = "仅统计带 Token 计数的已完成步骤；CLI 采集与原始转录按会话和步骤去重"
+                }
             }
             sources.append(s)
         }
@@ -545,7 +592,7 @@ enum UsageLoader {
                     parsed.harness = HarnessState(sessionId: sid)
                     HarnessParser.parse(row, into: &parsed)
                 case .claudeCode: ClaudeParser.parse(row, into: &parsed)
-                case .chat: break
+                case .chat, .antigravity: break
                 }
                 result[sid] = parsed.prompts[sid]
             }
@@ -595,6 +642,7 @@ enum UsageLoader {
         case .codex: p.codex = CodexState()
         case .claudeCode: p.claude = ClaudeState()
         case .harness: p.harness = HarnessState()
+        case .antigravity: p.antigravitySession = AntigravityFiles.session(for: url)
         case .chat: break
         }
         if compressed {
@@ -639,6 +687,7 @@ enum UsageLoader {
         case .claudeCode: ClaudeParser.parse(complete, into: &p)
         case .codex: CodexParser.parse(complete, into: &p)
         case .harness: HarnessParser.parse(complete, into: &p)
+        case .antigravity: AntigravityParser.parse(complete, into: &p)
         case .chat: ChatLedger.parse(complete, into: &p)
         }
         p.offset += complete.count
@@ -750,6 +799,7 @@ enum ClaudeParser {
     static func parse(_ data: Data, into out: inout FileParse) {
         let (isoFrac, iso) = UsageLoader.makeISO()
         var st = out.claude ?? ClaudeState()
+        out.claude = nil
         defer { out.claude = st }
         func date(_ obj: [String: Any]) -> Date? {
             (obj["timestamp"] as? String).flatMap { isoFrac.date(from: $0) ?? iso.date(from: $0) }
@@ -761,7 +811,7 @@ enum ClaudeParser {
                   let sid = obj["sessionId"] as? String
             else { continue }
             let when = date(obj)
-            if let when { st.lastTimestamp = when }
+            if let when { st.lastTimestamp = max(st.lastTimestamp ?? when, when) }
 
             switch kind {
             case .title:
@@ -793,6 +843,7 @@ enum ClaudeParser {
                 var cs = CostState(sessionId: sid, at: at, startTime: start,
                                    totalUSD: obj["totalCostUSD"] as? Double ?? 0, usage: usage,
                                    eventIndex: out.events.count)
+                cs.compactionCount = out.compactions.count
                 cs.searches = searches
                 cs.costUSD = costs
                 out.costStates.append(cs)
@@ -801,9 +852,9 @@ enum ClaudeParser {
                 guard let when, let meta = obj["compactMetadata"] as? [String: Any] else { continue }
                 var c = Compaction(date: when, sessionId: sid, trigger: meta["trigger"] as? String ?? "auto",
                                    preTokens: meta["preTokens"] as? Int ?? 0, postTokens: meta["postTokens"] as? Int ?? 0,
-                                   durationMs: meta["durationMs"] as? Int ?? 0, model: st.lastModel,
+                                   durationMs: meta["durationMs"] as? Int ?? 0, model: st.lastModel?.session == sid ? st.lastModel?.model : nil,
                                    eventIndex: out.events.count)
-                if let p = st.pendingSummary, abs(p.date.timeIntervalSince(when)) < 30 {
+                if let p = st.pendingSummary, p.session == sid, abs(p.date.timeIntervalSince(when)) < 30 {
                     c.summaryChars = p.chars
                     st.pendingSummary = nil
                 }
@@ -822,7 +873,7 @@ enum ClaudeParser {
                    abs(out.compactions[i].date.timeIntervalSince(when)) < 30 {
                     out.compactions[i].summaryChars = chars
                 } else {
-                    st.pendingSummary = (when, chars)
+                    st.pendingSummary = (sid, when, chars)
                 }
 
             case .error:
@@ -849,62 +900,69 @@ enum ClaudeParser {
                 }
 
             case .assistant:
-                guard let msg = obj["message"] as? [String: Any],
+                guard obj["type"] as? String == "assistant",
+                      let msg = obj["message"] as? [String: Any],
                       let usage = msg["usage"] as? [String: Any],
                       let model = msg["model"] as? String, !model.hasPrefix("<"),
                       let when
                 else { continue }
                 let rowOffset = out.offset + line.startIndex - data.startIndex
-                let messageID = msg["id"] as? String ?? obj["uuid"] as? String ?? "\(sid)#\(rowOffset)"
+                let blockID = obj["uuid"] as? String
+                let messageID = msg["id"] as? String ?? blockID ?? "\(sid)#\(rowOffset)"
                 let key = "cc|\(messageID)|\(obj["requestId"] as? String ?? "")"
-                // Later content blocks of the same response: stretch its latency and extend its log.
-                if let last = out.events.indices.last, out.events[last].key == key {
-                    out.revision += 1
-                    if let start = st.pendingRequest {
-                        out.events[last].event.latencyMs = max(0, Int(when.timeIntervalSince(start) * 1000))
-                    }
-                    var detail = out.events[last].event.detail ?? EventDetail()
-                    if let content = msg["content"] as? [[String: Any]] { detail.absorb(content) }
-                    if let stop = msg["stop_reason"] as? String { detail.stopReason = stop }
-                    out.events[last].event.detail = detail
-                    continue
-                }
+                let response = st.responses[key]
+                let old = response.map { out.events[$0.index].event }
 
-                let input = usage["input_tokens"] as? Int ?? 0
-                let output = usage["output_tokens"] as? Int ?? 0
-                let write = usage["cache_creation_input_tokens"] as? Int ?? 0
-                let read = usage["cache_read_input_tokens"] as? Int ?? 0
-                guard input + output + write + read > 0 else { continue }
-
-                var write1h = 0
-                if let split = usage["cache_creation"] as? [String: Any] {
-                    write1h = min(write, split["ephemeral_1h_input_tokens"] as? Int ?? 0)
-                }
-                let branch = (obj["gitBranch"] as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 }
+                // Each block carries cumulative counts. A resumed transcript can replay an
+                // earlier block after the final snapshot. Keep the high-water mark per counter.
+                let input = max(old?.input ?? 0, usage["input_tokens"] as? Int ?? 0)
+                let output = max(old?.output ?? 0, usage["output_tokens"] as? Int ?? 0)
+                let read = max(old?.cacheRead ?? 0, usage["cache_read_input_tokens"] as? Int ?? 0)
+                let split = usage["cache_creation"] as? [String: Any]
+                let oneHour = max(0, split?["ephemeral_1h_input_tokens"] as? Int ?? 0)
+                let fiveMinutes = max(0, split?["ephemeral_5m_input_tokens"] as? Int ?? 0)
+                let write = max(old?.cacheWrite ?? 0, usage["cache_creation_input_tokens"] as? Int ?? (oneHour + fiveMinutes))
+                let write1h = min(write, max(old?.write1h ?? 0, oneHour))
+                guard input > 0 || output > 0 || write > 0 || read > 0 else { continue }
 
                 var event = UsageEvent(
-                    date: when, sessionId: sid, project: UsageLoader.projectName(cwd: obj["cwd"] as? String),
+                    date: old?.date ?? when, sessionId: old?.sessionId ?? sid,
+                    project: old?.project ?? UsageLoader.projectName(cwd: obj["cwd"] as? String),
                     model: model, vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
                     input: input, output: output, write5m: write - write1h, write1h: write1h, cacheRead: read,
-                    fast: (usage["speed"] as? String) == "fast"
+                    fast: old?.fast == true || (usage["speed"] as? String) == "fast"
                 )
-                event.projectDirectory = obj["cwd"] as? String
-                event.branch = branch
-                event.thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0
-                if let tools = usage["server_tool_use"] as? [String: Any] {
-                    event.searches = tools["web_search_requests"] as? Int ?? 0
-                    event.webCalls = event.searches + (tools["web_fetch_requests"] as? Int ?? 0)
+                event.projectDirectory = old?.projectDirectory ?? obj["cwd"] as? String
+                event.branch = old?.branch ?? (obj["gitBranch"] as? String).flatMap { $0.isEmpty || $0 == "HEAD" ? nil : $0 }
+                let thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0
+                event.thinking = min(output, max(old?.thinking ?? 0, thinking))
+                let tools = usage["server_tool_use"] as? [String: Any]
+                event.searches = max(old?.searches ?? 0, tools?["web_search_requests"] as? Int ?? 0)
+                let fetches = max((old?.webCalls ?? 0) - (old?.searches ?? 0), tools?["web_fetch_requests"] as? Int ?? 0)
+                event.webCalls = event.searches + fetches
+
+                // The request clock belongs to its first block, even when another request
+                // has already started by the time a later block is written.
+                let start = response == nil ? st.pendingRequest : response?.started
+                event.latencyMs = old?.latencyMs
+                if let start, when >= start, when.timeIntervalSince(start) < 1800 {
+                    event.latencyMs = max(event.latencyMs ?? 0, Int(when.timeIntervalSince(start) * 1000))
                 }
-                if let start = st.pendingRequest, when >= start, when.timeIntervalSince(start) < 1800 {
-                    event.latencyMs = Int(when.timeIntervalSince(start) * 1000)
-                }
-                var detail = EventDetail(requestId: obj["requestId"] as? String, stopReason: msg["stop_reason"] as? String,
-                                         serviceTier: usage["service_tier"] as? String)
-                if let content = msg["content"] as? [[String: Any]] { detail.absorb(content) }
+                var detail = old?.detail ?? EventDetail(requestId: obj["requestId"] as? String)
+                let newBlock = blockID.map { st.blockIDs.insert($0).inserted } ?? true
+                if newBlock, let content = msg["content"] as? [[String: Any]] { detail.absorb(content) }
+                if let stop = msg["stop_reason"] as? String { detail.stopReason = stop }
+                if let tier = usage["service_tier"] as? String { detail.serviceTier = tier }
                 event.detail = detail
-                // Keep the request start for this response's later blocks; the next api-request replaces it.
-                st.lastModel = model
-                out.events.append((key, event))
+                if let response {
+                    out.events[response.index].event = event
+                    out.revision += 1
+                } else {
+                    st.responses[key] = (out.events.count, start)
+                    st.pendingRequest = nil
+                    st.lastModel = (sid, model)
+                    out.events.append((key, event))
+                }
             }
         }
     }
@@ -920,6 +978,7 @@ enum HiddenUsage {
         var rec = Reconciliation()
         var counted = Set<String>()
         var checked = Set<String>()
+        var reconciledCompactions = Set<String>()
 
         for path in files.keys.sorted() where !path.contains("/subagents/") {
             guard let file = files[path] else { continue }
@@ -964,8 +1023,10 @@ enum HiddenUsage {
                 if reset { prev = [:] }
                 let main = file.events[min(prevIndex, cs.eventIndex)..<cs.eventIndex].map(\.event)
                 let window = main + side.filter { $0.date > prevAt && $0.date <= cs.at }
-                let inWindow = file.compactions.filter { $0.eventIndex >= prevIndex && $0.eventIndex <= cs.eventIndex
-                    && $0.date <= cs.at.addingTimeInterval(60) }
+                let observed = file.compactions.prefix(cs.compactionCount ?? file.compactions.count)
+                let inWindow = observed.filter { $0.sessionId == cs.sessionId && !covered.contains($0.id)
+                    && $0.eventIndex >= prevIndex && $0.eventIndex <= cs.eventIndex
+                    && $0.date >= cs.startTime.addingTimeInterval(-1) && $0.date <= cs.at.addingTimeInterval(60) }
 
                 for (model, now) in cs.usage {
                     let before = prev[model] ?? [0, 0, 0, 0]
@@ -978,10 +1039,16 @@ enum HiddenUsage {
 
                     // Spread the gap over this interval's compactions by size; with none, it is background work.
                     let targets: [Compaction?] = inWindow.isEmpty ? [nil] : inWindow
-                    let weights = targets.map { Double($0?.preTokens ?? 1) }
-                    let sum = max(1, weights.reduce(0, +))
+                    let weights = targets.map { Double(max(0, $0?.preTokens ?? 1)) }
+                    let sum = weights.reduce(0, +)
+                    var weight = 0.0
+                    var allocated = [0, 0, 0, 0]
                     for (j, c) in targets.enumerated() {
-                        let part = gap.map { Int((Double($0) * weights[j] / sum).rounded()) }
+                        weight += weights[j]
+                        let share = sum > 0 ? weight / sum : Double(j + 1) / Double(targets.count)
+                        let through = j + 1 == targets.count ? gap : gap.map { Int((Double($0) * share).rounded()) }
+                        let part = zip(through, allocated).map(-)
+                        allocated = through
                         var e = UsageEvent(date: c?.date ?? cs.at, sessionId: cs.sessionId, project: project, model: model,
                                            vendor: Vendor.detect(model: model, hint: .anthropic), client: .claudeCode,
                                            input: part[0], output: part[1], write5m: part[3], write1h: 0,
@@ -994,7 +1061,7 @@ enum HiddenUsage {
                         if counted.insert(key).inserted { rec.hiddenTokens += e.total }
                     }
                 }
-                for c in inWindow { covered.insert(c.id) }
+                for c in inWindow { covered.insert(c.id); reconciledCompactions.insert(c.id) }
                 prev = cs.usage
                 prevIndex = cs.eventIndex
                 prevAt = cs.at
@@ -1002,17 +1069,16 @@ enum HiddenUsage {
 
             // Compactions after the file's last cost-state: estimate until Claude Code writes the next total.
             for c in file.compactions where !covered.contains(c.id) {
-                let model = c.model ?? file.events.last?.event.model ?? "claude-opus-5-5"
+                let model = c.model ?? "claude-unknown"
                 var event = estimate(c, project: project, model: model)
                 event.projectDirectory = projectDirectory
                 hidden.append(("est|\(c.id)", event))
             }
         }
         rec.compactions = Set(files.values.flatMap { $0.compactions.map(\.id) }).count
+        // A continued session may supply a cost snapshot for an earlier estimate.
+        hidden.removeAll { $0.event.kind == .compactionEstimate && reconciledCompactions.contains(String($0.key.dropFirst(4))) }
         rec.estimated = Set(hidden.filter { $0.event.kind == .compactionEstimate }.map(\.key)).count
-        // A compaction estimated in one file but reconciled in another (a continued session) is not an estimate.
-        let reconciled = Set(hidden.filter { $0.event.kind == .compaction }.compactMap { $0.key.split(separator: "|").last.map(String.init) })
-        hidden.removeAll { $0.event.kind == .compactionEstimate && reconciled.contains(String($0.key.dropFirst(4))) }
         return (hidden, rec)
     }
 
@@ -1158,66 +1224,113 @@ enum CodexParser {
 /// Harness parse state carried across reads of the same session file.
 struct HarnessState: Sendable {
     var sessionId: String?
+    var physicalID: String?
     var cwd: String?
     var isSubagent = false
     var model = "deepseek-unknown"
+    var provider: String?
     var stepStart: Date?
+    var seedLength = 0
+    var awaitingSeedEnd = false
+    var lastResponse: Int?
 }
 
-/// session.v4.jsonl: one event per line with a millisecond `time`. Every `assistant/message`
-/// carries that response's usage; `inputTokens` excludes the cache hits counted in `cacheReadTokens`.
-/// Subagents get their own session file pointing at `parentSession`; their usage is filed under the parent.
+/// Reads settled responses from Harness generations. Chunks, retries and inherited fork history do not add usage.
 enum HarnessParser {
-    private static let assistantMark = Data(#""type":"assistant/message""#.utf8)
-    private static let sessionMark = Data(#""type":"session","#.utf8)
-    private static let stepMark = Data(#""type":"step/start""#.utf8)
-    private static let titleMark = Data(#""type":"session/title""#.utf8)
-    private static let userMark = Data(#""type":"user/message""#.utf8)
-    private static let searchMark = Data(#""type":"web/deepseek-search-llm-request""#.utf8)
-    private static let modelMark = Data(#""type":"model/selection""#.utf8)
+    private static let prefix = Data(#"{"type":""#.utf8)
+    private static let relevant: Set<String> = ["session", "session/title", "session/end-seed", "step/start", "step/end",
+                                                  "model/selection", "user/message", "assistant/message", "web/deepseek-search-llm-request"]
+
+    /// A migration leaves the previous canonical generation next to its successor.
+    static func currentFiles(_ files: [(URL, Date, Int)]) -> [(URL, Date, Int)] {
+        var chosen: [URL: (version: Int, index: Int)] = [:]
+        var keep = Set(files.indices)
+        for (index, item) in files.enumerated() {
+            var name = item.0.lastPathComponent
+            if name.hasSuffix(".zstd") { name.removeLast(5) }
+            else if name.hasSuffix(".zst") { name.removeLast(4) }
+            guard name.hasSuffix(".jsonl") else { continue }
+            name.removeLast(6)
+            let version: Int
+            if name == "session" { version = 0 }
+            else if name.hasPrefix("session.v"), let n = Int(name.dropFirst(9)), n >= 0, name == "session.v" + String(n) {
+                version = n
+            } else { continue }
+            let directory = item.0.deletingLastPathComponent()
+            if let old = chosen[directory] {
+                let prior = files[old.index]
+                if version < old.version || (version == old.version && (item.1, item.0.path) <= (prior.1, prior.0.path)) {
+                    keep.remove(index)
+                    continue
+                }
+                keep.remove(old.index)
+            }
+            chosen[directory] = (version, index)
+        }
+        return files.indices.compactMap { keep.contains($0) ? files[$0] : nil }
+    }
+
+    /// Released writers put "type" first. Skip large tool payloads before decoding them, but accept other key orders.
+    private static func relevantLine(_ line: Data) -> Bool {
+        guard line.starts(with: prefix) else { return true }
+        let tail = line.dropFirst(prefix.count).prefix(64)
+        guard let end = tail.firstIndex(of: 34) else { return false }
+        return relevant.contains(String(decoding: tail[..<end], as: UTF8.self))
+    }
 
     static func parse(_ bytes: Data, into out: inout FileParse) {
         var st = out.harness ?? HarnessState()
         defer { out.harness = st }
 
         for line in bytes.jsonLines() {
-            let isAssistant = line.has(assistantMark)
-            let isStep = !isAssistant && line.has(stepMark)
-            let isSearch = !isAssistant && !isStep && line.has(searchMark)
-            if isSearch, !out.events.isEmpty {
-                out.revision += 1
-                // The web-search tool runs its own LLM calls; their usage is not logged, only the count.
-                out.events[out.events.count - 1].event.webCalls += 1
-                out.events[out.events.count - 1].event.searches += 1
-                continue
-            }
-            guard isAssistant || isStep || line.has(sessionMark) || line.has(titleMark) || line.has(userMark)
-                    || line.has(modelMark),
+            guard relevantLine(line),
                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                  let type = obj["type"] as? String
+                  let type = obj["type"] as? String, relevant.contains(type)
             else { continue }
             let data = obj["data"] as? [String: Any] ?? [:]
             let date = (obj["time"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+            if type != "session" {
+                if type == "session/end-seed", data["inherited"] as? Bool == true { st.awaitingSeedEnd = false }
+                if st.awaitingSeedEnd || (obj["seq"] as? Int).map({ $0 < st.seedLength }) == true {
+                    if type == "model/selection" {
+                        st.model = data["model"] as? String ?? st.model
+                        st.provider = data["provider"] as? String ?? st.provider
+                    }
+                    continue
+                }
+            }
 
             switch type {
             case "session":
                 let id = obj["id"] as? String
                 let parent = obj["parentSession"] as? String
-                st.isSubagent = parent != nil
-                st.sessionId = parent ?? id
+                st = HarnessState()
+                st.isSubagent = obj["origin"] as? String == "subagent" || (obj["delegationDepth"] as? Int ?? 0) > 0
+                st.physicalID = id
+                st.sessionId = st.isSubagent ? parent ?? id : id
                 st.cwd = obj["cwd"] as? String
+                st.seedLength = max(0, obj["seedLength"] as? Int ?? 0)
+                st.awaitingSeedEnd = obj["isSeeded"] as? Bool == true && obj["seedLength"] == nil
             case "step/start":
                 st.stepStart = date
+            case "step/end":
+                st.stepStart = nil
+            case "web/deepseek-search-llm-request":
+                guard let index = st.lastResponse, out.events.indices.contains(index) else { continue }
+                out.events[index].event.webCalls += 1
+                out.events[index].event.searches += 1
+                out.revision += 1
             case "model/selection":
-                if let m = data["model"] as? String { st.model = m }
+                if let m = data["model"] as? String, !m.isEmpty { st.model = m }
+                st.provider = data["provider"] as? String
             case "session/title":
                 if !st.isSubagent, let sid = st.sessionId, let t = data["title"] as? String, !t.isEmpty {
                     out.titles[sid] = t
                 }
             case "user/message":
                 guard !st.isSubagent, let sid = st.sessionId, out.prompts[sid] == nil,
-                      let message = data["message"] as? [String: Any],
-                      let content = message["content"] as? [[String: Any]] else { continue }
+                      let content = ((data["message"] as? [String: Any])?["content"] ?? data["content"]) as? [[String: Any]]
+                else { continue }
                 let text = content.first { $0["type"] as? String == "text" }?["text"] as? String
                 if let p = UsageLoader.cleanPrompt(text) {
                     out.prompts[sid] = p
@@ -1225,29 +1338,41 @@ enum HarnessParser {
                     out.promptRanges[sid] = offset..<(offset + line.count)
                 }
             case "assistant/message":
-                guard let date, let sid = st.sessionId,
-                      let u = data["usage"] as? [String: Any],
-                      let message = data["message"] as? [String: Any] else { continue }
-                let input = u["inputTokens"] as? Int ?? 0
-                let output = u["outputTokens"] as? Int ?? 0
-                let read = u["cacheReadTokens"] as? Int ?? 0
-                let write = u["cacheWriteTokens"] as? Int ?? 0
-                guard input + output + read + write > 0 else { continue }
+                guard let date, let sid = st.sessionId, let message = data["message"] as? [String: Any],
+                      let usage = (data["usage"] ?? message["usage"]) as? [String: Any], let counts = HarnessUsage(usage)
+                else { st.lastResponse = nil; continue }
                 let source = message["source"] as? [String: Any]
-                if let m = source?["model"] as? String, !m.isEmpty { st.model = m }
+                if let model = (source?["model"] ?? message["model"]) as? String, !model.isEmpty { st.model = model }
+                let provider = (source?["provider"] as? String ?? st.provider)?.lowercased()
+                let hint: Vendor = provider == nil || provider?.contains("deepseek") == true ? .deepseek : .other
+                let vendor = st.model == "deepseek-unknown" ? hint : Vendor.detect(model: st.model, hint: hint)
+                let model = vendor == .other && st.model == "deepseek-unknown" ? "unknown" : st.model
                 var e = UsageEvent(
-                    date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: st.model,
-                    vendor: Vendor.detect(model: st.model, hint: .deepseek), client: .harness,
-                    input: input, output: output, write5m: write, write1h: 0, cacheRead: read, fast: false
+                    date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: model,
+                    vendor: vendor, client: .harness,
+                    input: counts.input, output: counts.output, write5m: counts.write, write1h: 0,
+                    cacheRead: counts.read, fast: false
                 )
+                e.thinking = counts.thinking
+                if let turn = data["turn"] as? Int { e.turnID = "\(st.physicalID ?? sid)#\(turn)" }
                 e.projectDirectory = st.cwd
-                if let start = st.stepStart, date > start { e.latencyMs = Int(date.timeIntervalSince(start) * 1000) }
+                if let start = st.stepStart, date > start { e.latencyMs = Int(exactly: (date.timeIntervalSince(start) * 1000).rounded(.down)) }
                 st.stepStart = nil
                 var detail = EventDetail(requestId: message["id"] as? String)
                 if let content = message["content"] as? [[String: Any]] { detail.absorb(content) }
-                detail.stopReason = detail.tools.isEmpty ? "end_turn" : "tool_use"
+                // The final stream chunk carries the actual outcome, including length limits and interrupted responses.
+                let stream = data["stream"] as? [[String: Any]]
+                let finish = stream?.reversed().lazy.compactMap { $0["chunk"] as? [String: Any] }.first { $0["type"] as? String == "finish" }
+                let reason = (finish?["reason"] as? [String: Any])?["kind"] as? String ?? message["stop_reason"] as? String
+                switch reason {
+                case "stop": detail.stopReason = "end_turn"
+                case "tool-calls": detail.stopReason = "tool_use"
+                case "length": detail.stopReason = "max_tokens"
+                default: detail.stopReason = reason ?? (detail.tools.isEmpty ? nil : "tool_use")
+                }
                 e.detail = detail
-                let id = message["id"] as? String ?? "\(sid)#\(obj["seq"] ?? date.timeIntervalSince1970)"
+                let id = message["id"] as? String ?? "\(st.physicalID ?? sid)#\(obj["seq"] ?? date.timeIntervalSince1970)"
+                st.lastResponse = out.events.count
                 out.events.append(("dsh|" + id, e))
             default:
                 continue
@@ -1338,7 +1463,7 @@ private enum JSONLStream {
 
 extension Data {
     /// Find JSONL delimiters directly in the byte buffer, including on long rows with embedded media.
-    fileprivate func jsonLines() -> [Data] {
+    func jsonLines() -> [Data] {
         withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return [] }
             var lines: [Data] = []

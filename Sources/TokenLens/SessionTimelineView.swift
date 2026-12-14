@@ -4,12 +4,14 @@ import Charts
 /// All three charts share the same sample. Full-resolution rows stay available for inspection.
 struct TimelinePlotRows: Sendable {
     let rows: [AnalysisRecord]
+    let estimated: [AnalysisRecord]
     let overview: [AnalysisRecord]
     let switches: [AnalysisRecord]
     let indices: [String: Int]
 
     init(_ timeline: SessionTimeline = .init()) {
         rows = timeline.requests
+        estimated = timeline.records.filter { $0.event.client == .chat && !$0.event.kind.isHidden }
         overview = SessionTimeline.sampled(rows)
         switches = zip(rows, rows.dropFirst()).compactMap { $0.event.model == $1.event.model ? nil : $1 }
         var indices: [String: Int] = [:]
@@ -30,6 +32,7 @@ struct SessionTimelineView: View {
     @Environment(UsageStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @ViewState private var fullSession = false
+    @ViewState private var showEstimates = false
     @ViewState private var timeline = SessionTimeline()
     @ViewState private var execution = ExecutionSnapshot()
     @ViewState private var selectedID: String?
@@ -71,8 +74,10 @@ struct SessionTimelineView: View {
             header
             if loadedScope != taskID {
                 ProgressView("正在整理完整会话记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !prepared.estimated.isEmpty && (requests.isEmpty || showEstimates) {
+                estimatedReplies
             } else if requests.isEmpty {
-                ContentUnavailableView("此范围没有真实请求", systemImage: "waveform.path",
+                ContentUnavailableView("此范围没有实测请求", systemImage: "waveform.path",
                                        description: Text("后台用量仍计入摘要；可切换完整会话查看其他时间的请求。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -99,7 +104,10 @@ struct SessionTimelineView: View {
             }
             if loadedScope == taskID {
                 HStack {
-                    RollingNumber("\(timeline.totals.requests) 次请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
+                    RollingNumber("\(timeline.measuredRequests) 次实测请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
+                    if timeline.estimatedReplies > 0 {
+                        RollingNumber("估算回复 \(timeline.estimatedReplies) 条 · " + Fmt.tokens(timeline.estimatedReplyTokens) + " tok")
+                    }
                     Spacer()
                     RollingNumber("合计 " + Fmt.tokens(timeline.totals.total) + " tok · API 等价 " + Fmt.coveredMoney(timeline.totals))
                 }.font(.mono(10)).foregroundStyle(.secondary)
@@ -122,6 +130,7 @@ struct SessionTimelineView: View {
             let annotations = await executionResult
             guard !Task.isCancelled, taskID == scope else { return }
             timeline = result; execution = annotations; prepared = rows; loadedScope = scope
+            if let selectedID, rows.estimated.contains(where: { $0.id == selectedID }) { showEstimates = true }
             if selectedID.flatMap({ rows.indices[$0] }) == nil { selectedID = rows.rows.first?.id }
         }
         .task(id: plotScope) {
@@ -144,6 +153,12 @@ struct SessionTimelineView: View {
                     Text(title).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
+                if !requests.isEmpty && !prepared.estimated.isEmpty {
+                    Picker("记录", selection: $showEstimates) {
+                        Text("实测请求").tag(false)
+                        Text("估算回复").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
                 Picker("范围", selection: $fullSession) {
                     Text("当前筛选").tag(false)
                     Text("完整会话").tag(true)
@@ -151,12 +166,32 @@ struct SessionTimelineView: View {
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if loadedScope == taskID {
-                Text((fullSession ? "完整会话" : store.snapshot.rangeTitle) + " · " + (store.vendorFilter?.label ?? "全部来源")
+                Text((fullSession ? "完整会话" : store.snapshot.rangeTitle) + " · " + (store.scope.label)
                      + " · " + timeline.interval.start.formatted(.dateTime.month().day().hour().minute())
                      + " — " + timeline.interval.end.formatted(.dateTime.month().day().hour().minute()))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var estimatedReplies: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Claude 对话 · 估算回复").font(.mono(13, weight: .semibold))
+            Text("Token 由对话内容长度估算。选择回复可查看明细。")
+                .font(.mono(11)).foregroundStyle(.secondary)
+            List(prepared.estimated) { record in
+                Button { detail = record } label: {
+                    HStack {
+                        Text(record.event.date, format: .dateTime.month().day().hour().minute().second())
+                            .foregroundStyle(.secondary)
+                        Text(Pricing.displayName(record.event.model)).lineLimit(1)
+                        Spacer()
+                        Text(Fmt.tokens(record.event.total) + " tok")
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }.font(.mono(11)).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }.listStyle(.inset)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func chartTitle(_ title: String, note: String) -> some View {

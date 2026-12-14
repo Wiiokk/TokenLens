@@ -47,7 +47,7 @@ struct FlowPage: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("用量流向").font(.mono(19, weight: .semibold))
-                        Text((store.vendorFilter?.label ?? "全部来源") + " · " + store.snapshot.rangeTitle)
+                        Text((store.scope.label) + " · " + store.snapshot.rangeTitle)
                             .font(.mono(11)).foregroundStyle(.secondary)
                     }
                     Spacer()

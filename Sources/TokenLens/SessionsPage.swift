@@ -53,6 +53,7 @@ struct SessionListQuery: Equatable {
     let filter: SessionLogFilter
     let interval: DateInterval
     let vendor: Vendor?
+    var client: Client? = nil
     let currency: Currency
     let generation: Int
 
@@ -75,7 +76,7 @@ struct SessionsPage: View {
     @Bindable var browser: SessionBrowserState
 
     var body: some View {
-        let key = SessionListQuery(filter: filter, interval: store.snapshot.interval, vendor: store.snapshot.vendor,
+        let key = SessionListQuery(filter: filter, interval: store.snapshot.interval, vendor: store.snapshot.vendor, client: store.snapshot.client,
                                    currency: store.settings.currency, generation: store.analysisGeneration)
         let loaded = browser.applied?.sharesScope(with: key) == true
         let result = browser.result
@@ -250,7 +251,11 @@ struct SessionInspector: View {
                 HStack(spacing: 10) {
                     inspectorStat("Token", Fmt.tokens(timeline.totals.total))
                     inspectorStat("API 等价", Fmt.coveredMoney(timeline.totals))
-                    inspectorStat("请求", "\(timeline.totals.requests)")
+                    if timeline.estimatedReplies > 0 && timeline.measuredRequests == 0 {
+                        inspectorStat("估算回复", "\(timeline.estimatedReplies)")
+                    } else {
+                        inspectorStat("实测请求", "\(timeline.measuredRequests)")
+                    }
                     inspectorStat("命中率", Fmt.percent(timeline.totals.hitRate))
                 }
 
@@ -322,27 +327,33 @@ struct SessionInspector: View {
                         Spacer()
                         Button("展开时间轴") { showTimeline = true }.controlSize(.small)
                     }
-                    Text("当前时间与来源筛选 · 后台用量不进入上下文曲线")
-                        .font(.mono(9)).foregroundStyle(.secondary)
-                    Chart(requests.indices, id: \.self) { i in
-                        let e = requests[i].event
-                        if !e.kind.isHidden {
-                            BarMark(x: .value("时间", e.date), y: .value("上下文", e.promptSize), width: .fixed(3))
-                                .foregroundStyle(e.vendor.color)
-                        }
+                    if timeline.estimatedReplies > 0 {
+                        Text("Claude 对话估算 \(timeline.estimatedReplies) 条 · " + Fmt.tokens(timeline.estimatedReplyTokens) + " tok，可展开查看明细。")
+                            .font(.mono(10)).foregroundStyle(.secondary)
                     }
-                    .chartXAxis {
-                        AxisMarks(values: .automatic(desiredCount: 3)) { _ in
-                            AxisValueLabel(format: .dateTime.hour().minute())
+                    if !requests.isEmpty {
+                        Chart(requests.indices, id: \.self) { i in
+                            let e = requests[i].event
+                            if !e.kind.isHidden {
+                                BarMark(x: .value("时间", e.date), y: .value("上下文", e.promptSize), width: .fixed(3))
+                                    .foregroundStyle(e.vendor.color)
+                            }
                         }
-                    }
-                    .chartYAxis {
-                        AxisMarks(values: .automatic(desiredCount: 3)) { v in
-                            AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
-                            AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.compact(d)) } }
+                        .chartXAxis {
+                            AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                                AxisValueLabel(format: .dateTime.hour().minute())
+                            }
                         }
+                        .chartYAxis {
+                            AxisMarks(values: .automatic(desiredCount: 3)) { v in
+                                AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
+                                AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.compact(d)) } }
+                            }
+                        }
+                        .frame(height: 120)
+                    } else if loadedScope == scope && timeline.estimatedReplies == 0 {
+                        Text("当前范围没有实测请求").font(.mono(10)).foregroundStyle(.secondary)
                     }
-                    .frame(height: 120)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {

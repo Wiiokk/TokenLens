@@ -4,7 +4,7 @@ import Foundation
 /// is estimated from its length and stored here, one file per conversation. Only numbers and the title are kept.
 enum ChatLedger {
     static let directory = URL.applicationSupportDirectory.appending(path: "Token Lens/claude-chat", directoryHint: .isDirectory)
-    private static let indexFile = URL.applicationSupportDirectory.appending(path: "Token Lens/claude-chat-index.json")
+    private static let indexFile = URL.applicationSupportDirectory.appending(path: "Token Lens/claude-chat-index-v2.json")
 
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: "chatEnabled") as? Bool ?? true }
 
@@ -26,6 +26,7 @@ enum ChatLedger {
     struct Turn: Equatable {
         var id: String
         var at: Date
+        var model: String
         var input = 0, output = 0, cacheRead = 0, thinking = 0, searches = 0
     }
 
@@ -65,40 +66,54 @@ enum ChatLedger {
             return (tokens, thinking, searches)
         }
 
+        let sizes = byId.mapValues(visible)
+        let conversationModel = conversation["model"] as? String
         var context: [String: Int] = [:]
-        func contextEnding(at id: String?, depth: Int = 0) -> Int {
-            guard let id, let m = byId[id], depth < 5000 else { return 0 }
-            if let known = context[id] { return known }
-            let total = contextEnding(at: m["parent_message_uuid"] as? String, depth: depth + 1) + visible(m).tokens
-            context[id] = total
+        func contextEnding(at id: String?) -> Int {
+            var path: [String] = [], visiting = Set<String>(), next = id
+            while let key = next, let message = byId[key], context[key] == nil {
+                // A corrupt parent loop has no well-defined branch history.
+                guard visiting.insert(key).inserted else {
+                    for entry in path { context[entry] = 0 }
+                    return 0
+                }
+                path.append(key)
+                next = message["parent_message_uuid"] as? String
+            }
+            var total = next.flatMap { context[$0] } ?? 0
+            for key in path.reversed() {
+                total += sizes[key]?.tokens ?? 0
+                context[key] = total
+            }
             return total
         }
 
         var out: [Turn] = []
-        for m in messages where m["sender"] as? String == "assistant" {
-            guard let id = m["uuid"] as? String, let stamp = m["created_at"] as? String,
-                  let at = OfficialUsage.date(stamp) else { continue }
-            let reply = visible(m)
-            var turn = Turn(id: id, at: at)
+        for (id, m) in byId where m["sender"] as? String == "assistant" {
+            guard let stamp = m["created_at"] as? String, let at = OfficialUsage.date(stamp),
+                  let reply = sizes[id] else { continue }
+            let model = [m["model"] as? String, conversationModel].compactMap { $0 }
+                .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? "claude-unknown"
+            var turn = Turn(id: id, at: at, model: model)
             turn.output = reply.tokens + reply.thinking
             turn.thinking = reply.thinking
             turn.searches = reply.searches
             let parent = m["parent_message_uuid"] as? String
             if let parent, let prompt = byId[parent] {
-                turn.input = visible(prompt).tokens
+                turn.input = sizes[parent]?.tokens ?? 0
                 turn.cacheRead = contextEnding(at: prompt["parent_message_uuid"] as? String)
             }
             out.append(turn)
         }
-        return out.sorted { $0.at < $1.at }
+        return out.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
     }
 
     static func write(conversation: [String: Any], id: String) -> Bool {
-        let model = conversation["model"] as? String ?? "claude-unknown"
+        guard UUID(uuidString: id) != nil, conversation["chat_messages"] is [[String: Any]] else { return false }
         let title = conversation["name"] as? String ?? ""
         var body = Data()
         for t in turns(in: conversation) {
-            let row: [String: Any] = ["id": t.id, "at": t.at.timeIntervalSince1970, "conv": id, "title": title, "model": model,
+            let row: [String: Any] = ["id": t.id, "at": t.at.timeIntervalSince1970, "conv": id, "title": title, "model": t.model,
                                       "in": t.input, "out": t.output, "read": t.cacheRead, "think": t.thinking, "search": t.searches]
             guard let line = try? JSONSerialization.data(withJSONObject: row) else { continue }
             body.append(line)
@@ -140,7 +155,7 @@ struct PlanSample: Sendable {
 }
 
 enum DesktopPlanHistory {
-    private nonisolated(unsafe) static var cached: (modified: Date, samples: [PlanSample])?
+    private nonisolated(unsafe) static var cached: (modified: Date, organization: String?, samples: [PlanSample])?
     private static let lock = NSLock()
     private static let file = URL(fileURLWithPath: SourceLocator.appSupport + "/plan-usage-history.json")
 
@@ -149,17 +164,18 @@ enum DesktopPlanHistory {
         defer { lock.unlock() }
         let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         guard let modified else { return [] }
-        if let cached, cached.modified == modified { return cached.samples }
         let known = ClaudePlan.organizationId()
+        if let cached, cached.modified == modified, cached.organization == known { return cached.samples }
         let obj = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
         let samples: [PlanSample] = (obj?["samples"] as? [[String: Any]] ?? []).compactMap { row in
             guard let t = row["t"] as? Double, let u = row["u"] as? [String: Any], !u.isEmpty else { return nil }
             if let known, let org = row["org"] as? String, org != known { return nil }
-            return PlanSample(date: Date(timeIntervalSince1970: t / 1000),
-                              fiveHour: (u["fh"] as? NSNumber)?.doubleValue, sevenDay: (u["sd"] as? NSNumber)?.doubleValue,
+            let fiveHour = OfficialUsage.percent(u["fh"]), sevenDay = OfficialUsage.percent(u["sd"])
+            guard fiveHour != nil || sevenDay != nil else { return nil }
+            return PlanSample(date: Date(timeIntervalSince1970: t / 1000), fiveHour: fiveHour, sevenDay: sevenDay,
                               accountKey: (row["org"] as? String).map(LedgerIndex.key))
         }.sorted { $0.date < $1.date }
-        cached = (modified, samples)
+        cached = (modified, known, samples)
         return samples
     }
 }

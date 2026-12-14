@@ -6,6 +6,29 @@ struct Entry {
     static func main() {
         StartupTrace.mark("boot")
         let args = CommandLine.arguments
+        if args.contains("--capture-antigravity") || args.contains("--antigravity-statusline") {
+            let root = UserDefaults.standard.string(forKey: "antigravityPath")
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini").path
+            do {
+                if args.contains("--antigravity-statusline") {
+                    let data = FileHandle.standardInput.readData(ofLength: 1_048_577)
+                    guard data.count <= 1_048_576 else { throw CocoaError(.fileReadTooLarge) }
+                    guard let snapshot = try AntigravityQuota.parse(data, at: .now) else {
+                        print("Antigravity")
+                        return
+                    }
+                    try AntigravityQuota.save(snapshot, root: root)
+                    print((["Antigravity"] + snapshot.buckets.map { $0.id + " " + $0.readout }).joined(separator: " · "))
+                } else {
+                    try AntigravityCapture.run(root: root)
+                }
+            }
+            catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--benchmark-index"), i + 3 < args.count {
             do { try IndexDiagnostics.run(root: args[i + 1], directory: args[i + 2], mode: args[i + 3]) }
             catch { print("Index benchmark failed: " + error.localizedDescription); exit(1) }
@@ -240,7 +263,18 @@ struct MenuBarPanel: View {
             todayBlock
             vendorBar
             if settings.homeProvider == .chatgpt { codexPlanBlock }
-            else if store.plan.active { planBlock }
+            else if settings.homeProvider == .claude && store.plan.active { planBlock }
+            else if settings.homeProvider == .antigravity, let snapshot = store.antigravityQuota, !snapshot.buckets.isEmpty {
+                AntigravityQuotaRows(snapshot: snapshot, compact: true)
+            } else if settings.homeProvider == .deepseek, let balance = settings.deepSeekBalance {
+                ForEach(balance.balance_infos, id: \.currency) { row in
+                    HStack {
+                        Text("DeepSeek 余额")
+                        Spacer()
+                        RollingNumber(row.currency + " " + row.total_balance, value: Double(row.total_balance))
+                    }.font(.mono(11))
+                }
+            }
             liveBlock
             weekBlock
             monthBlock
@@ -421,7 +455,7 @@ struct MenuBarPanel: View {
         let age = p.last.map { Date().timeIntervalSince($0.date) } ?? .infinity
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("速率 · " + (store.vendorFilter?.label ?? "全部来源")).font(.mono(10)).foregroundStyle(.secondary)
+                Text("速率 · " + (store.scope.label)).font(.mono(10)).foregroundStyle(.secondary)
                 RollingNumber(Fmt.tokens(p.ratePerMinute) + "/min", value: Double(p.ratePerMinute)).font(.mono(12, weight: .semibold)).monospacedDigit()
             }
             .fixedSize(horizontal: true, vertical: false)

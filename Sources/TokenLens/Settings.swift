@@ -71,6 +71,8 @@ final class AppSettings {
     var codexEnabled: Bool { didSet { save("codexEnabled", codexEnabled) } }
     var codexPath: String { didSet { save("codexPath", codexPath) } }
     var codexArchived: Bool { didSet { save("codexArchived", codexArchived) } }
+    var antigravityEnabled: Bool { didSet { save("antigravityEnabled", antigravityEnabled) } }
+    var antigravityPath: String { didSet { save("antigravityPath", antigravityPath) } }
     var harnessEnabled: Bool { didSet { save("harnessEnabled", harnessEnabled) } }
     var planOverride: ClaudePlan { didSet { save("planOverride", planOverride.rawValue) } }
     /// What the user actually pays per month in USD; 0 uses the plan's list price.
@@ -144,6 +146,8 @@ final class AppSettings {
         codexEnabled = d.object(forKey: "codexEnabled") as? Bool ?? true
         codexPath = d.string(forKey: "codexPath") ?? Self.home + "/.codex"
         codexArchived = d.object(forKey: "codexArchived") as? Bool ?? true
+        antigravityEnabled = d.object(forKey: "antigravityEnabled") as? Bool ?? true
+        antigravityPath = d.string(forKey: "antigravityPath") ?? Self.home + "/.gemini"
         harnessEnabled = d.object(forKey: "harnessEnabled") as? Bool ?? true
         planOverride = ClaudePlan(rawValue: d.string(forKey: "planOverride") ?? "") ?? .auto
         planPriceUSD = d.object(forKey: "planPriceUSD") as? Double ?? 0
@@ -153,18 +157,15 @@ final class AppSettings {
         planBillingDay = d.object(forKey: "planBillingDay") as? Int ?? 0
         harnessPath = d.string(forKey: "harnessPath") ?? Self.home + "/.dsh"
         if let data = d.data(forKey: "rules"), let saved = try? JSONDecoder().decode([PriceRule].self, from: data) {
-            // After the first migration an absent built-in can represent a deliberate deletion.
-            if d.integer(forKey: "priceRulesVersion") < 1 {
-                let updated = Pricing.migrate(saved, addMissingTerra: false)
-                rules = updated
-                if let migrated = try? JSONEncoder().encode(updated) { d.set(migrated, forKey: "rules") }
-            } else {
-                rules = saved
-            }
+            let version = d.integer(forKey: "priceRulesVersion")
+            var updated = version < 1 ? Pricing.migrate(saved, addMissingTerra: false) : saved
+            if version < 2 { updated = Pricing.migrateProviders(updated) }
+            rules = updated
+            if version < 2, let migrated = try? JSONEncoder().encode(updated) { d.set(migrated, forKey: "rules") }
         } else {
             rules = Pricing.defaults
         }
-        d.set(1, forKey: "priceRulesVersion")
+        d.set(2, forKey: "priceRulesVersion")
         autoUpdatePrices = d.bool(forKey: "autoUpdatePrices")
         if let data = d.data(forKey: "officialOpenAIPricing"),
            let cache = try? JSONDecoder().decode(PriceCache.self, from: data),
@@ -257,7 +258,8 @@ final class AppSettings {
     var loadConfig: LoadConfig {
         LoadConfig(claudeEnabled: claudeEnabled, claudePath: claudePath, claudeExtra: claudeExtraPaths,
                    codexEnabled: codexEnabled, codexPath: codexPath, codexArchived: codexArchived,
-                   harnessEnabled: harnessEnabled, harnessPath: harnessPath, chatEnabled: chatEnabled)
+                   harnessEnabled: harnessEnabled, harnessPath: harnessPath, chatEnabled: chatEnabled,
+                   antigravityEnabled: antigravityEnabled, antigravityPath: antigravityPath)
     }
 
     private func save(_ key: String, _ value: Any?) {
@@ -321,48 +323,61 @@ final class AppSettings {
 
     /// Stored, so views update the moment a key is saved or removed (a Keychain read is not observable).
     /// Checked without reading the secret, so launching (or the --dump self-test) never triggers a Keychain prompt.
-    private(set) var hasDeepSeekKey = Keychain.exists("deepseek-api-key")
+    private(set) var hasDeepSeekKey = !AppPreferences.isDemo && Keychain.exists("deepseek-api-key")
     /// Read once when the balance is first needed; ad-hoc signed builds are asked for access once per build.
     @ObservationIgnored private var cachedKey: String?
 
-    /// Saves or (empty input) removes the key; returns a message for the settings form.
+    private(set) var deepSeekAccountRevision = 0
+    private(set) var refreshingDeepSeekBalance = false
+    private(set) var deepSeekBalanceAt: Date?
+
+    /// Clear account-specific observations only after the keychain accepted the change.
     @discardableResult
     func saveDeepSeekKey(_ key: String) -> String {
+        guard !AppPreferences.isDemo else { return "演示模式仅显示合成数据" }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty || trimmed.hasPrefix("sk-") else { return "格式不对：DeepSeek 的 API Key 以 sk- 开头" }
+        let removing = trimmed.isEmpty
+        let status = removing ? Keychain.delete("deepseek-api-key") : Keychain.write("deepseek-api-key", trimmed)
+        guard status == errSecSuccess || (removing && status == errSecItemNotFound) else { return Keychain.message(status) }
+
+        deepSeekAccountRevision += 1
+        hasDeepSeekKey = !removing
+        cachedKey = removing ? nil : trimmed
         deepSeekBalance = nil
+        deepSeekBalanceAt = nil
         deepSeekError = nil
-        if trimmed.isEmpty {
-            Keychain.delete("deepseek-api-key")
-            hasDeepSeekKey = false
-            cachedKey = nil
-            return "已清除"
-        }
-        guard trimmed.hasPrefix("sk-") else { return "格式不对：DeepSeek 的 API Key 以 sk- 开头" }
-        let status = Keychain.write("deepseek-api-key", trimmed)
-        hasDeepSeekKey = Keychain.exists("deepseek-api-key")
-        cachedKey = hasDeepSeekKey ? trimmed : nil
-        if hasDeepSeekKey { return "已保存到钥匙串" }
-        return "保存失败：" + Keychain.message(status)
+        refreshingDeepSeekBalance = false
+        return removing ? "已清除" : "已保存到钥匙串"
     }
 
     func refreshDeepSeekBalance() async {
-        guard hasDeepSeekKey else { return }
-        // Off the main thread: macOS may ask for the keychain password, and that must not freeze the window.
-        if cachedKey == nil { cachedKey = await Task.detached { Keychain.read("deepseek-api-key") }.value }
-        guard let key = cachedKey else { return }
-        var request = URLRequest(url: URL(string: "https://api.deepseek.com/user/balance")!)
+        guard !AppPreferences.isDemo, hasDeepSeekKey, !refreshingDeepSeekBalance else { return }
+        let revision = deepSeekAccountRevision
+        refreshingDeepSeekBalance = true
+        deepSeekError = nil
+        defer { if revision == deepSeekAccountRevision { refreshingDeepSeekBalance = false } }
+
+        if cachedKey == nil {
+            // Unlocking the Keychain can require a user prompt.
+            let key = await Task.detached { Keychain.read("deepseek-api-key") }.value
+            guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
+            cachedKey = key
+        }
+        guard let key = cachedKey else { deepSeekError = "未能读取钥匙串中的 API Key"; return }
+        var request = URLRequest(url: URL(string: "https://api.deepseek.com/user/balance")!,
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                deepSeekError = http.statusCode == 401 ? "API Key 无效（401）" : "请求失败（HTTP \(http.statusCode)）"
-                return
-            }
-            deepSeekBalance = try JSONDecoder().decode(DeepSeekBalance.self, from: data)
-            deepSeekError = nil
+            guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
+            let result = try DeepSeekBalance.parse(data, status: (response as? HTTPURLResponse)?.statusCode)
+            deepSeekBalance = result
+            deepSeekBalanceAt = Date()
         } catch {
-            deepSeekError = "查询失败：\(error.localizedDescription)"
+            guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
+            deepSeekError = error.localizedDescription
         }
     }
 
@@ -381,17 +396,6 @@ final class AppSettings {
     func requestNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
-}
-
-struct DeepSeekBalance: Decodable, Sendable {
-    struct Info: Decodable, Sendable {
-        let currency: String
-        let total_balance: String
-        let granted_balance: String
-        let topped_up_balance: String
-    }
-    let is_available: Bool
-    let balance_infos: [Info]
 }
 
 /// Minimal generic-password Keychain wrapper.
@@ -437,9 +441,10 @@ enum Keychain {
         return "\(text)（\(status)）"
     }
 
-    static func delete(_ account: String) {
+    @discardableResult
+    static func delete(_ account: String) -> OSStatus {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                     kSecAttrAccount as String: account]
-        SecItemDelete(query as CFDictionary)
+        return SecItemDelete(query as CFDictionary)
     }
 }

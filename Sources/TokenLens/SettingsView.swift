@@ -40,7 +40,7 @@ struct GeneralSettings: View {
                 Picker("主要显示", selection: $settings.homeProvider) {
                     ForEach(HomeProvider.allCases) { Text($0.label).tag($0) }
                 }
-                Text("首页和菜单栏优先显示所选服务的额度。切换时统计筛选同步切换；所有已启用来源仍在后台扫描。ChatGPT 额度读取 Codex 的官方返回快照，无需额外登录。")
+                Text("选择首页默认服务。Antigravity 按客户端统计，包含它调用的不同厂商模型；其他选项按模型厂商统计。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Claude 套餐") {
@@ -186,11 +186,17 @@ struct SourceSettings: View {
                 Text(Zstd.binary.map { "使用 \($0) 读取会话与归档目录的压缩日志。" } ?? "未找到 zstd，可用 Homebrew 安装：brew install zstd")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Google Antigravity") {
+                Toggle("读取 Antigravity 记录", isOn: $settings.antigravityEnabled)
+                PathRow(title: "数据目录", path: $settings.antigravityPath, defaultPath: AppSettings.home + "/.gemini")
+                Text("扫描桌面端、IDE 和 CLI 的本地记录，仅将有明确 Token 读数的请求加入账本。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("DeepSeek Harness") {
                 Toggle("读取 DeepSeek Harness 记录", isOn: $settings.harnessEnabled)
-                PathRow(title: ".dsh 目录", path: $settings.harnessPath, defaultPath: AppSettings.home + "/.dsh")
-                Text(Zstd.binary == nil ? "会话记录是 zstd 压缩的，需要先安装 zstd：brew install zstd"
-                                        : "读取 sessions/**/session.v4.jsonl.zstd；子代理的用量计入父会话。")
+                PathRow(title: "Harness 数据目录", path: $settings.harnessPath, defaultPath: AppSettings.home + "/.dsh")
+                Text(Zstd.binary == nil ? "可读取明文 JSONL。要读取压缩会话，请先安装 zstd（brew install zstd）。"
+                                        : "支持明文及压缩 JSONL，可选择 Harness 根目录或 sessions 目录。默认路径会跟随 DSH_HOME。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("DeepSeek") {
@@ -209,7 +215,7 @@ struct SourceSettings: View {
                 }
                 Text(savedNote ?? "只用于查询账户余额（GET https://api.deepseek.com/user/balance），保存在本机钥匙串，不会写入任何文件。")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("DeepSeek Harness 的用量直接读取；在 Claude Code 或 Codex 中通过 CC Switch 等工具使用 DeepSeek 模型时，也会自动识别为 DeepSeek。")
+                Text("本地用量无需 API Key。填写后可查看 DeepSeek 官方返回的账户状态及各币种余额。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

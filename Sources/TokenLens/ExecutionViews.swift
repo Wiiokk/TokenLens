@@ -52,7 +52,7 @@ struct ExecutionPage: View {
     @Environment(UsageStore.self) private var store
 
     var body: some View {
-        ExecutionWorkspace(snapshot: store.execution, scope: store.snapshot.rangeTitle + " · " + (store.vendorFilter?.label ?? "全部来源"))
+        ExecutionWorkspace(snapshot: store.execution, scope: store.snapshot.rangeTitle + " · " + (store.scope.label))
     }
 }
 

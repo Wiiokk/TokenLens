@@ -28,7 +28,7 @@ struct ProjectAtlasView: View {
     private var domain: DateInterval { cal.dateInterval(of: .month, for: month)! }
     private var maxDay: Int { cal.component(.day, from: min(Date.now, domain.end.addingTimeInterval(-1))) }
     private var date: Date { cal.date(byAdding: .day, value: min(max(day, 1), maxDay) - 1, to: domain.start)! }
-    private var scope: String { store.vendorFilter?.label ?? "全部来源" }
+    private var scope: String { store.scope.label }
 
     var body: some View {
         let query = Scope(month: month, generation: store.analysisGeneration, vendor: store.vendorFilter)

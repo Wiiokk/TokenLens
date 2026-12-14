@@ -160,7 +160,7 @@ struct RootView: View {
     private var subtitle: String {
         guard let t = store.lastUpdated else { return "正在读取会话记录…" }
         if store.isCheckingCachedLedger { return "缓存账本 · 上次扫描 " + t.formatted(date: .abbreviated, time: .shortened) + " · 正在核对" }
-        let scope = store.vendorFilter?.label ?? "全部来源"
+        let scope = store.scope.label
         return (AppPreferences.isDemo ? "合成预览 · " : "") + "\(scope) · \(Fmt.span(store.snapshot.interval)) · 更新于 \(t.formatted(date: .omitted, time: .shortened))"
     }
 
@@ -172,19 +172,21 @@ struct RootView: View {
         ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
             Menu {
                 Picker("来源", selection: Binding(
-                    get: { store.vendorFilter },
-                    set: { store.filter($0) }
+                    get: { store.scope },
+                    set: { store.selectScope($0) }
                 )) {
-                    Label("全部来源", systemImage: "square.stack.3d.up").tag(Vendor?.none)
+                    Label("全部来源", systemImage: "square.stack.3d.up").tag(UsageScope.all)
                     Divider()
                     ForEach(Vendor.allCases) { v in
-                        Label(v.label, systemImage: v.symbol).tag(Vendor?.some(v))
+                        Label(v.label, systemImage: v.symbol).tag(UsageScope.vendor(v))
                     }
+                    Divider()
+                    Label("Antigravity · 客户端", systemImage: Client.antigravity.symbol).tag(UsageScope.antigravity)
                 }
                 .pickerStyle(.inline)
             } label: {
-                Label(store.vendorFilter?.label ?? "全部来源",
-                      systemImage: store.vendorFilter == nil ? "line.3.horizontal.decrease.circle"
+                Label(store.scope.label,
+                      systemImage: store.scope == .all ? "line.3.horizontal.decrease.circle"
                                                              : "line.3.horizontal.decrease.circle.fill")
             }
             .help("按来源筛选")

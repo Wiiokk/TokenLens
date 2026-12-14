@@ -31,7 +31,7 @@ struct DayReplayView: View {
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let replay {
-                RollingNumber((store.vendorFilter?.label ?? "全部来源") + " · " + String(replay.requests) + " 次请求 · " + String(replay.lanes.count) + " 条项目轨道", value: Double(replay.requests))
+                RollingNumber((store.scope.label) + " · " + String(replay.requests) + " 次请求 · " + String(replay.lanes.count) + " 条项目轨道", value: Double(replay.requests))
                     .font(.mono(11)).foregroundStyle(.secondary)
                 if replay.marks.isEmpty {
                     ContentUnavailableView("当天没有可回放的记录", systemImage: "calendar",

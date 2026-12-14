@@ -159,7 +159,7 @@ struct SourcesPage: View {
                     ForEach(store.sources) { s in SourceCard(source: s) }
                 }
 
-                HStack(alignment: .top, spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12, alignment: .top)], spacing: 12) {
                     ReconcileCard()
                     DeepSeekCard()
                     RateCard()
@@ -196,8 +196,9 @@ struct SourcesPage: View {
                         note("Claude Code：读取 ~/.claude/projects（以及 ~/.config/claude、CLAUDE_CONFIG_DIR、Cowork 任务和你添加的目录）下每条 API 响应的 usage，按消息 ID 去重。")
                         note("Claude 对话：网页和 App 的对话不在本机留记录，服务器也不返回 token 数。连接 claude.ai 后，Token Lens 按文字长度估算每条回复（不含系统提示），标为「估算」，不计入套餐价值和额度估算；只保存数字和标题。")
                         note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除，思考已包含在输出中。额度读取 token_count 的官方快照，按实际窗口显示；普通 ChatGPT 网页对话不在本机 Token 统计范围内。")
-                        note("DeepSeek Harness：解压 ~/.dsh/sessions 下的 session.v4.jsonl.zstd，读取每条 assistant/message 的 usage；子代理计入父会话。联网搜索内部的模型调用不记录用量，只统计次数。")
-                        note("DeepSeek：Harness 之外，通过 CC Switch 等工具在 Claude Code 或 Codex 中使用 DeepSeek 模型时也会自动识别。")
+                        note("Google Antigravity：按客户端归集，模型按实际标识归属厂商；只有带 Token 计数的步骤进入用量账本。")
+                        note("DeepSeek Harness 读取各会话最新一代日志。子代理用量归入父会话，分支继承的历史不重复计算。搜索模型请求单列次数，缺少 Token 读数时不估算。")
+                        note("Claude Code、Codex 和 Harness 中的 DeepSeek 请求按实际模型归类。已知型号按峰谷价换算 API 金额，未知型号标记为未定价。")
                         note("压缩与后台：Claude Code 不把会话压缩、后台调用写成响应记录。Token Lens 用记录里的累计用量（cost-state）减去已记录的响应，把差额补回；还没有下一条累计时，按压缩前上下文估算，并标为「估算」。")
                         note("费用按各家 API 官方单价估算（OpenAI 按型号和上下文长度计价，DeepSeek 区分高峰与闲时），订阅套餐不按此计费。")
                     }
@@ -231,12 +232,14 @@ struct SourceCard: View {
         let enabled = switch source.client {
         case .claudeCode: $settings.claudeEnabled
         case .codex: $settings.codexEnabled
+        case .antigravity: $settings.antigravityEnabled
         case .harness: $settings.harnessEnabled
         case .chat: $settings.chatEnabled
         }
         let subtitle = switch source.client {
         case .claudeCode: "Anthropic CLI / 桌面端 / Cowork"
         case .codex: "OpenAI Codex CLI / 桌面端"
+        case .antigravity: "Google Antigravity · 桌面端 / IDE / CLI"
         case .harness: "DeepSeek 官方智能体桌面端"
         case .chat: "claude.ai 网页与 App · 按长度估算"
         }
@@ -274,13 +277,27 @@ struct SourceCard: View {
                     .help(place.path)
                 }
             }
-            if source.client == .codex || source.failed > 0 {
+            if source.client == .antigravity || source.client == .harness || source.client == .codex || source.failed > 0 {
                 let found = source.locations.reduce(0) { $0 + $1.discovered }
                 let packed = source.locations.reduce(0) { $0 + $1.compressed }
                 let skipped = source.locations.reduce(0) { $0 + $1.skipped }
                 let duplicates = source.locations.reduce(0) { $0 + $1.duplicates }
                 RollingNumber("发现 \(found) 个文件，含 \(packed) 个压缩文件 · 跳过 \(skipped) · 读取失败 \(source.failed) · 重复记录 \(duplicates)")
                     .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if source.client == .antigravity && source.enabled {
+                DisclosureGroup("记录 Antigravity CLI 用量") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("在终端运行命令，将示例任务替换为你的任务。原始输出继续显示在终端，Token Lens 只保存用量记录。")
+                        Text("agy -p '你的任务' --output-format stream-json | '/Applications/Token Lens.app/Contents/MacOS/TokenLens' --capture-antigravity")
+                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        Text("如需显示官方额度，可在 Antigravity CLI 的 statusLine 配置中使用以下命令。已有自定义状态栏时，可从自己的脚本将同一份 JSON 传给它。")
+                        Text("'/Applications/Token Lens.app/Contents/MacOS/TokenLens' --antigravity-statusline")
+                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        Link("Google 状态栏配置", destination: URL(string: "https://antigravity.google/docs/cli/statusline/")!)
+                        Link("Google CLI 文档", destination: URL(string: "https://antigravity.google/docs/cli/")!)
+                    }.font(.caption).foregroundStyle(.secondary)
+                }.font(.mono(11))
             }
             if let note = source.note {
                 Label(note, systemImage: "info.circle").font(.mono(10.5)).foregroundStyle(.secondary)
@@ -445,25 +462,25 @@ struct ReconcileCard: View {
 struct DeepSeekCard: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.openSettings) private var openSettings
-    @ViewState private var loading = false
 
     var body: some View {
         GlassCard {
             CardHeader(title: "DeepSeek 余额", subtitle: "通过官方 /user/balance 接口查询", symbol: Vendor.deepseek.symbol) {
                 if settings.hasDeepSeekKey {
                     Button {
-                        Task { loading = true; await settings.refreshDeepSeekBalance(); loading = false }
+                        Task { await settings.refreshDeepSeekBalance() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .symbolEffect(.rotate, options: .repeat(.continuous), isActive: loading)
+                            .symbolEffect(.rotate, options: .repeat(.continuous), isActive: settings.refreshingDeepSeekBalance)
                     }
                     .buttonStyle(.glass).controlSize(.small)
+                    .disabled(settings.refreshingDeepSeekBalance).accessibilityLabel("刷新 DeepSeek 余额")
                 }
             }
             if let b = settings.deepSeekBalance {
                 ForEach(b.balance_infos, id: \.currency) { info in
                     HStack(alignment: .firstTextBaseline) {
-                        RollingNumber((info.currency == "CNY" ? "¥" : "$") + info.total_balance, value: Double(info.total_balance))
+                        RollingNumber(info.currencySymbol + info.total_balance, value: Double(info.total_balance))
                             .font(.mono(24, weight: .semibold).monospacedDigit())
                         Text(info.currency).font(.mono(11)).foregroundStyle(.secondary)
                         Spacer()
@@ -473,13 +490,14 @@ struct DeepSeekCard: View {
                         }
                     }
                 }
-                Label(b.is_available ? "余额充足，可正常调用" : "余额不足", systemImage: b.is_available ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                Label(b.is_available ? "账户可用" : "账户当前不可用", systemImage: b.is_available ? "checkmark.circle.fill" : "xmark.octagon.fill")
                     .font(.mono(11)).foregroundStyle(.secondary).symbolRenderingMode(.multicolor)
-            } else if let err = settings.deepSeekError {
-                Label(err, systemImage: "exclamationmark.triangle").font(.mono(11.5)).foregroundStyle(.secondary)
-            } else if settings.hasDeepSeekKey {
+                if let time = settings.deepSeekBalanceAt {
+                    Text("更新于 " + time.formatted(date: .abbreviated, time: .shortened)).font(.mono(10)).foregroundStyle(.secondary)
+                }
+            } else if settings.refreshingDeepSeekBalance {
                 ProgressView().controlSize(.small)
-            } else {
+            } else if !settings.hasDeepSeekKey {
                 Text("在设置 › 数据源中填写 DeepSeek API Key 后可查看账户余额。Key 只保存在本机钥匙串。")
                     .font(.mono(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("填写 API Key…") {
@@ -488,12 +506,13 @@ struct DeepSeekCard: View {
                 }
                 .buttonStyle(.glass).controlSize(.small)
             }
+            if let error = settings.deepSeekError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.mono(11.5)).foregroundStyle(.secondary)
+            }
         }
-        .task {
-            guard settings.hasDeepSeekKey, settings.deepSeekBalance == nil, !loading else { return }
-            loading = true
+        .task(id: settings.deepSeekAccountRevision) {
+            guard settings.deepSeekBalance == nil else { return }
             await settings.refreshDeepSeekBalance()
-            loading = false
         }
     }
 }

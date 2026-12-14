@@ -41,7 +41,11 @@ struct OverviewPage: View {
     @ViewBuilder
     private func dashboardRows(_ s: Snapshot, wide: Bool, side: CGFloat) -> some View {
         Group {
-            HomeAllowanceCard { page = .sources }
+            if settings.homeProvider == .antigravity || settings.homeProvider == .deepseek {
+                ServiceCoverageCard(provider: settings.homeProvider) { page = .sources }
+            } else {
+                HomeAllowanceCard { page = .sources }
+            }
             if store.hasLoaded && store.eventCount == 0 {
                 NoDataCard()
             } else {
@@ -66,7 +70,7 @@ struct OverviewPage: View {
                     ContextCard(snapshot: s)
                 }
 
-                if store.vendorFilter == nil || store.vendorFilter == .anthropic {
+                if store.scope == .all || store.vendorFilter == .anthropic {
                     pair(wide: wide, side: side) {
                         CompactionCard(rows: s.compactions)
                     } right: {
@@ -87,12 +91,12 @@ struct OverviewPage: View {
                     Text(provider.label).tag(provider)
                 }
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 158)
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
             .accessibilityLabel("首页主要显示的服务")
-            if store.vendorFilter != settings.homeProvider.vendor {
-                Text("当前筛选 · " + (store.vendorFilter?.label ?? "全部来源"))
+            if store.scope != settings.homeProvider.scope {
+                Text("当前筛选 · " + (store.scope.label))
                     .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
-                Button("仅看 " + settings.homeProvider.label) { store.filter(settings.homeProvider.vendor) }
+                Button("仅看 " + settings.homeProvider.label) { store.selectScope(settings.homeProvider.scope) }
                     .controlSize(.small)
             }
             Spacer(minLength: 4)
@@ -186,7 +190,7 @@ struct LiveStrip: View {
             segmentDivider
             Button(action: goToBudget) {
                 segment("本月 API 等价", monthText, raw: store.scopedMonth.cost) {
-                    if settings.monthlyBudget > 0 && store.vendorFilter == nil && !store.month.amount.entirelyUnpriced {
+                    if settings.monthlyBudget > 0 && store.scope == .all && !store.month.amount.entirelyUnpriced {
                         let fraction = store.month.spent / settings.monthlyBudget
                         MeterBar(fraction: fraction, color: fraction >= 1 ? Palette.critical : Palette.accent)
                             .frame(width: 36)
@@ -198,7 +202,7 @@ struct LiveStrip: View {
 
     private var monthText: String {
         let spent = Fmt.coveredMoney(store.scopedMonth, digits: 0)
-        return settings.monthlyBudget > 0 && store.vendorFilter == nil ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
+        return settings.monthlyBudget > 0 && store.scope == .all ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
     }
 
     private var segmentDivider: some View {
@@ -259,7 +263,7 @@ struct HeroCard: View {
                 Label("累计用量", systemImage: "chart.line.uptrend.xyaxis")
                     .font(.mono(12.5, weight: .semibold))
                 Spacer()
-                Text(snapshot.rangeTitle + " · " + (store.vendorFilter?.label ?? "全部来源"))
+                Text(snapshot.rangeTitle + " · " + (store.scope.label))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
             HStack(alignment: .center, spacing: 16) {
@@ -619,7 +623,7 @@ struct ReadoutCard: View {
                 ReadoutRow(key: hourly ? "小时峰值" : "单日峰值", value: Fmt.tokens(snapshot.peakBucket?.tokens ?? 0))
                 ReadoutRow(key: hourly ? "活跃小时均量" : "活跃日均量", value: Fmt.tokens(t.total / max(1, snapshot.buckets.filter { $0.tokens > 0 }.count)),
                            note: "\(snapshot.activeDays) 天活跃")
-                if store.vendorFilter == nil || store.vendorFilter == .anthropic {
+                if store.scope == .all || store.vendorFilter == .anthropic {
                     ReadoutRow(key: "压缩与后台", value: Fmt.tokens(t.hiddenTokens),
                                note: t.compactions > 0 ? "压缩 \(t.compactions) 次" : "无压缩", color: Palette.series[4])
                     ReadoutRow(key: "API 错误", value: "\(snapshot.errorCount)",

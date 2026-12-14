@@ -90,7 +90,7 @@ struct ProjectStoryView: View {
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text(Fmt.span(interval) + " · " + (store.vendorFilter?.label ?? "全部来源")).font(.caption).foregroundStyle(.secondary)
+            Text(Fmt.span(interval) + " · " + (store.scope.label)).font(.caption).foregroundStyle(.secondary)
             if let days, factsGeneration == store.analysisGeneration {
                 let facts = days.rows[projectID] ?? [:]
                 let dates = facts.keys.sorted()

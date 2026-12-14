@@ -40,7 +40,7 @@ struct ModelSimulationSheet: View {
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text(Fmt.span(timeline.interval) + " · " + (store.vendorFilter?.label ?? "全部来源"))
+            Text(Fmt.span(timeline.interval) + " · " + (store.scope.label))
                 .font(.mono(11)).foregroundStyle(.secondary)
             if models.count < 2 {
                 ContentUnavailableView("需要两个有价格的模型", systemImage: "tag",

@@ -29,6 +29,9 @@ struct PriceRule: Codable, Identifiable, Hashable, Sendable {
     var longCacheWrite12h: Double? = nil
     /// Multiplier outside peak hours (DeepSeek: 0.5). Listed prices are peak prices.
     var offPeakFactor: Double? = nil
+    /// Scheduled change in all token rates; the cutoff uses the timestamp of the request.
+    var rateChangeAt: Date? = nil
+    var rateChangeFactor: Double? = nil
     var note: String = ""
 
     var key: String { pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -116,7 +119,7 @@ private struct PriceRuleIndex: Sendable {
                 containsRules.append((key, rule))
             } else if exact[key] == nil {
                 exact[key] = rule
-                if rule.vendor != .openai { legacyPrefixes.append((key, rule)) }
+                if rule.vendor == .anthropic || rule.vendor == .other { legacyPrefixes.append((key, rule)) }
             }
         }
         legacyPrefixes.sort { $0.key.count > $1.key.count }
@@ -125,6 +128,9 @@ private struct PriceRuleIndex: Sendable {
     func lookup(_ id: String) -> PriceRule? {
         if !exact.isEmpty {
             if let rule = exact[id] { return rule }
+            if id.hasPrefix("models/gemini") || id.hasPrefix("google/gemini") || id.hasPrefix("gemini ") {
+                if let rule = exact[GooglePricing.modelID(id)] { return rule }
+            }
             if let base = PriceRule.snapshotBase(id), let rule = exact[base] { return rule }
         }
         for (key, rule) in legacyPrefixes where id.hasPrefix(key + "-") || id.hasPrefix(key + "@") { return rule }
@@ -189,6 +195,13 @@ struct PriceBook: Sendable {
         return rule.cacheWrite == nil
     }
 
+    private func tokenMultiplier(_ rule: PriceRule, for event: UsageEvent) -> Double {
+        var factor = event.fast ? 2.0 : 1.0
+        if let discount = rule.offPeakFactor, !Self.isDeepSeekPeak(event.date) { factor *= discount }
+        if let change = rule.rateChangeAt, event.date >= change { factor *= rule.rateChangeFactor ?? 1 }
+        return factor
+    }
+
     /// Cost in the display currency, or nil when a required rate is unavailable.
     func cost(_ e: UsageEvent) -> Double? {
         guard let r = rule(for: e.model), !missingOfficialWriteRate(r, event: e) else { return nil }
@@ -207,19 +220,20 @@ struct PriceBook: Sendable {
             amount += Double(e.cacheWrite) * pin
         }
         amount /= 1_000_000
-        if e.fast { amount *= 2 }
-        if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { amount *= f }
+        amount *= tokenMultiplier(r, for: e)
         // Off-peak discounts cover tokens only, not per-search fees.
         return convert(amount, from: r.currency)
-            + convert(Double(e.searches) * Self.searchPrice(r.vendor), from: Self.searchCurrency(r.vendor))
+            + convert(Double(e.searches) * Self.searchPrice(r.vendor, event: e), from: Self.searchCurrency(r.vendor))
     }
 
-    /// Per web search, in the vendor's billing currency (independent of a custom token rule): Anthropic $10 / 1,000 searches, DeepSeek ¥5 / 1,000 requests.
-    /// Web fetch is billed only as tokens.
-    static func searchPrice(_ vendor: Vendor) -> Double {
+    /// Model-triggered DeepSeek search/fetch stopped incurring a per-call fee at 2026-11-18 12:00 Beijing.
+    /// Harness logs the *request* sent to the search model, not a count of successful billable searches.
+    private static let deepSeekSearchChange = Date(timeIntervalSince1970: 1_794_974_400)
+
+    static func searchPrice(_ vendor: Vendor, event: UsageEvent) -> Double {
         switch vendor {
         case .anthropic: 0.01
-        case .deepseek: 0.005
+        case .deepseek: event.client != .harness && event.date < deepSeekSearchChange ? 0.005 : 0
         default: 0
         }
     }
@@ -245,8 +259,7 @@ struct PriceBook: Sendable {
         } else {
             Double(e.cacheWrite) * pin
         }
-        var factor = e.fast ? 2.0 : 1.0
-        if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { factor *= f }
+        let factor = tokenMultiplier(r, for: e)
         let parts: [(CostCategory, Double)] = [
             (.cacheRead, Double(e.cacheRead) * (readRate ?? 0)),
             (.cacheWrite, write),
@@ -255,7 +268,7 @@ struct PriceBook: Sendable {
         ]
         var out = parts.map { CostPart(category: $0.0, amount: convert($0.1 / 1_000_000 * factor, from: r.currency)) }
         if e.searches > 0 {
-            out.append(CostPart(category: .search, amount: convert(Double(e.searches) * Self.searchPrice(r.vendor), from: Self.searchCurrency(r.vendor))))
+            out.append(CostPart(category: .search, amount: convert(Double(e.searches) * Self.searchPrice(r.vendor, event: e), from: Self.searchCurrency(r.vendor))))
         }
         return out
     }
@@ -268,6 +281,7 @@ struct PriceBook: Sendable {
         if e.cacheRead > 0 && r.cacheReadRate(long: long) == nil { out.append("未定价：官方未列出此档缓存读取单价") }
         if missingOfficialWriteRate(r, event: e) { out.append("未定价：官方未列出此档缓存写入单价") }
         if r.offPeakFactor != nil { out.append(Self.isDeepSeekPeak(e.date) ? "高峰价" : "闲时 5 折") }
+        if let change = r.rateChangeAt, e.date >= change { out.append("促销结束后标准价") }
         if e.fast { out.append("快速模式 ×2") }
         if let t = r.longThreshold, e.promptSize > t { out.append("长上下文价（>\(t / 1000)K）") }
         if e.write1h > 0 && r.vendor == .anthropic && (long ? r.longCacheWrite ?? r.cacheWrite : r.cacheWrite) == nil {
@@ -283,8 +297,7 @@ struct PriceBook: Sendable {
         let pin = long ? (r.longInput ?? r.input) : r.input
         guard let pread = r.cacheReadRate(long: long) else { return 0 }
         var amount = Double(e.cacheRead) * max(0, pin - pread) / 1_000_000
-        if e.fast { amount *= 2 }
-        if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { amount *= f }
+        amount *= tokenMultiplier(r, for: e)
         return convert(amount, from: r.currency)
     }
 
@@ -347,6 +360,20 @@ enum Pricing {
         return updated
     }
 
+    private static let legacyDeepSeekFallback = PriceRule(pattern: "deepseek", match: .contains, vendor: .deepseek, currency: .cny,
+        input: 2, output: 8, cacheRead: 0.04, cacheWrite: 2, offPeakFactor: 0.5, note: "未列出的 DeepSeek 模型，按 Flash 估算")
+
+    /// Once per upgrade, retain custom schedules and add newly introduced provider/model IDs.
+    static func migrateProviders(_ saved: [PriceRule]) -> [PriceRule] {
+        var result = saved.filter { !$0.hasSameTerms(as: legacyDeepSeekFallback) }
+        let existing = Set(result.map(\.key))
+        let additions = defaults.filter { $0.vendor == .google || deepSeekAliasIDs.contains($0.key) }
+        result += additions.filter { !existing.contains($0.key) }
+        return result
+    }
+
+    private static let deepSeekAliasIDs: Set<String> = ["deepseek-v4.1-flash-1017", "deepseek-v4-pro-0813", "deepseek-v4-flash-vision-exp"]
+
     /// Official list prices (Anthropic, OpenAI developers pricing page, DeepSeek zh-cn pricing page), checked 2026-10-30.
     static let defaults: [PriceRule] = {
         func a(_ id: String, _ i: Double, _ o: Double, _ r: Double) -> PriceRule {
@@ -392,6 +419,9 @@ enum Pricing {
             d("deepseek-v4-pro", hit: 0.30, miss: 9, out: 27, note: "高峰价；闲时（含周末、法定节假日）5 折"),
             d("deepseek-flash", hit: 0.04, miss: 2, out: 8, note: "高峰价；闲时（含周末、法定节假日）5 折"),
             d("deepseek-v4-flash", hit: 0.04, miss: 2, out: 8, note: "旧别名，按 Flash 计费"),
+            d("deepseek-v4.1-flash-1017", hit: 0.04, miss: 2, out: 8, note: "官方列出的 Flash 模型版本"),
+            d("deepseek-v4-pro-0813", hit: 0.30, miss: 9, out: 27, note: "官方列出的 Pro 模型版本"),
+            d("deepseek-v4-flash-vision-exp", hit: 0.04, miss: 2, out: 8, note: "官方兼容别名，按 Flash 计费"),
             // Family fallbacks for ids not listed above (estimates)
             PriceRule(pattern: "opus", match: .contains, vendor: .anthropic, input: 5, output: 25, cacheRead: 0.5,
                       note: "未列出的 Opus 版本，按同系列估算"),
@@ -399,15 +429,15 @@ enum Pricing {
                       note: "未列出的 Sonnet 版本，按同系列估算"),
             PriceRule(pattern: "haiku", match: .contains, vendor: .anthropic, input: 1, output: 5, cacheRead: 0.1,
                       note: "未列出的 Haiku 版本，按同系列估算"),
-            PriceRule(pattern: "deepseek", match: .contains, vendor: .deepseek, currency: .cny,
-                      input: 2, output: 8, cacheRead: 0.04, cacheWrite: 2, offPeakFactor: 0.5,
-                      note: "未列出的 DeepSeek 模型，按 Flash 估算"),
-        ]
+        ] + GooglePricing.rules
     }()
 
     /// "claude-opus-5-5" -> "Opus 5.5", "gpt-6.1-sol" -> "GPT-6.1 Sol", "deepseek-v4-pro" -> "DeepSeek V4 Pro".
     static func displayName(_ model: String) -> String {
         let m = model.lowercased()
+        if m == "antigravity-unknown" { return "未记录模型（Antigravity）" }
+        if m == "deepseek-unknown" { return "未记录模型（DeepSeek）" }
+        if m.contains("gemini"), let name = GooglePricing.displayName(model) { return name }
         if m == "codex-auto-review" { return "Codex 自动审查" }
         if m.hasPrefix("gpt-") {
             var parts = m.dropFirst(4).split(separator: "-").map(String.init)
