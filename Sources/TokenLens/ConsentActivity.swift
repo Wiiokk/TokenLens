@@ -23,6 +23,8 @@ struct AgentSignal: Codable, Equatable, Sendable, Identifiable {
     let agents: Int
     let observed: Date
     var since: Date
+    var expires: Date? = nil
+    var validThrough: Date { expires ?? observed.addingTimeInterval(ConsentLedger.freshness) }
     var id: String { client.rawValue + "|" + session }
 
     static func decode(_ data: Data, client: Client, now: Date) -> Self? {
@@ -86,7 +88,7 @@ struct ConsentSpan: Codable, Identifiable, Equatable, Sendable {
     let end: Date
     var id: String { signal.id + "|" + String(signal.since.timeIntervalSince1970) }
     // Claude's notification arrives after the prompt opens; the batch/turn may finish after the decision.
-    var measured: Bool { signal.client == .antigravity }
+    var measured: Bool { signal.client == .antigravity || signal.client == .codex }
 }
 
 struct ConsentLedger: Codable, Equatable, Sendable {
@@ -120,7 +122,7 @@ struct ConsentLedger: Codable, Equatable, Sendable {
     }
 
     func live(at now: Date) -> [AgentSignal] {
-        sessions.values.filter { $0.phase != .idle && now >= $0.observed && now.timeIntervalSince($0.observed) < Self.freshness }
+        sessions.values.filter { $0.phase != .idle && now >= $0.observed && now < $0.validThrough }
             .sorted {
                 if ($0.phase == .waiting) != ($1.phase == .waiting) { return $0.phase == .waiting }
                 if $0.since != $1.since { return $0.since < $1.since }
@@ -185,6 +187,27 @@ final class ConsentMonitor {
     @ObservationIgnored private var expiry: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
 
+    @ObservationIgnored private var callbackLedger = ConsentLedger()
+    @ObservationIgnored private var codexRows: [AgentSignal] = []
+    @ObservationIgnored private var codexSpans: [ConsentSpan] = []
+
+    @ObservationIgnored private var permissionRoot: String?
+    @ObservationIgnored private var permissionRows: [AgentSignal] = []
+    func setPermissionRoot(_ root: String?) {
+        guard permissionRoot != root else { return }
+        permissionRoot = root
+        permissionRows = []
+        apply(callbackLedger)
+        load()
+    }
+
+    func replaceCodex(sessions: [AgentSignal], spans: [ConsentSpan]) {
+        guard codexRows != sessions || codexSpans != spans else { return }
+        codexRows = sessions
+        codexSpans = spans
+        apply(callbackLedger)
+    }
+
     func start() {
         guard observer == nil else { return }
         observer = DistributedNotificationCenter.default().addObserver(forName: ConsentLedger.notification, object: nil, queue: .main) { [weak self] _ in
@@ -198,22 +221,32 @@ final class ConsentMonitor {
 
     private func load() {
         generation += 1
-        let expected = generation
+        let expected = generation, root = permissionRoot
         Task {
-            let ledger = await Task.detached(priority: .utility) { (try? ConsentLedger.read()) ?? ConsentLedger() }.value
+            let (ledger, permissions) = await Task.detached(priority: .utility) {
+                let entries = root.flatMap { try? CodexPermissionHook(root: $0).read() } ?? []
+                return ((try? ConsentLedger.read()) ?? ConsentLedger(), entries.map(\.signal))
+            }.value
             guard expected == generation else { return }
+            permissionRows = permissions
             apply(ledger)
         }
     }
 
     func apply(_ ledger: ConsentLedger, at now: Date = .now) {
-        let next = ledger.live(at: now)
+        callbackLedger = ledger
+        var combined = ledger
+        for row in codexRows + permissionRows where now < row.validThrough {
+            if let previous = combined.sessions[row.id], previous.phase == .waiting && previous.since < row.since { continue }
+            combined.sessions[row.id] = row
+        }
+        let next = combined.live(at: now)
         if sessions != next { sessions = next }
-        let recent = ledger.spans.filter { now.timeIntervalSince($0.end) <= ConsentLedger.retention }
+        let recent = (ledger.spans + codexSpans).filter { now.timeIntervalSince($0.end) <= ConsentLedger.retention }.sorted { $0.end < $1.end }
         if spans != recent { spans = recent }
         expiry?.cancel()
-        if observer != nil, let oldest = next.map(\.observed).min() {
-            let delay = max(0, oldest.addingTimeInterval(ConsentLedger.freshness).timeIntervalSince(now))
+        if observer != nil, let earliest = next.map(\.validThrough).min() {
+            let delay = max(0, earliest.timeIntervalSince(now))
             expiry = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(delay + 0.05)) } catch { return }
                 self?.load()
@@ -239,6 +272,7 @@ extension ConsentLedger {
         _ = ledger.apply(signal(.waiting, -450, "demo-gallery", "Gallery", .antigravity))
         _ = ledger.apply(signal(.working, -395, "demo-gallery", "Gallery", .antigravity))
         _ = ledger.apply(signal(.waiting, -80, "demo-orbit", "Orbit Studio", .claudeCode))
+        _ = ledger.apply(signal(.waiting, -110, "3ae6dd19-d520-47dd-a607-c4acdde42a76", "Atlas Studio", .codex))
         return ledger
     }
 }

@@ -61,6 +61,8 @@ struct LedgerIndex: Sendable {
     /// Explicit allowlist. Raw prompts, tool arguments and response excerpts are read on demand.
     private struct Entry: Codable {
         // Reparse old entries in place so a retained immutable transcript gains its new billing fields.
+        var quotaSchema: Int? = 2
+        var quotaWork: [CodexWorkReceipt]?
         var billingSchema = 1
         let identity: LedgerFileIdentity
         let modified: Date
@@ -85,6 +87,7 @@ struct LedgerIndex: Sendable {
             modified = p.modified; offset = p.offset; revision = p.revision
             events = p.events.map(Row.init); fallback = p.fallback.map(Row.init)
             hasRecords = p.hasRecords; titles = p.titles; promptRanges = p.promptRanges
+            quotaWork = p.quotaWork.isEmpty ? nil : p.quotaWork
             codex = p.codex
             execution = p.execution; compactions = p.compactions; costStates = p.costStates
             errors = p.errors; limitHits = p.limitHits; quota = p.quotaHistory
@@ -93,10 +96,12 @@ struct LedgerIndex: Sendable {
 
         func restore(path: String) -> FileParse {
             var p = FileParse(modified: modified, size: Int(identity.bytes))
+            p.quotaSchemaCurrent = quotaSchema == 2
             p.indexIdentity = identity; p.fromIndex = true
             p.revision = revision; p.offset = offset
             p.events = events.map { $0.restore(path, identity: identity) }; p.fallback = fallback.map { $0.restore(path, identity: identity) }
             p.hasRecords = hasRecords; p.titles = titles; p.promptRanges = promptRanges
+            p.quotaWork = quotaWork ?? []
             p.codex = codex
             p.execution = execution; p.executionFingerprint = execution.fingerprint
             p.compactions = compactions; p.costStates = costStates; p.errors = errors
@@ -111,7 +116,8 @@ struct LedgerIndex: Sendable {
         let payload = data.dropFirst(32)
         guard SHA256.hash(data: payload).elementsEqual(data.prefix(32)),
               let entry = try? JSONDecoder().decode(Entry.self, from: payload),
-              entry.billingSchema == 1, identity == nil || identity == entry.identity else { return nil }
+              entry.billingSchema == 1, identity == nil || kind != .codex || entry.quotaSchema == 2,
+              identity == nil || identity == entry.identity else { return nil }
         return entry.restore(path: path)
     }
 

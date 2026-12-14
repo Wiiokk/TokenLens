@@ -26,6 +26,8 @@ enum ExplorationDiagnostics {
                     client = .antigravity
                     model = i % 24 == 6 ? "claude-sonnet-4-6" : "gemini-4-argon"
                     session = AntigravityFiles.ledgerSession("demo-gallery")
+                case 1:
+                    session = "3ae6dd19-d520-47dd-a607-c4acdde42a76"
                 case 0:
                     session = "demo-orbit"
                 case 8, 9:
@@ -50,6 +52,7 @@ enum ExplorationDiagnostics {
                 model: model, vendor: Vendor.detect(model: model), client: client,
                 input: prompt - cached, output: 400 + (i * 71) % 2200, write5m: 0, write1h: 0,
                 cacheRead: cached, fast: false)
+            if session == "3ae6dd19-d520-47dd-a607-c4acdde42a76" { e.project = "Atlas Studio" }
             if session == "demo-orbit" { e.project = "Orbit Studio" }
             if client == .antigravity { e.project = "Gallery" }
             e.recordID = "demo-response-\(i)"

@@ -8,7 +8,7 @@ extension Fmt {
 }
 
 /// A product label names the reported stream. It cannot prove a billing relationship.
-struct ReportedQuota: Identifiable, Sendable, Codable {
+struct ReportedQuota: Identifiable, Sendable, Codable, Equatable {
     let id: String
     let label: String
     let snapshot: CodexQuota
@@ -22,45 +22,64 @@ struct ReportedQuota: Identifiable, Sendable, Codable {
     }
 }
 
-/// Menu bar quota readout. Unknown/expired limits are never rendered as zero usage.
+/// A single meter and calibration label are shared by the dashboard and menu bar.
 struct CodexQuotaGauge: View {
     let window: CodexQuota.Window
     let now: Date
+    var measuredAt: Date?
+    var estimate: CodexQuotaEstimate?
+    var compact = false
 
     private var expired: Bool { window.expired(at: now) }
+    private var remaining: Double { estimate?.remaining ?? window.remainingPercent }
     private var color: Color {
-        expired ? .secondary : window.fraction >= 0.9 ? Palette.critical
-            : window.fraction >= 0.7 ? Palette.warning : Vendor.openai.color
+        expired ? .secondary : remaining <= 10 ? Palette.critical
+            : remaining <= 30 ? Palette.warning : Vendor.openai.color
+    }
+    private var amount: String {
+        guard !expired else { return "待更新" }
+        return (estimate == nil ? "" : "≈") + Fmt.percent(remaining / 100, digits: estimate == nil ? (remaining.rounded() == remaining ? 0 : 1) : 1)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(window.label).font(.mono(10, weight: .semibold))
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                RollingNumber(expired ? "—" : Fmt.percent(window.fraction, digits: 0), value: expired ? nil : window.fraction)
-                    .font(.mono(24, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(expired ? Color.secondary : Color.primary)
-                Text(expired ? "等待新读数" : "已用")
-                    .font(.mono(11)).foregroundStyle(.secondary)
-                Spacer(minLength: 4)
+        VStack(alignment: .leading, spacing: compact ? 3 : 5) {
+            if !compact { Text(window.label).font(.mono(10, weight: .semibold)) }
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if compact { Text(window.label).font(.mono(10.5, weight: .semibold)) }
+                RollingNumber(amount, value: expired ? nil : remaining)
+                    .font(.mono(compact ? 17 : 23, weight: .semibold)).monospacedDigit()
+                if !expired {
+                    Text(estimate == nil ? "实测剩余" : "估余")
+                        .font(.mono(9.5, weight: .medium)).foregroundStyle(estimate == nil ? Color.secondary : color)
+                }
             }
-            if !expired {
-                RollingNumber("剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0), value: window.remainingPercent)
-                    .font(.mono(10, weight: .medium)).foregroundStyle(color)
+            MeterBar(fraction: expired ? 0 : remaining / 100, color: color, height: compact ? 3 : 4)
+                .frame(maxWidth: compact ? 192 : .infinity)
+                .opacity(expired ? 0.4 : 1).accessibilityHidden(true)
+            if let measuredAt {
+                let timestamp = measuredAt.formatted(.dateTime.hour().minute().second())
+                if let estimate {
+                    let actual = Fmt.percent(window.remainingPercent / 100, digits: window.remainingPercent.rounded() == window.remainingPercent ? 0 : 1)
+                    Text("上次实测 " + actual + " · " + timestamp)
+                        .font(.mono(9)).foregroundStyle(.secondary)
+                        .help("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard))
+                    if abs(estimate.anchor.timeIntervalSince(measuredAt)) >= 1 {
+                        Text("校准 " + estimate.anchor.formatted(.dateTime.hour().minute().second()))
+                            .font(.mono(9)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("实测 " + timestamp).font(.mono(9)).foregroundStyle(.secondary)
+                        .help(measuredAt.formatted(date: .abbreviated, time: .standard))
+                }
             }
-            MeterBar(fraction: expired ? 0 : window.fraction, color: color, height: 4)
-                .opacity(expired ? 0.4 : 1)
-                .accessibilityLabel(window.label)
-                .accessibilityValue(expired ? "已过重置时间，等待更新" : "已用 \(window.usedPercent)%")
             if let reset = window.resetsAt {
-                Text(expired ? "已过重置时间 · 上次已用 \(Fmt.percent(window.fraction, digits: 0))"
-                     : "重置 " + Fmt.quotaResetText(reset))
-                    .font(.mono(9.5)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(expired ? "已重置 · 等待新读数" : "重置 " + Fmt.quotaResetText(reset))
+                    .font(.mono(9)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("未返回重置时间").font(.mono(10)).foregroundStyle(.secondary)
+                Text("未返回重置时间").font(.mono(9)).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

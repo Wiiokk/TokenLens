@@ -1,0 +1,76 @@
+import Foundation
+import Testing
+@testable import TokenLens
+
+struct QuotaInspectionTests {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func reading(_ offset: Int, used: Double, reset: Int = 12_000) -> QuotaReading {
+        QuotaReading(source: "/fixture", account: "a", window: "primary", minutes: 300,
+                     date: start.addingTimeInterval(Double(offset)), used: used, reset: start.addingTimeInterval(Double(reset)))
+    }
+
+    @Test func inspectorPreservesResetsAndGapsAndNavigatesFullResolution() {
+        let interval = DateInterval(start: start, duration: 30_000)
+        let rows = [reading(0, used: 22), reading(10, used: 24), reading(20, used: 24),
+                    reading(30, used: 2, reset: 18_000), reading(4_200, used: 5, reset: 18_000),
+                    reading(4_210, used: 3, reset: 18_000)]
+        let series = QuotaSeries(rows.reversed(), interval: interval)
+        #expect(series.trace.map(\.run) == [0, 0, 0, 1, 2, 3])
+        #expect(series.nearest(to: nil) == rows.last)
+        #expect(series.nearest(to: start.addingTimeInterval(15)) == rows[1])
+        #expect(series.adjacent(to: start, forward: false) == rows.first)
+        #expect(series.adjacent(to: nil, forward: false) == rows[4])
+        #expect(series.adjacent(to: rows.last?.date, forward: true) == rows.last)
+        let empty = QuotaSeries([], interval: interval)
+        #expect(empty.adjacent(to: start, forward: true) == nil)
+        let many = (0..<8000).map { reading($0, used: $0 == 4_010 ? 99 : 12) }
+        let dense = QuotaSeries(many, interval: interval)
+        #expect(dense.trace.count <= 1600 && dense.trace.contains { $0.reading.used == 99 })
+        #expect(dense.adjacent(to: many[4000].date, forward: true) == many[4001])
+    }
+
+    @Test func activityUsesHourBucketsInTheDayViewAndExcludesTheEndBoundary() throws {
+        let hour = try #require(Calendar.current.dateInterval(of: .hour, for: start)?.start)
+        let interval = DateInterval(start: hour.addingTimeInterval(60), duration: 3_630)
+        let offsets: [Double] = [0, 60, 3599, 3600, 3690]
+        let rows = offsets.map { UsageTests().event(at: hour.addingTimeInterval($0)) }
+        let hourly = QuotaHistoryData.build(readings: [], events: rows, interval: interval, vendor: .openai, hourly: true)
+        #expect(hourly.activity.map(\.date) == [hour, hour.addingTimeInterval(3600)])
+        #expect(hourly.activity.map(\.requests) == [2, 1])
+        let daily = QuotaHistoryData.build(readings: [], events: rows, interval: interval, vendor: .openai)
+        #expect(daily.activity.reduce(0) { $0 + $1.requests } == 3)
+        #expect(daily.activity.allSatisfy { $0.date == Calendar.current.startOfDay(for: $0.date) })
+    }
+
+    @Test func concurrentResetSecondsShareOneMarkerWithoutDriftingTogether() {
+        let rows = [12_000, 12_001, 12_002, 12_004].enumerated().map { index, reset in
+            var sample = reading(index, used: Double(index), reset: reset)
+            sample.poolID = "codex"
+            return sample
+        }
+        let series = QuotaSeries(rows, interval: DateInterval(start: start, duration: 20_000))
+        #expect(series.trace.map(\.run) == [0, 0, 0, 1])
+        #expect(series.resets == [start.addingTimeInterval(12_000), start.addingTimeInterval(12_004)])
+    }
+
+    @Test func noticesIgnoreOldEpisodesAndRetractedWaitsCanStartAgain() {
+        let id = "F01607CD-9388-4095-9F9B-AEFB7907D037"
+        var state = ConsentNoticeState(startedAt: start)
+        func signal(_ offset: Int) -> AgentSignal {
+            let t = start.addingTimeInterval(Double(offset))
+            return AgentSignal(client: .codex, session: id, project: "", phase: .waiting, agents: 0, observed: t, since: t)
+        }
+        #expect(state.update([signal(-35)], enabled: true).new.isEmpty)
+        _ = state.update([], enabled: true)
+        let wait = signal(1)
+        #expect(state.update([wait], enabled: true).new.count == 1)
+        #expect(state.update([wait], enabled: true).new.isEmpty)
+        #expect(state.update([], enabled: true).removed == [ConsentNoticeState.identifier(wait)])
+        #expect(state.update([signal(5)], enabled: true).new.count == 1)
+        #expect(state.update([signal(5)], enabled: false).removed.count == 1)
+        #expect(wait.destination.codexURL?.absoluteString == "codex://threads/" + id.lowercased())
+        #expect(ConsentSession(client: .codex, session: "../" + id).codexURL == nil)
+        #expect(ConsentSession(client: .claudeCode, session: id).codexURL == nil)
+    }
+}

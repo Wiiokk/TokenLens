@@ -6,16 +6,42 @@ struct CodexQuotaLog: Sendable {
     let root: String
     private var accounts: [String: [String: CodexQuota]] = [:]
     private var windows = Set<QuotaReading>()
+    var work = CodexWorkLedger()
+    private(set) var historyDigest = 0
+    private let recentSince = Date.now.addingTimeInterval(-48 * 3600)
+    private var recentWindows: [QuotaReading] = []
+    var latestSamples: [CodexQuota] { accounts.values.flatMap { $0.values } }
+    private(set) var lastUsage: [String: Date] = [:]
+
+    private(set) var recentFiles: [(path: String, modified: Date)] = []
+
+    mutating func observeFile(_ path: String, modified: Date) {
+        guard path.hasSuffix(".jsonl"), modified > recentSince,
+              recentFiles.count < 6 || modified > recentFiles.last!.modified else { return }
+        recentFiles.append((path, modified))
+        recentFiles.sort { $0.modified > $1.modified }
+        if recentFiles.count > 6 { recentFiles.removeLast() }
+    }
+
+    mutating func recordUsage(account: String?, at date: Date?) {
+        guard let account, let date else { return }
+        lastUsage[account] = max(lastUsage[account] ?? .distantPast, date)
+    }
 
     init(root: String) { self.root = root }
 
-    mutating func add(_ quota: CodexQuota) {
+    mutating func add(_ quota: CodexQuota, history: Bool = true) {
         let account = quota.accountKey ?? ""
         let pool = quota.poolID
         if accounts[account]?[pool].map({ $0.observedAt <= quota.observedAt }) ?? true {
             accounts[account, default: [:]][pool] = quota
         }
-        for reading in QuotaReading.points(quota, root: root, pool: pool) { windows.insert(reading) }
+        if history {
+            for reading in QuotaReading.points(quota, root: root, pool: pool) where windows.insert(reading).inserted {
+                historyDigest ^= reading.hashValue
+                if reading.date >= recentSince { recentWindows.append(reading) }
+            }
+        }
     }
 
     /// Without a direct identity, prefer the most recent general pool in this directory.
@@ -50,21 +76,29 @@ struct CodexQuotaLog: Sendable {
         ReportedQuota(id: quota.poolID, label: CodexAccountLimits.displayName(quota.poolID), snapshot: quota)
     }
 
-    func history(direct samples: [CodexAccountLimits]) -> [QuotaReading] {
+    func history(direct samples: [CodexAccountLimits], since: Date = .distantPast, extra: [CodexQuota] = []) -> [QuotaReading] {
         let direct = samples.last
         if let direct, direct.root != root { return [] }
-        let anchor = direct == nil ? logAnchor : nil
+        var merged = self
+        for quota in extra { merged.add(quota, history: false) }
+        let anchor = direct == nil ? merged.logAnchor : nil
         let account = direct == nil ? anchor?.accountKey : direct?.accountKey
         // With no account identity we cannot join independent local and RPC observations.
-        let logged = direct != nil && account == nil ? [] : windows.filter {
-            $0.account == account && (account != nil || $0.poolID == anchor?.poolID)
+        func accepts(_ row: QuotaReading) -> Bool {
+            row.date >= since && row.account == account && (account != nil || row.poolID == anchor?.poolID)
         }
-        var rows = Set(logged)
+        var rows = Set<QuotaReading>()
+        if direct == nil || account != nil {
+            rows = since >= recentSince ? Set(recentWindows.filter(accepts)) : windows.filter(accepts)
+            for sample in extra where sample.observedAt >= since && sample.accountKey == account {
+                for row in QuotaReading.points(sample, root: root, pool: sample.poolID) where accepts(row) { rows.insert(row) }
+            }
+        }
         // Keep a direct measurement on an exact-time collision with a local copy.
         let snapshots = account == nil ? Array(samples.suffix(1)) : samples
         var directKeys = Set<QuotaReading.Identity>()
         var directRows: [QuotaReading] = []
-        for sample in snapshots where sample.root == root && sample.accountKey == account {
+        for sample in snapshots where sample.root == root && sample.accountKey == account && sample.observedAt >= since {
             for bucket in sample.buckets {
                 for row in QuotaReading.points(bucket.snapshot, root: root, pool: bucket.id, label: bucket.label, direct: true) {
                     if directKeys.insert(row.identity).inserted { directRows.append(row) }

@@ -43,15 +43,6 @@ struct QuotaReading: Hashable, Sendable, Codable {
         }
     }
 
-    static func example(now: Date) -> [Self] {
-        (0..<32).flatMap { i in
-            let t = now.addingTimeInterval(Double(i - 31) * 7200)
-            return [Self(source: "Codex 演示", account: "demo", window: "primary", minutes: 300,
-                         date: t, used: Double(10 + (i % 3) * 29), reset: t.addingTimeInterval(Double(3 - i % 3) * 7200)),
-                    Self(source: "Codex 演示", account: "demo", window: "secondary", minutes: 10080,
-                         date: t, used: Double(10 + i * 2), reset: now.addingTimeInterval(86400))]
-        }
-    }
 }
 
 struct QuotaActivity: Identifiable, Sendable {
@@ -67,18 +58,25 @@ struct QuotaHistoryData: Sendable {
     var series: [String: [String: QuotaSeries]] = [:]
     var latestSource: String?
 
-    static func build(readings: [QuotaReading], events: [UsageEvent], interval: DateInterval, vendor: Vendor) -> Self {
+    static func build(readings: [QuotaReading], events: some Collection<UsageEvent>, interval: DateInterval,
+                      vendor: Vendor, hourly: Bool = false) -> Self {
         let observations = readings.filter { $0.date >= interval.start && $0.date < interval.end }
-        var days: [Date: QuotaActivity] = [:]
-        for event in events where event.vendor == vendor && event.kind == .request && ((vendor == .anthropic && event.client == .claudeCode) || (vendor == .openai && event.client == .codex)) &&
-            event.date >= interval.start && event.date < interval.end {
-            let day = Calendar.current.startOfDay(for: event.date)
-            days[day, default: QuotaActivity(date: day)].projects[event.project, default: 0] += 1
+        let client: Client = vendor == .openai ? .codex : .claudeCode
+        let calendar = Calendar.current
+        var buckets: [Date: QuotaActivity] = [:]
+        for (index, event) in events.enumerated() {
+            if index.isMultiple(of: 512) && Task.isCancelled { return Self() }
+            guard event.vendor == vendor, event.client == client, event.kind == .request,
+                  event.date >= interval.start && event.date < interval.end else { continue }
+            let start = hourly ? calendar.dateInterval(of: .hour, for: event.date)?.start ?? event.date
+                               : calendar.startOfDay(for: event.date)
+            buckets[start, default: QuotaActivity(date: start)].projects[event.project, default: 0] += 1
         }
+        if Task.isCancelled { return Self() }
         let series = Dictionary(grouping: observations, by: \.scope).mapValues { source in
             Dictionary(grouping: source, by: \.windowKey).mapValues { QuotaSeries($0, interval: interval) }
         }
-        return Self(readings: observations, activity: days.values.sorted { $0.date < $1.date }, series: series,
+        return Self(readings: observations, activity: buckets.values.sorted { $0.date < $1.date }, series: series,
                     latestSource: observations.max { $0.date < $1.date }?.scope)
     }
 }
@@ -86,31 +84,71 @@ struct QuotaHistoryData: Sendable {
 /// Prepared off the main thread so scrubbing never sorts or downsamples the ledger.
 struct QuotaSeries: Sendable {
     let points: [QuotaReading]
-    let plot: [QuotaReading]
     let resets: [Date]
+    let trace: [TraceSample]
+    let label: String?
+
+    struct TraceSample: Identifiable, Sendable {
+        let id: Int
+        let run: Int
+        let reading: QuotaReading
+    }
 
     init(_ readings: [QuotaReading], interval: DateInterval) {
-        points = readings.sorted { $0.date < $1.date }
-        resets = Set(points.compactMap(\.reset).filter { $0 >= interval.start && $0 <= interval.end }).sorted()
-        if points.count <= 1600 { plot = points; return }
-        let bins = Dictionary(grouping: points) { Int($0.date.timeIntervalSince(interval.start) / max(interval.duration, 1) * 400) }
-        plot = bins.keys.sorted().flatMap { key -> [QuotaReading] in
-            let p = bins[key]!
-            return Array(Set([p.first!, p.last!, p.min { $0.used < $1.used }!, p.max { $0.used < $1.used }!]))
-                .sorted { $0.date < $1.date }
+        let sorted = readings.sorted { $0.date < $1.date }
+        points = sorted
+        label = (sorted.last(where: { $0.poolName != nil }) ?? sorted.last)?.label
+        let codex = sorted.first?.poolID != nil
+        func sameReset(_ date: Date?, _ anchor: Date?) -> Bool {
+            date == anchor || (codex && CodexQuota.Window.sameReset(date, anchor))
+        }
+        let reportedResets = Set(sorted.compactMap(\.reset).filter { $0 >= interval.start && $0 <= interval.end })
+        resets = reportedResets.sorted().reduce(into: []) { dates, next in
+            if !sameReset(next, dates.last) { dates.append(next) }
+        }
+
+        // Preserve discontinuities even if their neighboring samples are later omitted from the drawing.
+        var run = 0
+        var resetAnchor = sorted.first?.reset
+        let samples = sorted.indices.map { i in
+            if i > 0 {
+                let previous = sorted[i - 1], next = sorted[i]
+                let gapLimit = min(3600, Double(next.minutes ?? 240) * 15)
+                let newCycle = !sameReset(next.reset, resetAnchor)
+                if newCycle { resetAnchor = next.reset }
+                if newCycle || next.used < previous.used
+                    || next.date.timeIntervalSince(previous.date) > gapLimit { run += 1 }
+            }
+            return TraceSample(id: i, run: run, reading: sorted[i])
+        }
+        if sorted.count <= 1600 {
+            trace = samples
+        } else {
+            let bins = Dictionary(grouping: samples) {
+                Int($0.reading.date.timeIntervalSince(interval.start) / max(interval.duration, 1) * 400)
+            }
+            trace = bins.keys.sorted().flatMap { key -> [TraceSample] in
+                guard let group = bins[key], let first = group.first, let last = group.last,
+                      let low = group.min(by: { $0.reading.used < $1.reading.used }),
+                      let high = group.max(by: { $0.reading.used < $1.reading.used }) else { return [] }
+                return Set([first.id, last.id, low.id, high.id]).sorted().map { samples[$0] }
+            }
         }
     }
 
     func nearest(to date: Date?) -> QuotaReading? {
         guard let date else { return points.last }
-        var lo = 0, hi = points.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if points[mid].date < date { lo = mid + 1 } else { hi = mid }
-        }
-        if lo == 0 { return points.first }
-        if lo == points.count { return points.last }
-        return date.timeIntervalSince(points[lo-1].date) <= points[lo].date.timeIntervalSince(date) ? points[lo-1] : points[lo]
+        let index = points.partitioningIndex { $0.date >= date }
+        if index == 0 { return points.first }
+        if index == points.count { return points.last }
+        return date.timeIntervalSince(points[index - 1].date) <= points[index].date.timeIntervalSince(date)
+            ? points[index - 1] : points[index]
+    }
+
+    func adjacent(to date: Date?, forward: Bool) -> QuotaReading? {
+        guard !points.isEmpty, let date = date ?? points.last?.date else { return nil }
+        let index = forward ? points.partitioningIndex { $0.date > date } : points.partitioningIndex { $0.date >= date } - 1
+        return points[min(max(0, index), points.count - 1)]
     }
 }
 

@@ -146,7 +146,8 @@ struct SessionTimelineView: View {
         .padding(20).frame(width: 900, height: 640)
         .task(id: taskID) {
             let scope = taskID
-            async let executionResult = activitySession == nil ? store.executionSnapshot(for: sessionID, fullSession: fullSession) : ExecutionSnapshot()
+            async let executionResult = store.executionSnapshot(for: sessionID, fullSession: fullSession,
+                                                                 alertClient: activitySession?.client)
             let result = await store.timeline(for: sessionID, fullSession: fullSession, client: activitySession?.client)
             guard !Task.isCancelled else { return }
             let rows = await Task.detached(priority: .userInitiated) { TimelinePlotRows(result) }.value
@@ -206,6 +207,7 @@ struct SessionTimelineView: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
                 if let activitySession {
+                    CodexThreadButton(destination: activitySession)
                     if let signal = store.activeAgents.first(where: { $0.destination == activitySession }) {
                         Label(signal.phase.label, systemImage: signal.phase == .waiting ? "hand.raised.fill" : "terminal")
                             .font(.mono(11)).foregroundStyle(signal.phase == .waiting ? Palette.warning : .secondary)

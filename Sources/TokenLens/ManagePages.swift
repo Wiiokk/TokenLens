@@ -268,6 +268,7 @@ struct SourceCard: View {
                 GridRow { label("最近活动"); Text(source.latest?.formatted(.relative(presentation: .named)) ?? "—").font(.mono(11.5)) }
             }
             if source.client == .codex, source.enabled {
+                CodexPermissionSetupRow(settings: store.settings)
                 if store.reportedQuotas.isEmpty {
                     Text("额度快照暂无，使用 Codex 后自动读取").font(.mono(10.5)).foregroundStyle(.secondary)
                 }

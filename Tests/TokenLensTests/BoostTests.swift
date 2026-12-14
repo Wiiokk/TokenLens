@@ -304,5 +304,7 @@ struct BoostTests {
         #expect(series.index(at: 100, width: 300) == 1 && series.index(at: 300, width: 300) == 2)
         #expect(series.index(at: -1, width: 300) == nil && series.index(at: 1, width: 0) == nil)
         #expect(CumulativeSeries([]).index(at: 0, width: 200) == nil)
+        let days = (0..<11).map { Bucket(date: start.addingTimeInterval(Double($0) * 86400)) }
+        #expect(CumulativeSeries(days).axisTicks == [0.5, 3.5, 6.5, 10.5])
     }
 }

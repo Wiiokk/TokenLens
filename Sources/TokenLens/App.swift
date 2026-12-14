@@ -10,6 +10,10 @@ struct Entry {
             ClaudeCacheReplay.capture(passthrough: args[1] == "--claude-cache-tap")
             return
         }
+        if args.count == 3, args[1] == "--codex-consent-hook" {
+            CodexPermissionHook.capture(key: args[2])
+            return
+        }
         if args.count == 2, args[1] == "--claude-consent-hook" {
             let now = Date.now
             if let data = try? ConsentLedger.readPayload(from: .standardInput) {
@@ -278,6 +282,7 @@ struct MenuBarPanel: View {
     var onOpen: (() -> Void)? = nil
     var onSettings: (() -> Void)? = nil
     var onSession: ((ConsentSession) -> Void)? = nil
+    @ViewState private var selectedQuotaPool = ""
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.openWindow) private var openWindow
@@ -346,6 +351,11 @@ struct MenuBarPanel: View {
                 Button(store.isLoading ? "正在读取记录…" : "刷新本机记录") { Task { await store.reload() } }
                     .keyboardShortcut("r").disabled(store.isLoading)
                     .help("重新扫描本机日志，不会主动请求新的服务端额度")
+                if settings.homeProvider == .chatgpt, settings.codexEnabled {
+                    Button(store.readingAccountLimits ? "正在核对账户额度…" : "核对账户额度") {
+                        Task { await store.refreshAccountLimits() }
+                    }.disabled(store.readingAccountLimits || store.isDemo)
+                }
                 Button("设置…") {
                     if let onSettings { onSettings() } else { NSApp.activate(); openSettings() }
                 }.keyboardShortcut(",")
@@ -444,17 +454,25 @@ struct MenuBarPanel: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             VStack(alignment: .leading, spacing: 7) {
                 let reports = store.reportedQuotas
-                if settings.codexEnabled, !reports.isEmpty {
-                    ForEach(reports) { report in
-                        sectionTitle(report.title, trailing: report.snapshot.planLabel)
-                        HStack(alignment: .top, spacing: 14) {
-                            ForEach(report.snapshot.windows) { window in
-                                CodexQuotaGauge(window: window, now: context.date)
-                            }
+                if settings.codexEnabled, let report = reports.first(where: { $0.id == selectedQuotaPool }) ?? reports.first {
+                    if reports.count > 1 {
+                        HStack {
+                            Picker("额度池", selection: Binding(get: { report.id }, set: { selectedQuotaPool = $0 })) {
+                                ForEach(reports) { Text($0.title).tag($0.id) }
+                            }.labelsHidden().controlSize(.small).fixedSize()
+                            Spacer()
+                            Text(report.snapshot.planLabel).font(.mono(10)).foregroundStyle(.secondary)
                         }
-                        Text((report.snapshot.windows.isEmpty ? "未返回有效窗口 · " : "") + report.note(at: context.date))
-                            .font(.mono(9.5)).foregroundStyle(.secondary)
+                    } else {
+                        sectionTitle(report.title, trailing: report.snapshot.planLabel)
                     }
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(report.snapshot.windows) { window in
+                            CodexQuotaOutlook(report: report, window: window, now: context.date)
+                        }
+                    }
+                    Text((report.snapshot.windows.isEmpty ? "未返回有效窗口 · " : "") + report.note(at: context.date))
+                        .font(.mono(9.5)).foregroundStyle(.secondary)
                 } else {
                     Text(settings.codexEnabled ? "暂无额度快照 · 使用 Codex 后自动更新" : "Codex 数据源已停用")
                         .font(.mono(10)).foregroundStyle(.secondary)

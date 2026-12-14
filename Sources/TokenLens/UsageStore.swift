@@ -372,13 +372,28 @@ final class UsageStore {
     @ObservationIgnored private var forceIndexRebuild = false
     private(set) var antigravityQuota: AntigravityQuota?
     private var quotaLog = CodexQuotaLog(root: "")
+    private(set) var codexQuotaRevision = 0
+    @ObservationIgnored private var liveQuota: [CodexQuotaTail.Update] = []
+    private var liveQuotaIndex = CodexQuotaLog(root: "")
+    @ObservationIgnored private var quotaSubscriptionRoot: String?
+    @ObservationIgnored private var quotaPhysicalRoot: BoostTail.Root?
+    @ObservationIgnored private var quotaTail = CodexQuotaTail()
+    @ObservationIgnored private var quotaFileWatch: BoostFileWatch?
+    @ObservationIgnored private var quotaPending: [String] = []
+    @ObservationIgnored private var quotaLostWorkAt: Date?
+    @ObservationIgnored private var quotaWorker: Task<Void, Never>?
+    @ObservationIgnored private var quotaReadingsTask: (root: String, task: Task<[QuotaReading], Never>)?
+    @ObservationIgnored private var quotaWorkTask: (root: String, account: String, task: Task<[CodexQuotaWork], Never>)?
+    @ObservationIgnored private var quotaPolicy = CodexQuotaRefreshPolicy()
+    @ObservationIgnored private var quotaWarm = false
+    @ObservationIgnored private var quotaJournalReady = false
     private var directQuotaSamples: [CodexAccountLimits] = []
     @ObservationIgnored private var restoredQuotaRoot: String?
     @ObservationIgnored private var quotaPathCache: (setting: String, root: String)?
     private(set) var readingAccountLimits = false
     private var accountLimitFailure: (root: String, message: String)?
 
-    private var quotaRoot: String {
+    var quotaRoot: String {
         let path = settings.codexPath
         if let cached = quotaPathCache, cached.setting == path { return cached.root }
         let root = SourceLocator.resolved(path)
@@ -396,45 +411,117 @@ final class UsageStore {
         return direct
     }
 
+    private var activeQuotaLog: CodexQuotaLog {
+        quotaLog.root == quotaRoot ? quotaLog : CodexQuotaLog(root: quotaRoot)
+    }
+
     var reportedQuotas: [ReportedQuota] {
         guard settings.codexEnabled else { return [] }
-        let direct = currentAccountLimits
-        guard quotaLog.root == quotaRoot else { return direct?.buckets ?? [] }
-        return quotaLog.reports(direct: direct)
+        var log = activeQuotaLog
+        if liveQuotaIndex.root == quotaRoot {
+            for sample in liveQuotaIndex.latestSamples { log.add(sample, history: false) }
+        }
+        return log.reports(direct: currentAccountLimits)
+    }
+
+    func codexLocalUsageAt(for report: ReportedQuota) -> Date? {
+        guard settings.codexEnabled, report.id == "codex", let account = report.snapshot.accountKey,
+              reportedQuotas.allSatisfy({ $0.id == "codex" || $0.id == "chatgpt" }) else { return nil }
+        return [activeQuotaLog.lastUsage[account], liveQuotaIndex.root == quotaRoot ? liveQuotaIndex.lastUsage[account] : nil]
+            .compactMap { $0 }.max()
+    }
+
+    func codexQuotaWork(for report: ReportedQuota) async -> [CodexQuotaWork] {
+        guard settings.codexEnabled, quotaLostWorkAt == nil, report.id == "codex", let account = report.snapshot.accountKey,
+              reportedQuotas.contains(where: { $0.id == report.id && $0.snapshot.accountKey == account }) else { return [] }
+        let revision = codexQuotaRevision, root = quotaRoot
+        if let cached = quotaWorkTask, cached.account == account, cached.root == root {
+            let result = await cached.task.value
+            return revision == codexQuotaRevision && root == quotaRoot ? result : []
+        }
+        let base = activeQuotaLog.work, updates = quotaSubscriptionRoot == quotaRoot ? liveQuota : []
+        for update in updates where update.requiredPrefix > 0 && (update.account == nil || update.account == account) {
+            guard update.covered(by: quotaPhysicalRoot?.cachedFile(update.path, in: cache), through: update.requiredPrefix) else { return [] }
+        }
+        let single = reportedQuotas.allSatisfy { $0.id == "codex" || $0.id == "chatgpt" }
+        let task = Task.detached(priority: .utility) {
+            base.history(account: account, adding: updates.flatMap(\.work), allowProvisional: single, now: .now)
+        }
+        quotaWorkTask = (root, account, task)
+        let result = await task.value
+        return revision == codexQuotaRevision && root == quotaRoot ? result : []
+    }
+
+    /// Forecast views share one background read per revision; the full historical chart has its own date range.
+    func codexQuotaReadings() async -> [QuotaReading] {
+        guard settings.codexEnabled else { return [] }
+        let revision = codexQuotaRevision, root = quotaRoot
+        let cached = quotaReadingsTask.flatMap { $0.root == root ? $0.task : nil }
+        let task = cached ?? quotaHistoryTask(since: Date.now.addingTimeInterval(-48 * 3600))
+        quotaReadingsTask = (root, task)
+        let rows = await task.value
+        return revision == codexQuotaRevision && root == quotaRoot ? rows : []
+    }
+
+    private func quotaHistoryTask(since: Date) -> Task<[QuotaReading], Never> {
+        let base = activeQuotaLog, updates = quotaSubscriptionRoot == quotaRoot ? liveQuota : []
+        let direct = currentAccountLimits == nil ? [] : directQuotaSamples
+        return Task.detached(priority: .utility) {
+            base.history(direct: direct, since: since, extra: updates.flatMap(\.samples))
+        }
+    }
+
+    private func quotaChanged() {
+        quotaReadingsTask?.task.cancel()
+        quotaReadingsTask = nil
+        quotaWorkTask?.task.cancel()
+        quotaWorkTask = nil
+        codexQuotaRevision &+= 1
     }
 
     private func restoreQuotaJournal() {
         guard settings.codexEnabled, !demo else { return }
-        let root = quotaRoot
+        let root = quotaRoot, reader = quotaTail
         guard restoredQuotaRoot != root else { return }
         restoredQuotaRoot = root
         Task {
             let samples = await Task.detached(priority: .utility) { try? CodexQuotaJournal.standard.read(root) }.value
-            guard quotaRoot == root, let samples else { return }
+            guard settings.codexEnabled, quotaRoot == root, quotaTail === reader else { return }
+            quotaJournalReady = true
+            defer { requestAutomaticQuota() }
+            guard let samples else { return }
             if let current = currentAccountLimits, (samples.last?.observedAt ?? .distantPast) < current.observedAt { return }
             directQuotaSamples = samples
+            quotaChanged()
         }
     }
 
     func refreshAccountLimits() async {
         guard settings.codexEnabled, !readingAccountLimits, !demo else { return }
-        let root = quotaRoot
+        let root = quotaRoot, reader = quotaTail
         readingAccountLimits = true
         accountLimitFailure = nil
-        defer { readingAccountLimits = false }
+        quotaPolicy.started(at: .now)
+        defer {
+            readingAccountLimits = false
+            if reader !== quotaTail { requestAutomaticQuota() }
+        }
         do {
             let (result, saved) = try await Task.detached(priority: .userInitiated) {
                 let result = try CodexAccountLimits.read(root: root)
                 return (result, try? CodexQuotaJournal.standard.append(result))
             }.value
-            guard settings.codexEnabled, root == quotaRoot else { return }
+            guard settings.codexEnabled, root == quotaRoot, reader === quotaTail else { return }
+            quotaPolicy.finished(success: true, at: .now)
             if let saved { directQuotaSamples = saved }
             else {
                 directQuotaSamples = directQuotaSamples.filter { $0.root == root } + [result]
                 accountLimitFailure = (root, "已读取当前额度，本机历史保存失败")
             }
+            quotaChanged()
         } catch {
-            if settings.codexEnabled && root == quotaRoot {
+            if settings.codexEnabled && root == quotaRoot && reader === quotaTail {
+                quotaPolicy.finished(success: false, at: .now)
                 accountLimitFailure = (root, (error as? LimitReadError)?.errorDescription ?? "无法启动 Codex 或读取响应")
             }
         }
@@ -492,6 +579,9 @@ final class UsageStore {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var timerInterval = -1
     @ObservationIgnored private var lastConfig: LoadConfig?
+    @ObservationIgnored var codexWaitRoot: String?
+    @ObservationIgnored var codexWaitFeed: CodexWaitFeed?
+    @ObservationIgnored var codexWaitVersion = 0
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var reloadPending = false
     @ObservationIgnored private var boostPending = false
@@ -533,9 +623,32 @@ final class UsageStore {
             compactions = fixture.compactions
             detectedPlan = .pro
             quotaLog = CodexQuotaLog(root: quotaRoot)
-            quotaLog.add(CodexQuota(observedAt: .now, planType: "pro", windows: [
-                .init(id: "primary", usedPercent: 36, minutes: 300, resetsAt: .now.addingTimeInterval(7200)),
-                .init(id: "secondary", usedPercent: 58, minutes: 10080, resetsAt: .now.addingTimeInterval(260000))]))
+            let end = Date.now.addingTimeInterval(-90)
+            // Earlier cycles give the history chart honest gaps and resets; the last readings are shared with the dashboard.
+            for hours in stride(from: 72, through: 4, by: -1) {
+                let observed = end.addingTimeInterval(Double(-hours * 3600))
+                let shortEnd = observed.addingTimeInterval(Double((hours + 1) % 5 + 1) * 3600)
+                quotaLog.add(CodexQuota(observedAt: observed, planType: "pro", windows: [
+                    .init(id: "primary", usedPercent: Double(6 + 14 * (4 - (hours + 1) % 5)), minutes: 300, resetsAt: shortEnd),
+                    .init(id: "secondary", usedPercent: Double(7 + (72 - hours) * 2 / 3), minutes: 10080, resetsAt: end.addingTimeInterval(260000))
+                ], accountKey: "demo"))
+            }
+            for i in 0...8 {
+                let observed = end.addingTimeInterval(Double(i - 8) * 600)
+                quotaLog.add(CodexQuota(observedAt: observed, planType: "pro", windows: [
+                    .init(id: "primary", usedPercent: Double(12 + i * 3), minutes: 300, resetsAt: end.addingTimeInterval(7200)),
+                    .init(id: "secondary", usedPercent: Double(54 + i / 2), minutes: 10080, resetsAt: end.addingTimeInterval(260000))
+                ], accountKey: "demo"))
+            }
+            for i in 1...24 {
+                let date = end.addingTimeInterval(Double(i - 24) * 200)
+                let work = CodexQuotaWork(id: "demo-q-\(i)", date: date, tokens: 100_000, model: "gpt-demo")
+                quotaLog.work.add(CodexWorkReceipt(account: "demo", work: work, status: .confirmed, observed: date))
+            }
+            let last = end.addingTimeInterval(45)
+            quotaLog.work.add(CodexWorkReceipt(account: "demo",
+                work: .init(id: "demo-q-latest", date: last, tokens: 120_000, model: "gpt-demo"),
+                status: .confirmed, observed: last))
             eventCount = events.count
             (modelOrder, modelRank, presentVendors) = Self.modelOrder(for: events)
             hasLoaded = true
@@ -543,6 +656,7 @@ final class UsageStore {
             Task { await rebuildNow() }
             return
         }
+        configureQuotaSubscription()
         restoreQuotaJournal()
         Task {
             await reload()
@@ -561,6 +675,7 @@ final class UsageStore {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.requestReload()
+                self?.requestAutomaticQuota()
                 await self?.settings.refreshOnlinePricesIfStale()
                 await self?.account.refresh()
             }
@@ -587,6 +702,10 @@ final class UsageStore {
         let cal = Calendar.current
         guard hasLoaded, previous != .distantPast, appliedRevision == revision,
               !cal.isDate(previous, equalTo: now, toGranularity: .minute) else { return }
+        if !demo, NSApp?.isActive == true,
+           reportedQuotas.contains(where: { $0.snapshot.windows.contains { $0.resetsAt.map { $0 > previous && $0 <= now } ?? false } }) {
+            requestAutomaticQuota()
+        }
         guard cal.isDate(previous, inSameDayAs: now), now > previous else {
             await rebuildNow(at: now)
             return
@@ -703,7 +822,9 @@ final class UsageStore {
     }
 
     private func settingsChanged() {
+        configureQuotaSubscription()
         restoreQuotaJournal()
+        requestAutomaticQuota()
         if selectedHomeProvider != settings.homeProvider {
             selectedHomeProvider = settings.homeProvider
             scope = selectedHomeProvider.scope
@@ -724,10 +845,134 @@ final class UsageStore {
         }
     }
 
+    private func requestAutomaticQuota(otherAccountActive: Bool = false) {
+        let recheckAccount = otherAccountActive && (currentAccountLimits.map { Date.now.timeIntervalSince($0.observedAt) >= 300 } ?? false)
+        guard !demo, settings.codexEnabled, settings.autoRefreshCodexQuota, quotaWarm, quotaJournalReady, !readingAccountLimits,
+              quotaPolicy.shouldRead(reports: reportedQuotas, at: .now, recheckAccount: recheckAccount) else { return }
+        let root = quotaRoot
+        Task { [weak self] in
+            guard let self, settings.autoRefreshCodexQuota, root == quotaRoot,
+                  quotaPolicy.shouldRead(reports: reportedQuotas, at: .now, recheckAccount: recheckAccount) else { return }
+            await refreshAccountLimits()
+        }
+    }
+
+    private func configureQuotaSubscription() {
+        guard !demo else { return }
+        let root = settings.codexEnabled ? quotaRoot : nil
+        guard root != quotaSubscriptionRoot else { return }
+        quotaWorker?.cancel()
+        quotaWorker = nil
+        quotaPending.removeAll()
+        quotaLostWorkAt = nil
+        liveQuota.removeAll()
+        liveQuotaIndex = CodexQuotaLog(root: root ?? "")
+        quotaFileWatch = nil
+        quotaTail = CodexQuotaTail()
+        quotaSubscriptionRoot = root
+        quotaPhysicalRoot = root.map { BoostTail.Root(path: $0, client: .codex) }
+        restoredQuotaRoot = nil
+        quotaWarm = false
+        quotaJournalReady = false
+        quotaPolicy = CodexQuotaRefreshPolicy()
+        quotaChanged()
+        guard let root else { return }
+        let reader = quotaTail
+        quotaFileWatch = BoostFileWatch { [weak self] paths in
+            Task { @MainActor in
+                guard let self, self.quotaTail === reader else { return }
+                self.updateCodexWaitFiles(paths)
+                self.receiveQuotaWrites(paths)
+            }
+        }
+        Task { [weak self] in
+            let paths = await reader.recentPaths(root: root)
+            guard let self, quotaTail === reader else { return }
+            quotaFileWatch?.track(paths)
+            let updates = await reader.read(paths, root: root)
+            guard quotaTail === reader else { return }
+            quotaWarm = true
+            applyLiveQuota(updates)
+            requestAutomaticQuota()
+        }
+    }
+
+    private func receiveQuotaWrites(_ paths: [String]) {
+        guard let root = quotaSubscriptionRoot, let source = quotaPhysicalRoot else { return }
+        let files = paths.compactMap { CodexQuotaTail.physical($0, under: source) }
+        guard !files.isEmpty else { return }
+        for path in files where !quotaPending.contains(path) { quotaPending.append(path) }
+        if quotaPending.count > 64 {
+            quotaPending = Array(quotaPending.suffix(64))
+            quotaLostWorkAt = .now
+            quotaChanged()
+            requestReload()
+        }
+        guard quotaWorker == nil else { return }
+        let reader = quotaTail
+        quotaWorker = Task { [weak self] in
+            guard let self else { return }
+            while !quotaPending.isEmpty && !Task.isCancelled {
+                let batch = Array(quotaPending.prefix(8))
+                quotaPending.removeFirst(batch.count)
+                let updates = await reader.read(batch, root: root)
+                guard quotaTail === reader, !Task.isCancelled else { return }
+                applyLiveQuota(updates)
+            }
+            if quotaTail === reader { quotaWorker = nil }
+        }
+    }
+
+    private func applyLiveQuota(_ updates: [CodexQuotaTail.Update]) {
+        var changed = false, activity = false, otherAccountActive = false
+        for update in updates {
+            if update.restarted {
+                liveQuota.removeAll { $0.path == update.path }
+                changed = true
+            }
+            if update.recentActivity {
+                activity = true
+                if let active = currentAccountLimits?.accountKey, let account = update.account, active != account { otherAccountActive = true }
+            }
+            guard !update.samples.isEmpty || !update.work.isEmpty || update.usage != nil || update.requiredPrefix > 0 else { continue }
+            if let previous = liveQuota.last(where: { $0.path == update.path }), previous.usage == update.usage && update.samples.isEmpty && update.work.isEmpty && update.requiredPrefix == 0 { continue }
+            liveQuota.append(update)
+            if liveQuota.count > 192 {
+                let evicted = liveQuota.removeFirst()
+                if !evicted.covered(by: quotaPhysicalRoot?.cachedFile(evicted.path, in: cache), through: evicted.offset) {
+                    quotaLostWorkAt = .now
+                    requestReload()
+                }
+            }
+            changed = true
+        }
+        if changed { updateLiveQuotaIndex(); quotaChanged() }
+        if activity { requestAutomaticQuota(otherAccountActive: otherAccountActive) }
+    }
+
+    private func updateLiveQuotaIndex() {
+        var index = CodexQuotaLog(root: quotaSubscriptionRoot ?? "")
+        for update in liveQuota {
+            index.recordUsage(account: update.account, at: update.usage)
+            for sample in update.samples { index.add(sample, history: false) }
+        }
+        liveQuotaIndex = index
+    }
+
     private func startWatching() {
+        configureQuotaSubscription()
+        startCodexWaitMonitoring()
         watchedPaths = loadConfig.watchedPaths
-        watcher = DirectoryWatcher(paths: watchedPaths) { [weak self] _ in
-            Task { @MainActor in self?.requestReload() }
+        watcher = DirectoryWatcher(paths: watchedPaths, latency: 0.35, fileEvents: true) { [weak self] paths in
+            Task { @MainActor in
+                guard let self else { return }
+                if let root = self.quotaPhysicalRoot {
+                    self.quotaFileWatch?.track(paths.compactMap { CodexQuotaTail.physical($0, under: root) })
+                }
+                self.receiveQuotaWrites(paths)
+                self.updateCodexWaitFiles(paths)
+                self.requestReload()
+            }
         }
     }
 
@@ -802,37 +1047,59 @@ final class UsageStore {
             UsageLoader.load(config: config, cache: previousCache, index: index, mode: force ? .rebuild : .refresh)
         }.value
         guard config == loadConfig else { reloadPending = true; isCheckingCachedLedger = false; return }
-        await applyLoad(result, at: .now, config: config, configChanged: configChanged && !isCheckingCachedLedger)
+        await applyLoad(result, at: .now, config: config, configChanged: configChanged && !isCheckingCachedLedger, scanStarted: started)
         if config == loadConfig { boost.reconcile(events, scannedFrom: started) }
         isCheckingCachedLedger = false
         scanMillis = Int(Date().timeIntervalSince(started) * 1000)
         StartupTrace.mark("ready")
     }
 
-    func quotaHistory(for provider: HomeProvider, interval: DateInterval) async -> QuotaHistoryData {
+    func quotaHistory(for provider: HomeProvider, interval: DateInterval, hourly: Bool = false) async -> QuotaHistoryData {
         guard let vendor = provider.vendor, provider == .claude || provider == .chatgpt else { return QuotaHistoryData() }
-        let root = quotaRoot
-        let log = quotaLog.root == root ? quotaLog : CodexQuotaLog(root: root)
-        let samples = currentAccountLimits == nil ? [] : directQuotaSamples
+        let chatReadings = provider == .chatgpt && settings.codexEnabled ? quotaHistoryTask(since: interval.start) : nil
         let history = provider == .claude ? QuotaReading.claude(planSamples) : []
-        let records = events, demo = self.demo, enabled = settings.codexEnabled
-        return await Task.detached(priority: .userInitiated) {
+        let records = events, demo = self.demo
+        let worker = Task.detached(priority: .userInitiated) {
             let readings: [QuotaReading]
             if provider == .chatgpt {
-                readings = demo ? QuotaReading.example(now: interval.end) : enabled ? log.history(direct: samples) : []
+                readings = await chatReadings?.value ?? []
             } else {
                 readings = demo ? history : history + WebQuotaHistory.observations(in: interval)
             }
-            return QuotaHistoryData.build(readings: readings, events: records, interval: interval, vendor: vendor)
-        }.value
+            guard !Task.isCancelled else { return QuotaHistoryData() }
+            let first = records.partitioningIndex { $0.date >= interval.start }
+            let end = records.partitioningIndex { $0.date >= interval.end }
+            return QuotaHistoryData.build(readings: readings, events: records[first..<end],
+                                          interval: interval, vendor: vendor, hourly: hourly)
+        }
+        return await withTaskCancellationHandler { await worker.value } onCancel: {
+            chatReadings?.cancel()
+            worker.cancel()
+        }
     }
 
-    private func applyLoad(_ result: LoadResult, at date: Date, config: LoadConfig, configChanged: Bool) async {
+    private func applyLoad(_ result: LoadResult, at date: Date, config: LoadConfig, configChanged: Bool, scanStarted: Date? = nil) async {
         cache = result.cache
+        restoreCodexWaitFiles()
         sources = result.sources
         antigravityQuota = settings.antigravityEnabled ? AntigravityQuota.load(root: settings.antigravityPath) : nil
         lastUpdated = date
+        let previous = quotaLog
+        let pendingCount = liveQuota.count
+        liveQuota.removeAll { update in
+            update.covered(by: quotaPhysicalRoot?.cachedFile(update.path, in: result.cache), through: update.offset)
+        }
+        let workRecovered = quotaLostWorkAt.map { loss in scanStarted.map { $0 >= loss } ?? false } ?? false
+        if workRecovered { quotaLostWorkAt = nil }
+        if pendingCount != liveQuota.count { updateLiveQuotaIndex() }
         quotaLog = result.quotaLog
+        if quotaSubscriptionRoot == quotaLog.root, let physical = quotaPhysicalRoot {
+            let paths = quotaLog.recentFiles.compactMap { CodexQuotaTail.physical($0.path, under: physical) }
+            quotaFileWatch?.track(paths)
+        }
+        if workRecovered || previous.root != quotaLog.root || previous.historyDigest != quotaLog.historyDigest
+            || previous.lastUsage != quotaLog.lastUsage || previous.work.digest != quotaLog.work.digest || pendingCount != liveQuota.count
+            || previous.reports(direct: currentAccountLimits) != quotaLog.reports(direct: currentAccountLimits) { quotaChanged() }
         planSamples = result.planSamples
         // A folder that didn't exist may have appeared: watch it directly from now on.
         if loadConfig.watchedPaths != watchedPaths { startWatching() }
@@ -1167,7 +1434,17 @@ final class UsageStore {
         }
     }
 
-    func executionSnapshot(for sessionID: String, fullSession: Bool = false) async -> ExecutionSnapshot {
+    func executionSnapshot(for sessionID: String, fullSession: Bool = false, alertClient: Client? = nil) async -> ExecutionSnapshot {
+        if let alertClient {
+            guard alertClient == .codex else { return ExecutionSnapshot() }
+            let marks = executionLedger.compactions
+            // The alert timeline only draws compaction marks. It can belong to a different dashboard scope.
+            return await Self.background {
+                var snapshot = ExecutionSnapshot()
+                snapshot.compactions = marks.values.filter { $0.threadID == sessionID }.sorted { $0.date < $1.date }
+                return snapshot
+            }
+        }
         guard let input = analysisInput else { return ExecutionSnapshot() }
         if !fullSession, executionGeneration == analysisGeneration {
             let cached = execution

@@ -13,6 +13,7 @@ final class MenuBarController: NSObject {
     private var installed = false
     private var motionDisabled = false
     private let statusRoll = StatusTitleRoll()
+    private let notices: ConsentNotifications?
     private var showingWaitIcon = false
     private var lastMode: MenuBarMode?
     private var lastTheme: ThemeMode?
@@ -21,6 +22,7 @@ final class MenuBarController: NSObject {
     init(store: UsageStore, settings: AppSettings) {
         self.store = store
         self.settings = settings
+        notices = store.isDemo ? nil : ConsentNotifications()
         super.init()
         item.autosaveName = "TokenLensStatusItem"
         if let button = item.button {
@@ -46,6 +48,7 @@ final class MenuBarController: NSObject {
         if motionDisabled { statusRoll.finish() }
         guard !installed else { return }
         installed = true
+        notices?.openSession = { [weak self] destination in self?.navigate { openSession(destination) } }
         let content = MenuBarPanel(onOpen: { [weak self] in
             self?.navigate(openDashboard)
         }, onSettings: { [weak self] in
@@ -85,6 +88,7 @@ final class MenuBarController: NSObject {
         withObservationTracking {
             let mode = settings.menuBarMode
             let waiting = store.waitingAgents
+            notices?.update(waiting, enabled: settings.consentNotificationsEnabled)
             let label = waiting.count > 1 ? "等待确认 · " + String(waiting.count) : waiting.first.map {
                 $0.displayName.count <= 12 ? $0.displayName + " 等你确认" : "等你确认"
             }

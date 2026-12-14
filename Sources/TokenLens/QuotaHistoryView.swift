@@ -9,25 +9,56 @@ struct QuotaHistoryView: View {
     @ViewState private var history: QuotaHistoryData?
     @ViewState private var source = ""
     @ViewState private var window = ""
-    @ViewState private var cursor: Date?
+    @ViewState private var hovered: Date?
+    @ViewState private var pinned: Date?
+    @FocusState private var chartFocused: Bool
+    private var cursor: Date? { pinned ?? hovered }
     @ViewState private var interval = DateInterval()
+    @ViewState private var loadedScope: HistoryScope?
+
+    private struct HistoryScope: Equatable {
+        let provider: HomeProvider
+        let days: Int
+        let root: String
+        let account: String?
+        let enabled: Bool
+    }
+    private struct Revision: Equatable {
+        let scope: HistoryScope
+        let ledger: Int
+        let quota: Int
+        let official: Date?
+    }
+
+    private var historyScope: HistoryScope {
+        let codex = provider == .chatgpt
+        return .init(provider: provider, days: days, root: codex ? store.quotaRoot : "",
+                     account: codex ? store.reportedQuotas.first?.snapshot.accountKey : nil,
+                     enabled: codex ? store.settings.codexEnabled : store.settings.claudeEnabled)
+    }
 
     private func range(endingAt end: Date) -> DateInterval {
-        let start = Calendar.current.date(byAdding: .day, value: 1-days, to: Calendar.current.startOfDay(for: end))!
+        if days == 1 { return DateInterval(start: end.addingTimeInterval(-86400), end: end) }
+        let start = Calendar.current.date(byAdding: .day, value: 1 - days, to: Calendar.current.startOfDay(for: end))!
         return DateInterval(start: start, end: end)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            HStack {
-                Label((provider == .chatgpt ? "OpenAI" : provider.label) + " 额度时间线", systemImage: "gauge.with.dots.needle.33percent").font(.title3.weight(.semibold))
+            HStack(spacing: 12) {
+                Label((provider == .chatgpt ? "ChatGPT / Codex" : provider.label) + " 额度时间线", systemImage: "gauge.with.dots.needle.33percent").font(.title3.weight(.semibold))
                 Spacer()
                 Picker("时间范围", selection: $days) {
-                    Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90)
-                }.pickerStyle(.segmented).frame(width: 165)
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Text("24 小时").tag(1); Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .fixedSize()
             }
-            if let history {
+            if let history, loadedScope == historyScope {
                 if history.readings.isEmpty {
                     ContentUnavailableView("当前时段没有额度快照", systemImage: "clock",
                                            description: Text("选择更长的时段，或在数据源检查本地记录。"))
@@ -37,10 +68,19 @@ struct QuotaHistoryView: View {
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .padding(20).frame(width: 716, height: 492)
-        .task(id: "\(days)|\(store.currentAccountLimits?.observedAt.timeIntervalSince1970 ?? 0)|\(store.settings.codexPath)|\(store.settings.codexEnabled)|\(store.analysisGeneration)|\(store.lastUpdated?.timeIntervalSince1970 ?? 0)|\(store.account.usage?.fetchedAt.timeIntervalSince1970 ?? 0)") {
+        .onChange(of: historyScope) {
+            clearSelection()
+            source = ""
+            window = ""
+        }
+        .task(id: Revision(scope: historyScope, ledger: store.analysisGeneration,
+                           quota: provider == .chatgpt ? store.codexQuotaRevision : 0,
+                           official: provider == .claude ? store.account.usage?.fetchedAt : nil)) {
+            let requested = historyScope
             let range = range(endingAt: .now)
-            let result = await store.quotaHistory(for: provider, interval: range)
-            guard !Task.isCancelled else { return }
+            let result = await store.quotaHistory(for: provider, interval: range, hourly: days == 1)
+            guard !Task.isCancelled, requested == historyScope else { return }
+            loadedScope = requested
             interval = range
             history = result
         }
@@ -68,14 +108,19 @@ struct QuotaHistoryView: View {
         let domain = interval.start...interval.end
         let resets = series?.resets ?? []
         HStack {
-            Picker("来源", selection: Binding(get: { currentSource }, set: { source = $0; cursor = nil })) {
-                ForEach(sources, id: \.self) { key in
-                    if let r = data.series[key]?.values.first?.points.first { Text(sourceLabel(r)).tag(key) }
-                }
-            }.fixedSize()
-            Picker("额度窗口", selection: Binding(get: { currentWindow }, set: { window = $0; cursor = nil })) {
+            if sources.count > 1 {
+                Picker("来源", selection: Binding(get: { currentSource }, set: { source = $0; clearSelection() })) {
+                    ForEach(sources, id: \.self) { key in
+                        if let r = data.series[key]?.values.first?.points.first { Text(sourceLabel(r)).tag(key) }
+                    }
+                }.fixedSize()
+            } else if let r = series?.points.last {
+                Label(r.account == nil ? "账户未知" : "当前账户", systemImage: "person.crop.circle")
+                    .font(.caption).foregroundStyle(.secondary).help(sourceLabel(r))
+            }
+            Picker("额度窗口", selection: Binding(get: { currentWindow }, set: { window = $0; clearSelection() })) {
                 ForEach(windows, id: \.self) { key in
-                    if let points = byWindow[key]?.points, let r = points.last(where: { $0.poolName != nil }) ?? points.first { Text(r.label).tag(key) }
+                    if let label = byWindow[key]?.label { Text(label).tag(key) }
                 }
             }.fixedSize()
             Spacer()
@@ -85,18 +130,32 @@ struct QuotaHistoryView: View {
             RollingNumber(selected.map { Fmt.percent($0.used / 100, digits: 1) } ?? "—", value: selected?.used).font(.mono(27, weight: .semibold))
             Text("已用").font(.caption).foregroundStyle(.secondary)
             Spacer()
+            if pinned != nil {
+                Button { clearSelection() } label: { Label("回到最新", systemImage: "pin.slash") }
+                    .controlSize(.small)
+            }
             if let selected { Text((selected.poolID == nil ? "" : selected.direct == true ? "账户直读 · " : "本机快照 · ") + Fmt.stamp(selected.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
         }
         Chart {
-            ForEach(series?.plot ?? [], id: \.self) { r in
+            ForEach(series?.trace ?? []) { sample in
+                let r = sample.reading
+                LineMark(x: .value("观测", r.date), y: .value("已用 %", r.used),
+                         series: .value("连续观测", sample.run))
+                    .interpolationMethod(.stepEnd)
+                    .lineStyle(StrokeStyle(lineWidth: 1.4))
+                    .foregroundStyle(Palette.accent.opacity(0.65))
                 PointMark(x: .value("观测", r.date), y: .value("已用 %", r.used))
-                    .symbolSize(13).foregroundStyle(Palette.accent.opacity(0.8))
+                    .symbolSize(10).foregroundStyle(Palette.accent)
             }
             ForEach(resets, id: \.self) { d in
                 RuleMark(x: .value("重置", d)).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
                     .foregroundStyle(Palette.series(6).opacity(0.75))
             }
             if let selected {
+                if cursor != nil {
+                    RuleMark(x: .value("所选观测", selected.date))
+                        .foregroundStyle(Color.secondary.opacity(0.5)).lineStyle(StrokeStyle(lineWidth: 1))
+                }
                 PointMark(x: .value("选中", selected.date), y: .value("已用 %", selected.used))
                     .symbolSize(45).foregroundStyle(Palette.accent)
             }
@@ -105,40 +164,124 @@ struct QuotaHistoryView: View {
             AxisGridLine().foregroundStyle(.secondary.opacity(0.16))
             AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%").frame(width: 38, alignment: .trailing) }
         } }
-        .chartXScale(domain: domain).chartXSelection(value: $cursor)
+        .chartYScale(domain: 0...100)
+        .chartXScale(domain: domain)
+        .chartXAxis { timeAxis }
+        .chartOverlay { proxy in inspector(proxy, series: series) }
         .frame(height: 145)
+        .focusable().focused($chartFocused)
+        .onKeyPress(.leftArrow) { move(series, forward: false) }
+        .onKeyPress(.rightArrow) { move(series, forward: true) }
+        .onKeyPress(.escape) {
+            guard pinned != nil else { return .ignored }
+            clearSelection()
+            return .handled
+        }
+        .accessibilityLabel("额度观测，左右键查看相邻读数")
+
         HStack {
-            Label("点为实际快照", systemImage: "circle.fill").foregroundStyle(Palette.accent)
-            if !resets.isEmpty { Label("虚线为重置", systemImage: "line.diagonal").foregroundStyle(Palette.series(6)) }
+            Label("实测", systemImage: "circle.fill").foregroundStyle(Palette.accent)
+            if !resets.isEmpty { Label("预定重置", systemImage: "line.diagonal").foregroundStyle(Palette.series(6)) }
             Spacer()
+            if cursor == nil { Text("悬停查看 · 点击固定") }
             if let reset = selected?.reset { Text("窗口重置 " + Fmt.stamp(reset)) }
         }.font(.caption).foregroundStyle(.secondary)
         Divider()
         Text(provider == .chatgpt ? "同期本机项目活动 · 全部 Codex 账户" : "同期本机项目活动").font(.subheadline.weight(.semibold))
+        let activityUnit: Calendar.Component = days == 1 ? .hour : .day
         Chart(data.activity) { a in
-            BarMark(x: .value("日期", a.date, unit: .day), y: .value("请求", a.requests), width: .ratio(0.62))
-                .foregroundStyle(Palette.series(2).opacity(0.72))
+            if let bucket = Calendar.current.dateInterval(of: activityUnit, for: a.date),
+               let visible = bucket.intersection(with: interval), visible.duration > 0 {
+                let inset = visible.duration * 0.12
+                RectangleMark(xStart: .value("开始", visible.start.addingTimeInterval(inset)),
+                              xEnd: .value("结束", visible.end.addingTimeInterval(-inset)),
+                              yStart: .value("请求", 0), yEnd: .value("请求", a.requests))
+                    .foregroundStyle(Palette.series(2).opacity(0.72))
+            }
         }
         .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 2)) { v in
             AxisGridLine(); AxisValueLabel { Text(Fmt.compact(v.as(Double.self) ?? 0)).frame(width: 38, alignment: .trailing) }
         } }
-        .chartXScale(domain: domain).chartXSelection(value: $cursor)
+        .chartXScale(domain: domain)
+        .chartXAxis { timeAxis }
+        .chartOverlay { proxy in inspector(proxy, series: nil) }
         .frame(height: 63)
-        let day = cursor ?? selected?.date ?? interval.end
-        let activity = data.activity.first { Calendar.current.isDate($0.date, inSameDayAs: day) }
-        let projects = activity?.projects.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(3)
-        Text(day.formatted(.dateTime.month().day()) + " · " +
-             (projects?.map { $0.key + " " + String($0.value) + " 次" }.joined(separator: "  ·  ").nonEmpty ?? "暂无已记录请求"))
-            .lineLimit(1).truncationMode(.tail).font(.caption).foregroundStyle(.secondary)
+        let date = cursor ?? selected?.date ?? interval.end
+        let activity = data.activity.first { Calendar.current.isDate($0.date, equalTo: date, toGranularity: activityUnit) }
+        let projects = (activity?.projects ?? [:]).sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(3)
+        HStack(spacing: 8) {
+            Text(date, format: days == 1 ? .dateTime.month().day().hour() : .dateTime.month().day()).fixedSize()
+            if projects.isEmpty { Text("暂无已记录请求") }
+            ForEach(projects, id: \.key) { project in
+                Text("·").accessibilityHidden(true)
+                HStack(spacing: 3) {
+                    Text(project.key).lineLimit(1).truncationMode(.middle)
+                    Text("\(project.value) 次").fixedSize()
+                }
+                .help(project.key + " · \(project.value) 次")
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var timeAxis: some AxisContent {
+        AxisMarks(values: .automatic(desiredCount: 4)) { value in
+            if let date = value.as(Date.self) {
+                let position = date.timeIntervalSince(interval.start) / max(1, interval.duration)
+                let anchor: UnitPoint = position > 0.92 ? .topTrailing : position < 0.08 ? .topLeading : .top
+                AxisGridLine()
+                AxisValueLabel(centered: false, anchor: anchor) {
+                    Text(date, format: days == 1 ? .dateTime.hour() : .dateTime.month(.defaultDigits).day())
+                        .monospacedDigit()
+                }
+            }
+        }
+    }
+
+    private func clearSelection() {
+        hovered = nil
+        pinned = nil
+    }
+
+    private func move(_ series: QuotaSeries?, forward: Bool) -> KeyPress.Result {
+        guard let next = series?.adjacent(to: series?.nearest(to: cursor)?.date, forward: forward) else { return .ignored }
+        pinned = next.date
+        return .handled
+    }
+
+    /// Resolve the pointer inside the plot, excluding axis labels and chart padding.
+    private func inspector(_ proxy: ChartProxy, series: QuotaSeries?) -> some View {
+        GeometryReader { geometry in
+            if let anchor = proxy.plotFrame {
+                let plot = geometry[anchor]
+                Color.clear.contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        guard pinned == nil else { return }
+                        var next: Date?
+                        if case let .active(point) = phase, plot.contains(point),
+                           let date: Date = proxy.value(atX: point.x - plot.minX) {
+                            next = series?.nearest(to: date)?.date ?? date
+                        }
+                        if next != hovered { hovered = next }
+                    }
+                    .onTapGesture { point in
+                        guard plot.contains(point), let date: Date = proxy.value(atX: point.x - plot.minX) else { return }
+                        let selected = series?.nearest(to: date)?.date ?? date
+                        let sameBucket = series == nil && pinned.map {
+                            Calendar.current.isDate($0, equalTo: date, toGranularity: days == 1 ? .hour : .day)
+                        } == true
+                        pinned = pinned == selected || sameBucket ? nil : selected
+                        hovered = pinned == nil ? nil : selected
+                        chartFocused = true
+                    }
+            }
+        }
     }
 
     private func sourceLabel(_ r: QuotaReading) -> String {
+        if store.isDemo { return "演示账户" }
         let name = URL(fileURLWithPath: r.source).lastPathComponent
         let origin = r.source.hasPrefix("/") ? name + " " + String(LedgerIndex.key(r.source).prefix(4)) : name
         return origin + (r.account.map { " · " + String($0.prefix(6)) } ?? " · 账户未知")
     }
-}
-
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
 }

@@ -79,7 +79,7 @@ struct ConsentHookSetup: View {
 
 extension UsageStore {
     func acceptsActivity(_ client: Client) -> Bool {
-        (client == .antigravity && settings.antigravityEnabled) || (client == .claudeCode && settings.claudeEnabled)
+        (client == .codex && settings.codexEnabled) || (client == .antigravity && settings.antigravityEnabled) || (client == .claudeCode && settings.claudeEnabled)
     }
 
     var activeAgents: [AgentSignal] { consent.sessions.filter { acceptsActivity($0.client) } }
@@ -98,15 +98,20 @@ struct ConsentList: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(sessions) { agent in
-                            Button { openSession(agent.destination) } label: {
-                                sessionRow(agent)
+                            HStack(spacing: 6) {
+                                Button { openSession(agent.destination) } label: {
+                                    sessionRow(agent)
+                                }
+                                .buttonStyle(.plain)
+                                .onKeyPress(.return) {
+                                    openSession(agent.destination)
+                                    return .handled
+                                }
+                                .accessibilityHint("打开此会话的记录")
+                                if agent.client == .codex {
+                                    CodexThreadButton(destination: agent.destination, compact: true)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .onKeyPress(.return) {
-                                openSession(agent.destination)
-                                return .handled
-                            }
-                            .accessibilityHint("打开此会话的记录")
                         }
                     }
                 }.frame(height: CGFloat(min(4, sessions.count)) * 38)
@@ -195,7 +200,7 @@ struct ConsentScoreCard: View {
                         }
                     }.frame(height: 5).accessibilityHidden(true)
                     Text((span.measured ? "" : "至回报 ") + (elapsed < 60 ? "\(Int(elapsed.rounded())) 秒" : Fmt.shortDuration(elapsed))).font(.mono(10)).frame(minWidth: 82, alignment: .trailing)
-                }.help(span.measured ? "Antigravity 两次状态回调之间的等待区间" : "从权限通知到工具批次或会话回报，可能包含工具执行时间。")
+                }.help(span.signal.client == .codex ? "从 Codex 发出请求到收到回复或结束的记录区间。" : span.measured ? "Antigravity 两次状态回调之间的等待区间" : "从权限通知到工具批次或会话回报，可能包含工具执行时间。")
             }
             HStack {
                 Text(lower.formatted(.dateTime.month().day().hour().minute().second()))

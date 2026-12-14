@@ -1,0 +1,155 @@
+import Foundation
+
+/// A local scenario in percentage points, calibrated from observations of one quota cycle.
+/// It describes recent account consumption. A token count alone cannot identify its quota cost.
+struct CodexQuotaForecast: Equatable, Sendable {
+    struct Point: Equatable, Sendable {
+        let date: Date
+        let used: Double
+        var direct = false
+    }
+
+    let sampleCount: Int
+    let duration: TimeInterval
+    let pointsPerSecond: Double?
+    let trace: [Point]
+    var estimate: CodexQuotaEstimate?
+
+    static let empty = Self(sampleCount: 0, duration: 0, pointsPerSecond: nil, trace: [])
+
+    static func build(report: ReportedQuota, window: CodexQuota.Window, root: String,
+                      readings: [QuotaReading], work: [CodexQuotaWork] = [], at now: Date = .now) -> Self {
+        let snapshot = report.snapshot
+        guard let account = snapshot.accountKey, let reset = window.resetsAt,
+              let minutes = window.minutes, minutes > 0,
+              reset > snapshot.observedAt else { return .empty }
+        let period = Double(minutes) * 60
+        let lookback = min(86_400, max(3_600, period / 5))
+        let start = max(reset.addingTimeInterval(-period), snapshot.observedAt.addingTimeInterval(-48 * 3_600))
+        guard start <= snapshot.observedAt else { return .empty }
+
+        // History is chronological. Only visit recent observations, even on years of local history.
+        let first = readings.partitioningIndex { $0.date >= start }
+        var points: [Point] = []
+        var lastWasDirect = false
+        var ambiguous = false
+        for (i, row) in readings[first...].enumerated() {
+            if i.isMultiple(of: 256), Task.isCancelled { return .empty }
+            if row.date >= snapshot.observedAt { break }
+            guard row.source == root, row.account == account, row.poolID == report.id,
+                  row.window == window.id, row.minutes == minutes else { continue }
+            // Concurrent Codex writers can report the same cycle boundary one second apart.
+            // Compare each value to the active reset, never chain adjacent tolerances.
+            guard CodexQuota.Window.sameReset(row.reset, reset), row.used.isFinite, (0...100).contains(row.used) else {
+                points.removeAll(keepingCapacity: true)
+                ambiguous = false
+                continue
+            }
+            if let last = points.last, last.date == row.date {
+                if row.direct == true && !lastWasDirect {
+                    points.removeLast()
+                    ambiguous = false
+                } else {
+                    if (row.direct == true) == lastWasDirect && row.used != last.used { ambiguous = true }
+                    continue
+                }
+            } else if ambiguous {
+                points.removeAll(keepingCapacity: true)
+                ambiguous = false
+            }
+            points.append(Point(date: row.date, used: row.used, direct: row.direct == true))
+            lastWasDirect = row.direct == true
+        }
+        if ambiguous {
+            points.removeAll(keepingCapacity: true)
+        }
+        points.append(Point(date: snapshot.observedAt, used: window.usedPercent, direct: report.direct))
+        let estimate = report.id == "codex" ? CodexQuotaEstimate.fit(points: points, work: work, reset: reset, now: now) : nil
+        let cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
+        let index = points.partitioningIndex { $0.date >= cutoff }
+        points = paceObservations(points[index...])
+        guard let firstPoint = points.first else { return .empty }
+        let span = snapshot.observedAt.timeIntervalSince(firstPoint.date)
+        let change = window.usedPercent - firstPoint.used
+        // Waiting for two percentage points avoids extrapolating a rounded 0→1 step across a week.
+        let enough = points.count >= 3 && span >= min(1_800, max(300, period / 60))
+        let rate = enough && (change == 0 || change >= 2) ? change / span : nil
+        let step = max(1, (points.count - 1 + 14) / 15)
+        var trace = stride(from: 0, to: points.count - 1, by: step).map { points[$0] }
+        trace.append(points[points.count - 1])
+        return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, estimate: estimate)
+    }
+
+    /// Parallel conversations sometimes briefly alternate between adjacent integer readings.
+    /// Only bridge a dip once its previous level has actually returned. The pace uses the
+    /// two observed endpoints, so the recovery adds no extra consumption.
+    private static func paceObservations(_ points: ArraySlice<Point>) -> [Point] {
+        var accepted: [Point] = []
+        var dipStart: Int?
+        let grace: TimeInterval = 90
+        for i in points.indices {
+            let point = points[i]
+            if let start = dipStart, let high = accepted.last {
+                let recent = point.date.timeIntervalSince(points[start].date) <= grace
+                if recent && point.used >= high.used {
+                    dipStart = nil
+                    accepted.append(point)
+                    continue
+                }
+                if point.direct && point.used < high.used {
+                    accepted.removeAll(keepingCapacity: true)
+                    accepted.append(point)
+                    dipStart = nil
+                    continue
+                }
+                if recent && !point.direct && point.used == points[start].used { continue }
+                // A direct correction or a sustained lower level begins independent evidence.
+                // Preserve the confirmed lower plateau; a further drop is handled below.
+                accepted = Array(points[start..<i])
+                dipStart = nil
+            }
+            if let high = accepted.last, point.used < high.used {
+                if !point.direct && high.used.rounded() == high.used && high.used - point.used == 1 &&
+                    point.date.timeIntervalSince(high.date) <= grace {
+                    dipStart = i
+                    continue
+                }
+                accepted.removeAll(keepingCapacity: true)
+            }
+            accepted.append(point)
+        }
+        // With no recovery yet, show the actual lower observation and withhold the old pace.
+        return dipStart.map { Array(points[$0...]) } ?? accepted
+    }
+
+    struct Projection: Equatable {
+        var budget: Double?
+        var budgetUnit: TimeInterval = 3_600
+        var outcome: Outcome?
+        enum Outcome: Equatable { case beforeReset(Date), atReset(Double), steady, exhausted }
+    }
+
+    func projection(window: CodexQuota.Window, observed: Date, now: Date, remainingEstimate: Double? = nil) -> Projection {
+        var projection = Projection()
+        guard let reset = window.resetsAt, now >= observed, reset > now else { return projection }
+        let remaining = remainingEstimate ?? window.remainingPercent
+        if remaining == 0 {
+            projection.outcome = window.remainingPercent == 0 ? .exhausted : .beforeReset(now)
+            return projection
+        }
+
+        // This allowance is arithmetic on the last reading, even if there is only one observation.
+        let untilReset = reset.timeIntervalSince(now)
+        projection.budgetUnit = untilReset >= 86_400 ? 86_400 : 3_600
+        projection.budget = remaining * min(1, projection.budgetUnit / untilReset)
+        let maxAge = min(12 * 3_600, max(1_800, Double(window.minutes ?? 0) * 60 / 8))
+        guard now.timeIntervalSince(observed) <= maxAge, let rate = pointsPerSecond else { return projection }
+        guard rate > 0 else {
+            projection.outcome = .steady
+            return projection
+        }
+        let end = now.addingTimeInterval(remaining / rate)
+        projection.outcome = end < reset ? .beforeReset(end) : .atReset(max(0, remaining - untilReset * rate))
+        return projection
+    }
+}

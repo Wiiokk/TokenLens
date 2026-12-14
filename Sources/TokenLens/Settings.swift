@@ -73,6 +73,7 @@ final class AppSettings {
     var claudePath: String { didSet { save("claudePath", claudePath) } }
     var codexEnabled: Bool { didSet { save("codexEnabled", codexEnabled) } }
     var codexPath: String { didSet { save("codexPath", codexPath) } }
+    var autoRefreshCodexQuota: Bool { didSet { save("autoRefreshCodexQuota", autoRefreshCodexQuota) } }
     var codexArchived: Bool { didSet { save("codexArchived", codexArchived) } }
     var antigravityEnabled: Bool { didSet { save("antigravityEnabled", antigravityEnabled) } }
     var antigravityPath: String { didSet { save("antigravityPath", antigravityPath) } }
@@ -132,6 +133,7 @@ final class AppSettings {
         }
     }
     var budgetAlert: Double { didSet { save("budgetAlert", budgetAlert) } }
+    var consentNotificationsEnabled: Bool { didSet { defaults.set(consentNotificationsEnabled, forKey: "consentNotificationsEnabled") } }
     var budgetNotify: Bool { didSet { save("budgetNotify", budgetNotify) } }
     var lastAlertMonth: String { didSet { save("lastAlertMonth", lastAlertMonth) } }
 
@@ -168,6 +170,7 @@ final class AppSettings {
         claudePath = d.string(forKey: "claudePath") ?? Self.home + "/.claude/projects"
         codexEnabled = d.object(forKey: "codexEnabled") as? Bool ?? true
         codexPath = d.string(forKey: "codexPath") ?? Self.home + "/.codex"
+        autoRefreshCodexQuota = d.object(forKey: "autoRefreshCodexQuota") as? Bool ?? true
         codexArchived = d.object(forKey: "codexArchived") as? Bool ?? true
         antigravityEnabled = d.object(forKey: "antigravityEnabled") as? Bool ?? true
         antigravityPath = d.string(forKey: "antigravityPath") ?? Self.home + "/.gemini"
@@ -214,6 +217,7 @@ final class AppSettings {
             }
         }
         budgetAlert = d.object(forKey: "budgetAlert") as? Double ?? 0.8
+        consentNotificationsEnabled = d.bool(forKey: "consentNotificationsEnabled")
         budgetNotify = d.object(forKey: "budgetNotify") as? Bool ?? false
         lastAlertMonth = d.string(forKey: "lastAlertMonth") ?? ""
         theme = ThemeMode(rawValue: d.string(forKey: "theme") ?? "") ?? .system

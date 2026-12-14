@@ -31,19 +31,24 @@ struct CumulativeSeries {
         guard width > 0, x >= 0, x <= width, !points.isEmpty else { return nil }
         return min(points.count - 1, Int(x / width * CGFloat(points.count)))
     }
+
+    var axisTicks: [Double] {
+        guard let last = points.last else { return [] }
+        let step = max(1, Int(ceil(Double(points.count) / 4)))
+        var ticks = stride(from: 0, to: points.count, by: step).map { Double($0) + 0.5 }
+        if let previous = ticks.last, previous != last.x {
+            // The end label extends left into the plot. Give it room on a partial month.
+            if ticks.count > 1, last.x - previous < Double(step) * 0.75 { ticks.removeLast() }
+            ticks.append(last.x)
+        }
+        return ticks
+    }
 }
 
 struct CumulativeChart: View {
     let series: CumulativeSeries
     let hourly: Bool
     let tone: Color
-
-    private var ticks: [Double] {
-        let count = series.points.count, step = max(1, Int(ceil(Double(count) / 4)))
-        var ticks = stride(from: 0, to: count, by: step).map { Double($0) + 0.5 }
-        if let last = series.points.last, ticks.last != last.x, (count - 1) % step >= max(1, step / 2) { ticks.append(last.x) }
-        return ticks
-    }
 
     var body: some View {
         let data = series.points
@@ -52,7 +57,7 @@ struct CumulativeChart: View {
         let magnitude = pow(10, floor(log10(targetStep)))
         let tickStep = max(1, [1.0, 2, 2.5, 5, 10].map { $0 * magnitude }
             .min { abs($0 - targetStep) < abs($1 - targetStep) } ?? 1)
-        let axis = ticks
+        let axis = series.axisTicks
         Chart {
             AreaPlot(data, x: .value("时段", \.x), y: .value("累计 Token", \.total))
                 .interpolationMethod(.monotone)

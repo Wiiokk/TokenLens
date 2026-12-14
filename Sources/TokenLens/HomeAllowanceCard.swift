@@ -100,10 +100,10 @@ struct HomeAllowanceCard: View {
                         } else {
                             ViewThatFits(in: .horizontal) {
                                 HStack(alignment: .top, spacing: 20) {
-                                    ForEach(windows) { codexWindow($0, now: now).frame(minWidth: 173) }
+                                    ForEach(windows) { codexWindow($0, report: report, now: now).frame(minWidth: 173) }
                                 }
                                 VStack(alignment: .leading, spacing: 10) {
-                                    ForEach(windows) { codexWindow($0, now: now) }
+                                    ForEach(windows) { codexWindow($0, report: report, now: now) }
                                 }
                             }
                         }
@@ -165,16 +165,8 @@ struct HomeAllowanceCard: View {
         return share >= 0.9 ? Palette.critical : share >= 0.7 ? Palette.warning : Palette.accent
     }
 
-    private func codexWindow(_ window: CodexQuota.Window, now: Date) -> some View {
-        let expired = window.expired(at: now)
-        let reset = expired ? "已过重置时间 · 等待新读数"
-            : window.resetsAt.map { "重置 " + Fmt.quotaResetText($0) } ?? "未返回重置时间"
-        let detail = expired ? "上次已用 " + Fmt.percent(window.fraction, digits: 0)
-            : "剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0)
-        return windowStrip(window.label, share: expired ? nil : window.remainingPercent / 100,
-                           basis: expired ? "" : "剩余", reset: reset,
-                           extra: expired ? detail : "已用 " + Fmt.percent(window.fraction, digits: 0),
-                           expired: expired, meterUsage: window.fraction)
+    private func codexWindow(_ window: CodexQuota.Window, report: ReportedQuota, now: Date) -> some View {
+        CodexQuotaOutlook(report: report, window: window, now: now, compact: true, expanded: expanded)
     }
 
     private func claudeWindow(_ title: String, _ window: PlanWindow?, resetKnown: Bool, now: Date) -> some View {
@@ -270,7 +262,7 @@ struct HomeAllowanceCard: View {
 
     private var coverageNote: String {
         if isChatGPT {
-            return "点刷新可核对所选 Codex 目录的登录账户。直读和本机快照按同一账户与额度池取最新值。下方 Token 和金额来自本机日志；聊天与 Codex 的共用范围可在 ChatGPT 设置中核对。"
+            return "额度随本机 Codex 记录更新，可手动核对账户。消耗趋势取同账户、同池、同一重置周期的观测；预测随实际节奏变化。"
         }
         switch store.account.status {
         case .needsLogin:

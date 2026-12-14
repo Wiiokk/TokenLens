@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+@testable import TokenLens
+
+struct CodexCurrentQuotaTests {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    func point(_ minute: Int, _ used: Double, direct: Bool = false) -> CodexQuotaForecast.Point {
+        .init(date: start.addingTimeInterval(Double(60 * minute)), used: used, direct: direct)
+    }
+    func row(_ minute: Int, _ tokens: Int = 100, model: String = "gpt-test") -> CodexQuotaWork {
+        .init(id: "r-" + String(minute), date: start.addingTimeInterval(Double(60 * minute)), tokens: tokens, model: model)
+    }
+
+    var calibration: [CodexQuotaForecast.Point] { [point(0, 30), point(10, 32), point(20, 34)] }
+    var training: [CodexQuotaWork] { [row(2), row(5), row(8), row(10), row(12), row(15), row(18), row(20)] }
+
+    func fit(_ history: [CodexQuotaForecast.Point], work: [CodexQuotaWork], at minute: Int) -> CodexQuotaEstimate? {
+        .fit(points: history, work: work, reset: start.addingTimeInterval(86_400),
+             now: start.addingTimeInterval(Double(60 * minute)))
+    }
+
+    @Test func heldOutWorkIsEstimatedAndEachOfficialCorrectionImmediatelyReanchors() throws {
+        // Only the first two disjoint calibration intervals are known at minute 20.
+        let future = [row(21, 60), row(22, 120), row(23, 220)]
+        let ledger = training + future
+        let estimates = try [21, 22, 23].map { minute in
+            try #require(fit(calibration, work: ledger, at: minute)).remaining
+        }
+        for (result, target) in zip(estimates, [65.7, 65.1, 64.0]) {
+            #expect(abs(result - target) < 0.00001)
+        }
+        // Freeze the fit at minute 20. The held-out scenario consumes 20% more points per
+        // token than the training period, so an error is expected and can be quantified.
+        let heldOut = [65.64, 64.92, 63.60]
+        let errors = zip(estimates, heldOut).map { abs($0 - $1) }
+        let frozenErrors = heldOut.map { abs(66 - $0) }
+        #expect(abs(errors.reduce(0, +) / 3 - 0.2133333333) < 0.00001)
+        #expect(abs(frozenErrors.reduce(0, +) / 3 - 1.28) < 0.00001)
+        #expect(fit(calibration, work: ledger, at: 25)?.remaining == estimates.last)
+        let corrected = calibration + [point(24, 37, direct: true)]
+        #expect(fit(corrected, work: ledger, at: 24) == nil)
+        #expect(fit(calibration + [point(24, 34, direct: true)], work: ledger, at: 25) == nil)
+        #expect(fit(calibration + [point(24, 35)], work: ledger, at: 25) == nil)
+        #expect(fit(calibration, work: training, at: 35) == nil)
+        #expect(fit(calibration, work: ledger, at: 500) == nil)
+    }
+
+    @Test func correctionsReanchorImmediatelyAndRecoveriesNeverBecomeExtraTraining() throws {
+        let readings = calibration + [point(21, 33), point(22, 34)]
+        let activity = training + [row(21, 900), row(22, 800), row(23, 40)]
+        #expect(fit(readings, work: activity, at: 22) == nil)
+        let restored = try #require(fit(readings, work: activity, at: 23))
+        #expect(restored.intervals == 2 && abs(restored.remaining - 65.8) < 0.00001)
+        let correction = calibration + [point(21, 32, direct: true)]
+        #expect(fit(correction, work: activity, at: 21) == nil)
+    }
+
+    @Test func cacheOutputChangesAndUnconfirmedTrainingDoNotCreateSpuriousPrecision() {
+        func mix(_ original: CodexQuotaWork, _ cached: Int, _ output: Int, provisional: Bool = false) -> CodexQuotaWork {
+            var item = original
+            item.cachedInput = cached
+            item.output = output
+            item.provisional = provisional
+            return item
+        }
+        let historical = training.map { mix($0, 80, 2) }
+        #expect(fit(calibration, work: historical + [mix(row(21), 85, 4)], at: 22) != nil)
+        #expect(fit(calibration, work: historical + [mix(row(21), 10, 2)], at: 22) == nil)
+        #expect(fit(calibration, work: historical + [mix(row(21), 75, 22)], at: 22) == nil)
+        #expect(fit(calibration, work: training.map { mix($0, 80, 2, provisional: true) } + [mix(row(21), 85, 4)], at: 22) == nil)
+        let provisional = historical + [mix(row(21), 80, 2, provisional: true)]
+        #expect(fit(calibration, work: provisional, at: 22) != nil)
+        #expect(fit(calibration, work: provisional, at: 40) == nil)
+    }
+
+    @Test func repeatedIntegerLogsLeaveBoundedFractionalResolutionAndUnknownWorkIsNotCharged() throws {
+        let plateaus = calibration + [point(22, 34), point(24, 34)]
+        let active = training + [row(21, 60), row(23, 200), row(25, 40)]
+        let equal = try #require(fit(plateaus, work: active, at: 24))
+        #expect(abs(equal.remaining - 65.51) < 0.00001)
+        #expect(equal.anchor == point(20, 34).date)
+        let next = try #require(fit(plateaus, work: active, at: 25))
+        #expect(abs(next.remaining - 65.31) < 0.00001)
+        #expect(fit(calibration, work: training + [row(21, 200, model: "new-model")], at: 25) == nil)
+        #expect(fit(calibration, work: training + [row(21, 0)], at: 25) == nil)
+        #expect(fit(Array(calibration.prefix(2)), work: active, at: 25) == nil)
+        let inconsistent = training.map { $0.date <= point(10, 32).date ? $0 :
+            .init(id: $0.id, date: $0.date, tokens: $0.tokens * 8, model: $0.model) }
+        #expect(fit(calibration, work: inconsistent + [row(21)], at: 25) == nil)
+    }
+}

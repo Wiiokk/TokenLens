@@ -4,12 +4,14 @@ import CryptoKit
 
 /// Codex parse state that has to survive between incremental reads of the same file.
 struct CodexState: Sendable, Codable {
+    var waits: CodexWaitState?
     var sessionId: String?
     var cwd: String?
     var model = "gpt-unknown"
     var firstModel: String?
     var providerHint: Vendor = .openai
     var quota: CodexQuota?
+    var quotaOwner: CodexQuotaOwner?
     var currentTurnID: String?
     var currentThreadID: String?
     var currentContextWindow: Int?
@@ -19,6 +21,7 @@ struct CodexState: Sendable, Codable {
 /// so a grown file is read from `offset` (the end of the last complete line) instead of from the start.
 struct FileParse: Sendable {
     var modified: Date
+    var quotaSchemaCurrent = true
     var size: Int
     /// Changes on full rereads and edits to an already-counted response.
     var revision = 0
@@ -26,6 +29,7 @@ struct FileParse: Sendable {
     var fromIndex = false
     var appendWitness: Data?
     var quotaHistory: [CodexQuota] = []
+    var quotaWork: [CodexWorkReceipt] = []
     // Keep chat snapshots separate from the Codex timeline. An empty key denotes an unidentified account.
     var chatGPTByAccount: [String: CodexQuota] = [:]
     var offset = 0
@@ -401,6 +405,11 @@ enum UsageLoader {
         for path in ordered {
             let file = cache[path]!
             if quotaSource[path] == selectedRoot {
+                quotaLog.observeFile(path, modified: file.modified)
+                for item in file.quotaWork where item.work.date >= startOfToday.addingTimeInterval(-48 * 3600) {
+                    quotaLog.work.add(item)
+                }
+                if let owner = file.codex?.quotaOwner { quotaLog.recordUsage(account: owner.account, at: owner.lastUsage) }
                 for quota in file.quotaHistory { quotaLog.add(quota) }
                 // Older indexes kept only the last chat observation per account.
                 for quota in file.chatGPTByAccount.values { quotaLog.add(quota) }
@@ -550,6 +559,7 @@ enum UsageLoader {
         guard let index, let identity = LedgerFileIdentity(url) else {
             return mode == .previous ? nil : refresh(url, modified: modified, size: size, old: old, kind: kind, zstd: zstd, slots: slots)
         }
+        let old = kind == .codex && old?.quotaSchemaCurrent == false ? nil : old
         if mode == .refresh, let old, old.indexIdentity == identity { return old }
         if mode != .rebuild && old == nil {
             slots.wait()
@@ -660,6 +670,10 @@ enum UsageLoader {
            let witness = p.appendWitness, witness == appendWitness(url: url, through: p.offset) {
             guard readPlain(url, from: p.offset, bytes: size - p.offset, slots: slots,
                             consume: { consume($0, into: &p, kind: kind) }) else { return nil }
+            if kind == .codex, !Calendar.current.isDate(p.modified, inSameDayAs: modified) {
+                let lower = Date.now.addingTimeInterval(-48 * 3600)
+                p.quotaWork.removeAll { $0.work.date < lower }
+            }
             p.appendWitness = appendWitness(url: url, through: p.offset)
             p.modified = modified
             p.size = size
@@ -694,7 +708,7 @@ enum UsageLoader {
     /// Append-only JSONL is the supported fast path. Cover small files fully and sample three
     /// 4 KiB blocks of long prefixes to detect rotations and in-place rewrites at bounded cost.
     /// An explicit full rescan bypasses the witness and rereads the complete source.
-    static func appendWitness(url: URL, through count: Int) -> Data? {
+    static func appendWitness(url: URL, through count: Int, didRead: (Int) -> Void = { _ in }) -> Data? {
         guard count > 0, let input = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? input.close() }
         let width = min(count, 4 * 1024)
@@ -704,6 +718,7 @@ enum UsageLoader {
             for start in offsets {
                 try input.seek(toOffset: UInt64(start))
                 guard let data = try input.read(upToCount: width), data.count == width else { return nil }
+                didRead(data.count)
                 hash.update(data: data)
             }
             return Data(hash.finalize())
@@ -1148,7 +1163,10 @@ enum CodexParser {
     static func parse(_ data: Data, into out: inout FileParse) {
         let (isoFrac, iso) = UsageLoader.makeISO()
         var st = out.codex ?? CodexState()
-        defer { out.codex = st }
+        var waits = st.waits ?? CodexWaitState()
+        st.waits = nil
+        var owner = st.quotaOwner ?? CodexQuotaOwner()
+        defer { st.quotaOwner = owner; st.waits = waits; out.codex = st }
 
         func usageEvent(_ u: [String: Any], date: Date, sid: String) -> UsageEvent? {
             let input = max(0, u["input_tokens"] as? Int ?? 0)
@@ -1183,17 +1201,24 @@ enum CodexParser {
             let isMeta = !isRecord && !isCount && !isContext && line.has(metaMark)
             let isUser = !isRecord && !isCount && !isContext && !isMeta && line.has(userMark)
             let isExecution = executionMarks.contains { line.has($0) }
-            guard isRecord || isCount || isContext || isMeta || isUser || isExecution,
+            let pendingWait = !waits.pending.isEmpty
+            guard isRecord || isCount || isContext || isMeta || isUser || isExecution || CodexWaitState.needsParsing(line, pending: pendingWait),
                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let payload = obj["payload"] as? [String: Any]
             else { continue }
             let type = obj["type"] as? String
             let parsedDate = (obj["timestamp"] as? String).flatMap { isoFrac.date(from: $0) ?? iso.date(from: $0) }
             if let type, let date = parsedDate {
+                if type == "session_meta", st.sessionId == nil { waits.ownerStart = date }
+                if CodexWaitState.isRelevant(type: type, payload: payload, pending: pendingWait), let sid = st.sessionId {
+                    waits.consume(type: type, payload: payload, date: date, turn: st.currentTurnID,
+                                      session: sid, project: UsageLoader.projectName(cwd: st.cwd))
+                }
                 ExecutionParser.consume(type: type, payload: payload, date: date, state: &st, ledger: &out.execution)
             }
 
             if type == "session_meta" {
+                owner.header(payload)
                 // Forked files repeat the parent's meta after their own; the first one is this file's.
                 if st.sessionId == nil { st.sessionId = payload["id"] as? String ?? payload["session_id"] as? String }
                 if st.cwd == nil { st.cwd = payload["cwd"] as? String }
@@ -1205,6 +1230,7 @@ enum CodexParser {
                 continue
             }
             if type == "turn_context" {
+                owner.context(payload)
                 if let m = payload["model"] as? String, !m.isEmpty {
                     st.model = m
                     if st.firstModel == nil { st.firstModel = m }
@@ -1216,13 +1242,15 @@ enum CodexParser {
 
             if type == "event_msg", payload["type"] as? String == "token_count",
                let limits = payload["rate_limits"] as? [String: Any] {
-                if let quota = CodexQuota.parseReported(limits, at: date) {
+                if let quota = owner.identified(limits, at: date) {
                     out.quotaHistory.append(quota)
+                    out.quotaWork.record(owner.confirm(quota, info: payload["info"] as? [String: Any]))
                     if quota.pool == .codex, st.quota.map({ $0.observedAt <= date }) ?? true { st.quota = quota }
                 }
             }
 
             if type == "token_usage_record" {
+                out.quotaWork.record(owner.usage(payload, at: date))
                 out.hasRecords = true
                 guard let u = payload["usage"] as? [String: Any],
                       // session_id may identify the root conversation while thread_id owns

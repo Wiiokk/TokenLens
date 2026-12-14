@@ -53,6 +53,13 @@ struct CodexQuota: Equatable, Sendable, Codable {
             if minutes % 60 == 0 { return "\(minutes / 60) 小时窗口" }
             return "\(minutes) 分钟窗口"
         }
+        /// Concurrent writers can return the same reset with a one-second discrepancy.
+        /// Compare to a fixed anchor so adjacent timestamps never chain across distinct cycles.
+        static func sameReset(_ date: Date?, _ anchor: Date?) -> Bool {
+            guard let date, let anchor else { return false }
+            return abs(date.timeIntervalSince(anchor)) <= 2
+        }
+
         func expired(at now: Date) -> Bool { resetsAt.map { $0 <= now } ?? false }
     }
 
