@@ -27,9 +27,9 @@ final class AppDiagnostics: @unchecked Sendable {
         directory.appending(path: generation == 0 ? "TokenLens.log" : "TokenLens.\(generation).log")
     }
 
-    private func percentage(_ value: Double?) -> String {
+    private func percentage(_ value: Double?, digits: Int = 1) -> String {
         guard let value, value.isFinite, (0...100).contains(value) else { return "-" }
-        return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), value)
+        return String(format: "%.*f", locale: Locale(identifier: "en_US_POSIX"), min(2, max(0, digits)), value)
     }
 
     func launched() {
@@ -81,7 +81,7 @@ final class AppDiagnostics: @unchecked Sendable {
     }
 
     func weekly(measured: Double, estimate: Double?, state: String, direct: Bool, observed: Date,
-                reset: Date?, surface: String = "dashboard") {
+                reset: Date?, surface: String = "dashboard", boost: Bool = false, estimateDigits: Int? = nil) {
         // Only fixed presentation states can enter the log, even if a caller passes free text.
         let states: Set<String> = ["checking_log", "older_log", "last_estimate", "estimated", "measured", "已与实测同步",
             "正在同步请求记录", "正在计算估余", "等待新读数", "回测偏差较大", "等待更清晰的变化",
@@ -89,7 +89,7 @@ final class AppDiagnostics: @unchecked Sendable {
         let safeState = states.contains(state) ? state : "unknown"
         let location = surface == "menu" ? "menu" : "dashboard"
         queue.async {
-            let fields = "surface=\(location) measured=\(self.percentage(measured)) estimate=\(self.percentage(estimate)) state=\(safeState) source=\(direct ? "account" : "session") reset=\(self.stamp(reset))"
+            let fields = "surface=\(location) mode=\(boost ? "boost" : "standard") measured=\(self.percentage(measured)) estimate=\(self.percentage(estimate, digits: estimateDigits ?? (boost ? 2 : 1))) state=\(safeState) source=\(direct ? "account" : "session") reset=\(self.stamp(reset))"
             self.record("weekly.display", fields + " observed=" + self.stamp(observed),
                         key: "display." + location, signature: fields)
         }

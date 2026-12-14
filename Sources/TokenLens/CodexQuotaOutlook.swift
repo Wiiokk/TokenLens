@@ -9,6 +9,7 @@ struct CodexQuotaOutlook: View {
     var expanded = false
     var explainsForecast = true
     var menu = false
+    @Environment(\.locale) private var locale
     @Environment(UsageStore.self) private var store
     @ViewState private var local = CodexOutlookSlot()
     @ViewState private var wake: Date = .distantPast
@@ -21,6 +22,8 @@ struct CodexQuotaOutlook: View {
     private struct PresentedReading: Equatable {
         let measured: Double
         let estimate: Double?
+        let boost: Bool
+        let estimateDigits: Int?
         let state: String
         let direct: Bool
         let observed: Date
@@ -31,6 +34,7 @@ struct CodexQuotaOutlook: View {
         let reading: CodexQuotaDisplay.Reading
         let history: Int
         let holding: Bool
+        let boosted: Bool
     }
 
     var body: some View {
@@ -46,21 +50,26 @@ struct CodexQuotaOutlook: View {
                                               window: window, observed: snapshot.observedAt,
                                               direct: report.direct, lastDirect: lastDirect, lastDirectUsed: official?.usedPercent)
         let slot = self.slot
-        let preparation = slot.preparation
         let next = slot.display?.receiving(input, at: .now) ?? CodexQuotaDisplay(input)
         let visible = next.reading
+        let boosted = visible.isAccountWeekly && store.boost.enabled
+        let preparation = slot[boosted]
         let localUsage = store.codexLocalUsageAt(for: report)
         let asOf = max(now, wake, min(Date.now, max(input.observed, localUsage ?? .distantPast)))
-        let key = Revision(reading: input, history: store.codexQuotaRevision, holding: next.pending != nil)
+        let key = Revision(reading: input, history: store.codexQuotaRevision, holding: next.pending != nil, boosted: boosted)
         return Group {
             if !visible.window.expired(at: asOf), visible.window.resetsAt != nil {
                 let matching = preparation.forecast(for: visible)
-                let forecast = matching ?? .empty
+                // During the first Boost fit the last ordinary estimate retains its actual
+                // precision. An explicit Boost decision always supersedes this handoff.
+                let ordinary = boosted && matching == nil ? slot[false].forecast(for: visible) : nil
+                let forecast = matching ?? ordinary ?? .empty
                 let syncing = preparation.syncing(reading: visible, revision: key.history)
                 let computing = matching == nil
                 let previous = preparation.previousEstimate(for: visible, at: asOf)
-                let estimate = forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf) ?? previous
-                let retained = estimate != nil && (previous != nil || syncing)
+                let estimate = previous ?? forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf)
+                let retained = estimate != nil && (previous != nil || syncing || ordinary != nil)
+                let highPrecision = boosted && (matching != nil || previous != nil) && estimate?.showsFractionalRemaining == true
                 let rawLabel = forecast.atMeasurement && !syncing ? "已与实测同步" :
                     forecast.calibrationLabel(at: asOf, computing: computing, syncing: syncing)
                 let clock = max(asOf, Date.now)
@@ -74,12 +83,15 @@ struct CodexQuotaOutlook: View {
                                 message.deadline].compactMap { $0 }.filter { $0 > asOf }.min()
                 let state = next.pending != nil ? "checking_log" : input.observed < visible.observed ? "older_log" :
                     retained ? "last_estimate" : estimate != nil ? "estimated" : label
-                let presented = PresentedReading(measured: visible.window.remainingPercent,
-                    estimate: estimate.map { ($0.remaining * 10).rounded() / 10 }, state: state, direct: visible.direct,
+                let places = estimate.map {
+                    QuotaNumberPlaces(measured: visible.window.remainingPercent, estimate: $0, locale: locale, boosted: highPrecision)
+                }
+                let presented = PresentedReading(measured: visible.window.remainingPercent, estimate: places?.displayedValue,
+                    boost: boosted, estimateDigits: places?.fractionCount, state: state, direct: visible.direct,
                     observed: visible.observed, reset: visible.window.resetsAt)
                 VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
-                                    separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
+                                    separateEstimate: report.id == "codex" && visible.window.minutes == 10_080, boosted: highPrecision,
                                     calibrationLabel: label,
                                     syncingRequests: syncing, retainedEstimate: retained,
                                     compact: compact, showDetails: expanded)
@@ -115,7 +127,8 @@ struct CodexQuotaOutlook: View {
                     if visible.isAccountWeekly, !store.isDemo {
                         store.diagnostics?.weekly(measured: presented.measured, estimate: presented.estimate,
                                                   state: presented.state, direct: presented.direct, observed: presented.observed,
-                                                  reset: presented.reset, surface: menu ? "menu" : "dashboard")
+                                                  reset: presented.reset, surface: menu ? "menu" : "dashboard", boost: presented.boost,
+                                                  estimateDigits: presented.estimateDigits)
                     }
                 }
             } else {
@@ -125,7 +138,7 @@ struct CodexQuotaOutlook: View {
         }
         .onChange(of: next, initial: true) {
             if slot.display != next {
-                slot.preparation.select(visible)
+                slot.select(visible)
                 slot.display = next
             }
         }
@@ -146,24 +159,24 @@ struct CodexQuotaOutlook: View {
         // Reattaching a cached dashboard restarts view tasks. A still-valid fit of the
         // same ledger revision and official reading already contains the requested result.
         let slot = self.slot
-        if slot.preparation.hasCurrentEstimate(for: input, revision: key.history, at: asOf) { return }
+        if slot[key.boosted].hasCurrentEstimate(for: input, revision: key.history, at: asOf) { return }
         async let readings = store.codexQuotaReadings()
         async let evidence = store.codexQuotaWorkEvidence(for: report)
         let data = await (readings, evidence)
         guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root,
               slot.display?.reading == input else { return }
         guard let work = data.1 else {
-            slot.preparation.receive(nil, for: input, resetAnchor: next.resetAnchor, revision: key.history)
+            slot[key.boosted].receive(nil, for: input, resetAnchor: next.resetAnchor, revision: key.history)
             return
         }
         let worker = Task.detached(priority: .utility) { [report, window] in
             CodexQuotaForecast.build(report: report, window: window, root: input.root,
-                                     readings: data.0, work: work, at: .now, accountSnapshot: accountSnapshot)
+                                     readings: data.0, work: work, at: .now, accountSnapshot: accountSnapshot, boosted: key.boosted)
         }
         let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
         guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root,
               slot.display?.reading == input else { return }
-        slot.preparation.receive(result, for: input, resetAnchor: next.resetAnchor, revision: key.history)
+        slot[key.boosted].receive(result, for: input, resetAnchor: next.resetAnchor, revision: key.history)
     }
 
     private func content(_ forecast: CodexQuotaForecast, _ projection: CodexQuotaForecast.Projection, at now: Date) -> some View {
@@ -229,7 +242,21 @@ struct CodexQuotaOutlook: View {
 @MainActor @Observable
 final class CodexOutlookSlot {
     var display: CodexQuotaDisplay?
-    var preparation = CodexOutlookPreparation()
+    private var ordinary = CodexOutlookPreparation()
+    private var boost = CodexOutlookPreparation()
+
+    subscript(boosted: Bool) -> CodexOutlookPreparation {
+        get { boosted ? boost : ordinary }
+        set {
+            if boosted { boost = newValue } else { ordinary = newValue }
+        }
+    }
+
+    func select(_ reading: CodexQuotaDisplay.Reading) {
+        ordinary.select(reading)
+        boost.select(reading)
+    }
+
     var message = CodexOutlookMessage()
 }
 

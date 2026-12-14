@@ -4,11 +4,11 @@ import Testing
 
 struct QuotaNumberReadoutTests {
     private func places(_ value: Double, estimated: Bool = true, validations: Int = 3,
-                        workWeight: Double = 0.6, locale: String = "zh_CN") -> QuotaNumberPlaces {
+                        workWeight: Double = 0.6, locale: String = "zh_CN", boosted: Bool = false) -> QuotaNumberPlaces {
         let estimate = estimated ? CodexQuotaEstimate(remaining: value, anchor: .distantPast, lastWork: .distantPast,
                                                       intervals: 5, requests: 1, validUntil: .distantFuture,
                                                       validationIntervals: validations, workWeight: workWeight) : nil
-        return QuotaNumberPlaces(measured: value, estimate: estimate, locale: Locale(identifier: locale))
+        return QuotaNumberPlaces(measured: value, estimate: estimate, locale: Locale(identifier: locale), boosted: boosted)
     }
 
     @Test func weakEvidenceKeepsTheOfficialReadingUntilOneFullPointOfWork() {
@@ -23,7 +23,7 @@ struct QuotaNumberReadoutTests {
     }
 
     private func changedPlaces(from old: QuotaNumberPlaces, to new: QuotaNumberPlaces) -> [Int] {
-        (-1...2).filter { place in old.digit(at: place) != new.digit(at: place) }
+        (-2...2).filter { place in old.digit(at: place) != new.digit(at: place) }
     }
 
     @Test func roundingAndTimestampOnlyUpdatesLeaveAllVisibleDigitsAtRest() {
@@ -46,12 +46,29 @@ struct QuotaNumberReadoutTests {
 
     @Test func digitsAndAnnouncementUseTheLocalizedDisplayedPrecision() {
         let measured = places(62, estimated: false)
-        #expect(measured.tenth == nil && measured.label == "62%")
+        #expect(measured.digit(at: -1) == nil && measured.label == "62%")
         let comma = places(9.75, locale: "de_DE")
         #expect(comma.label == "≈9,8%" && comma.separator == ",")
         #expect(comma.displayedValue == 9.8 && comma.digit(at: 0) == "9")
         let arabic = places(61.7, locale: "ar_EG")
-        #expect(arabic.tenth?.wholeNumberValue == 7 && arabic.displayedValue == 61.7)
+        #expect(arabic.digit(at: -1)?.wholeNumberValue == 7 && arabic.displayedValue == 61.7)
+    }
+
+    @Test func boostRollsOnlyChangedPlacesAndUsesTheSamePrecisionForAccessibility() {
+        let start = places(89.92, boosted: true)
+        let down = places(89.91, boosted: true)
+        let up = places(89.93, boosted: true)
+        #expect(start.fractionCount == 2 && start.label == "≈89.92%")
+        #expect(changedPlaces(from: start, to: down) == [-2] && down.displayedValue < start.displayedValue)
+        #expect(changedPlaces(from: down, to: up) == [-2] && up.displayedValue > down.displayedValue)
+        #expect(changedPlaces(from: places(90, boosted: true), to: places(89.99, boosted: true)) == [-2, -1, 0, 1])
+        #expect(start == places(89.921, boosted: true))
+        #expect(places(62, boosted: true).label == "≈62.00%")
+        #expect(places(89.91, locale: "de_DE", boosted: true).label == "≈89,91%")
+        #expect(places(89.91, locale: "ar_EG", boosted: true).digit(at: -2)?.wholeNumberValue == 1)
+        #expect(places(89.91).label == "≈89.9%")
+        #expect(places(90, estimated: false, boosted: true).label == "90%")
+        #expect(places(89.91, workWeight: 0.5, boosted: true).label == "≈90%")
     }
 
     @Test func estimatesShowTenthsOnlyAfterValidationAndSupportFromWork() {

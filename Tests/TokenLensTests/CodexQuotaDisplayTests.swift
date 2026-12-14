@@ -167,6 +167,24 @@ struct CodexQuotaDisplayTests {
         #expect(message.text == "等待新读数")
     }
 
+    @MainActor @Test func boostingUsesItsOwnFitAndAccountChangesClearBoth() {
+        let slot = CodexOutlookSlot()
+        let base = reading(0, used: 10)
+        func result(_ value: Double) -> CodexQuotaForecast {
+            var forecast = CodexQuotaForecast.empty
+            forecast.estimate = .init(remaining: value, anchor: origin, lastWork: origin, intervals: 3,
+                                      requests: 8, validUntil: origin.addingTimeInterval(60), weeklyCalibrationPoints: 2)
+            return forecast
+        }
+        slot[false].receive(result(89.9), for: base, resetAnchor: base.window.resetsAt, revision: 1)
+        #expect(!slot[true].hasCurrentEstimate(for: base, revision: 1, at: origin))
+        slot[true].receive(result(89.92), for: base, resetAnchor: base.window.resetsAt, revision: 1)
+        #expect(slot[false].forecast(for: base)?.estimate?.remaining == 89.9)
+        #expect(slot[true].forecast(for: base)?.estimate?.remaining == 89.92)
+        slot.select(reading(10, account: "another"))
+        #expect(slot[true].forecast(for: base) == nil && slot[false].forecast(for: base) == nil)
+    }
+
     @Test func indexingCanRetainAValidFitButCompletedEmptyEvidenceAndScopeChangesWithdrawIt() throws {
         let initial = reading(0, used: 2)
         let repeated = reading(5, used: 2)

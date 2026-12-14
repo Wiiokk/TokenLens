@@ -14,6 +14,16 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     var workWeight = 1.0
     var weeklyCalibrationPoints = 0.0
 
+    var showsFractionalRemaining: Bool {
+        Self.supportsFractions(weeklyPoints: weeklyCalibrationPoints, validationIntervals: validationIntervals, workWeight: workWeight)
+    }
+
+    // The displayed precision and the smallest modelled change use the same evidence.
+    // Failed holdouts can withdraw fractional estimates even after a productive start.
+    private static func supportsFractions(weeklyPoints: Double, validationIntervals: Int, workWeight: Double) -> Bool {
+        workWeight >= 0.6 && (weeklyPoints >= 1 || validationIntervals >= 3)
+    }
+
     private struct Volume {
         var byModel: [String: Double] = [:]
         var total = 0.0
@@ -248,8 +258,8 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     }
 
     static func fit(points: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
-                    reset: Date, now: Date, weekly: Bool = false) -> Self? {
-        evaluate(points: points, work: work, reset: reset, now: now, weekly: weekly).estimate
+                    reset: Date, now: Date, weekly: Bool = false, boosted: Bool = false) -> Self? {
+        evaluate(points: points, work: work, reset: reset, now: now, weekly: weekly, boosted: boosted).estimate
     }
 
     /// An isolated log from another conversation can repeat its old integer. Once the
@@ -281,7 +291,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     }
 
     static func evaluate(points rawPoints: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
-                    reset: Date, now: Date, weekly: Bool = false) -> Fit {
+                    reset: Date, now: Date, weekly: Bool = false, boosted: Bool = false) -> Fit {
         let points = weekly ? reconciledWeeklyPoints(rawPoints) : rawPoints
         guard points.count >= (weekly ? 2 : 3), let first = points.first, let latest = points.last else { return .waiting(.insufficientSteps) }
         guard latest.used < 100 else { return .unavailable }
@@ -405,6 +415,11 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         let modelled = beforeLatest.total * rate
         let extrapolated = (pending.total - beforeLatest.total) * rate
         guard extrapolated <= min(5, 2 * rates.largestChange) else { return .waiting(.staleMeasurement) }
+        // Resolution only controls what can round to a visible step. Confidence,
+        // fitted rates and attribution depend entirely on the work and measurements.
+        let hundredths = weekly && boosted && supportsFractions(weeklyPoints: weeklyPoints, validationIntervals: weights.count,
+                                                                 workWeight: weights.work)
+        let increment = hundredths ? 0.01 : 0.1
         let spent: Double
         if weekly {
             // An unchanged integer is consistent with progress toward the next observed
@@ -415,16 +430,16 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             if weeklyPoints > 0 && weights.count < 3 {
                 // Do not cross an unobserved boundary on early evidence. An identical read
                 // must not make the estimate rebound when it confirms the same batch of work.
-                spent = min(0.9, (modelled + after) * gain)
+                spent = min(1 - increment, (modelled + after) * gain)
             } else {
-                spent = min(0.9 * weights.work, modelled * gain) + after * gain
+                spent = min((1 - increment) * weights.work, modelled * gain) + after * gain
             }
         } else {
             let confirmed = min(0.49, modelled)
             let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
             spent = confirmed + after
         }
-        guard spent >= 0.05 || (weekly && weeklyPoints >= 1) else { return .waiting(.smallChange) }
+        guard spent >= increment / 2 || (weekly && weeklyPoints >= 1) else { return .waiting(.smallChange) }
         let validUntil = min(reset, latest.date.addingTimeInterval(7_200), pending.provisionalUntil ?? .distantFuture)
         guard now < validUntil else { return .waiting(.staleMeasurement) }
         return .estimated(Self(remaining: max(0, 100 - latest.used - spent), anchor: anchor.date, lastWork: lastWork,

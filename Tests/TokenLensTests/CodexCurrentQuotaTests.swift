@@ -194,6 +194,61 @@ struct CodexCurrentQuotaTests {
         #expect(CodexQuotaEstimate.fit(points: unchanged, work: burst, reset: reset, now: at, weekly: true)?.remaining == predicted?.remaining)
     }
 
+    @Test func boostedWeeklyHundredthsAdvanceOnComparableReceiptsAndRespectCalibrationBoundaries() throws {
+        let reset = start.addingTimeInterval(604_800)
+        let history = [point(0, 8), point(10, 9), point(20, 10)]
+        let training = [row(2, 300), row(5, 400), row(9, 300), row(12, 300), row(15, 400), row(19, 300)]
+        func fit(_ points: [CodexQuotaForecast.Point], _ pending: [CodexQuotaWork], cutoff: Int = 25,
+                 boosted: Bool = true) -> CodexQuotaEstimate? {
+            CodexQuotaEstimate.fit(points: points, work: training + pending, reset: reset,
+                                    now: point(cutoff, 0).date, weekly: true, boosted: boosted)
+        }
+        let tiny = row(21, 10)
+        let once = try #require(fit(history, [tiny]))
+        #expect(abs(once.remaining - 89.99) < 1e-8)
+        #expect(fit(history, [tiny], cutoff: 30)?.remaining == once.remaining)
+        let repeated = history + [point(22, 10, direct: true), point(23, 10)]
+        #expect(fit(repeated, [tiny])?.remaining == once.remaining)
+        #expect(fit(repeated, [tiny, row(24, 10)])?.remaining == 89.98)
+        let nearBoundary = [row(21, 970)]
+        #expect(fit(repeated, nearBoundary)?.remaining == 89.03)
+        #expect(fit(repeated, nearBoundary, boosted: false)?.remaining == 89.1)
+        var unconfirmed = row(24, 1_000)
+        unconfirmed.provisional = true
+        #expect(fit(history, [unconfirmed]) == nil)
+        #expect(fit(history, [tiny, unconfirmed])?.remaining == once.remaining)
+        #expect(fit(history, [row(24, 10, model: "another")]) == nil)
+        #expect(fit([history.last!], [tiny]) == nil)
+        #expect(fit(history + [point(24, 0, direct: true)], [tiny]) == nil)
+    }
+
+    @Test func validatedBoostFractionsAcceptANewerAccountCorrectionInEitherDirection() throws {
+        let reset = start.addingTimeInterval(604_800)
+        let history = (0...6).map { point(4 * $0, 10 + Double(4 * $0)) }
+        let training = (1...24).map { minute in
+            CodexQuotaWork(id: "training-\(minute)", date: point(minute, 0).date.addingTimeInterval(-1),
+                           tokens: 200, model: "gpt-test")
+        }
+        func fit(_ observed: [CodexQuotaForecast.Point], _ pending: [CodexQuotaWork], boosted: Bool = true) -> CodexQuotaEstimate? {
+            CodexQuotaEstimate.fit(points: observed, work: training + pending, reset: reset,
+                                    now: point(30, 0).date, weekly: true, boosted: boosted)
+        }
+        let tiny = row(25, 2)
+        let small = try #require(fit(history, [tiny]))
+        #expect(small.validationIntervals >= 3 && abs(small.remaining - 65.99) < 1e-8)
+        #expect(fit(history, [tiny], boosted: false) == nil)
+        // A validated fit may extrapolate past an integer after the last observation.
+        // A later unchanged account read constrains work it covers to that integer band.
+        let newWork = [row(25, 240)]
+        let forecast = try #require(fit(history, newWork))
+        #expect(abs(forecast.remaining - 64.8) < 1e-8)
+        let confirmed = history + [point(26, 34, direct: true)]
+        let revised = try #require(fit(confirmed, newWork))
+        #expect(revised.remaining > forecast.remaining && revised.remaining == 65.01)
+        #expect(fit(confirmed + [point(27, 34, direct: true)], newWork)?.remaining == revised.remaining)
+        #expect(fit(confirmed, newWork + [row(28, 2)])?.remaining == 65.0)
+    }
+
     @Test func repeatedIntegerLogsLeaveBoundedFractionalResolutionAndUnknownWorkIsNotCharged() throws {
         let plateaus = calibration + [point(22, 34), point(24, 34)]
         let active = training + [row(21, 60), row(23, 200), row(25, 40)]

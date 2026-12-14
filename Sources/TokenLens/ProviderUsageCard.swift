@@ -29,6 +29,7 @@ struct CodexQuotaGauge: View {
     var measuredAt: Date?
     var estimate: CodexQuotaEstimate?
     var separateEstimate = false
+    var boosted = false
     var calibrationLabel = "额度样本不足"
     var syncingRequests = false
     var retainedEstimate = false
@@ -57,6 +58,7 @@ struct CodexQuotaGauge: View {
     private var readingHelp: String {
         var lines = ["上次实测 " + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
         if let estimate { lines.append("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard)) }
+        if boosted { lines.append("Boost 显示本地估算到百分位，收到新的官方读数后会重新校准。") }
         if retainedEstimate { lines.append("显示上次有效估余，等待最新记录校准") }
         if syncingRequests { lines.append("正在同步请求记录") }
         lines.append(resetText)
@@ -86,7 +88,7 @@ struct CodexQuotaGauge: View {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text("估余").foregroundStyle(.secondary)
                     if let estimate {
-                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale))
+                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale, boosted: boosted))
                             .foregroundStyle(color)
                         if retainedEstimate {
                             Image(systemName: syncingRequests ? "arrow.triangle.2.circlepath" : "clock")
@@ -132,12 +134,6 @@ struct CodexQuotaGauge: View {
 }
 
 extension CodexQuotaEstimate {
-    /// Weekly windows can start with a conservatively scaled response to measured work.
-    /// Held-out evidence takes precedence when it favors retaining the measured reading.
-    var showsFractionalRemaining: Bool {
-        workWeight >= 0.6 && (weeklyCalibrationPoints >= 1 || validationIntervals >= 3)
-    }
-
     /// Until later evidence can resolve a fraction, a sub-point movement cannot
     /// distinguish the estimate from the last integer reading.
     func displayable(against measured: Double, at now: Date) -> Self? {
@@ -153,29 +149,33 @@ struct QuotaNumberPlaces: Equatable {
     let estimated: Bool
     let separator: String
     private let whole: [Character]
-    let tenth: Character?
+    private let fraction: [Character]
     let displayedValue: Double
 
-    init(measured: Double, estimate: CodexQuotaEstimate?, locale: Locale) {
+    init(measured: Double, estimate: CodexQuotaEstimate?, locale: Locale, boosted: Bool = false) {
         let remaining = estimate?.remaining ?? measured
         let showsTenths = estimate?.showsFractionalRemaining ?? (measured.rounded() != measured)
-        let precision = showsTenths ? 1 : 0
+        let precision = showsTenths ? (boosted && estimate != nil ? 2 : 1) : 0
         let number = remaining.formatted(.number.grouping(.never).precision(.fractionLength(precision)).locale(locale))
         let digits = number.filter(\.isNumber)
         estimated = estimate != nil
         separator = locale.decimalSeparator ?? "."
         whole = Array(digits.dropLast(precision).reversed())
-        tenth = precision == 1 ? digits.last : nil
+        fraction = Array(digits.suffix(precision))
         let magnitude = digits.reduce(0) { $0 * 10 + ($1.wholeNumberValue ?? 0) }
-        displayedValue = Double(magnitude) / (precision == 1 ? 10 : 1)
+        displayedValue = Double(magnitude) / [1.0, 10.0, 100.0][precision]
         label = (estimated ? "≈" : "") + number + "%"
     }
 
     func digit(at place: Int) -> Character? {
-        if place == -1 { return tenth }
+        if place < 0 {
+            let position = -(place + 1)
+            return fraction.indices.contains(position) ? fraction[position] : nil
+        }
         return whole.indices.contains(place) ? whole[place] : nil
     }
 
+    var fractionCount: Int { fraction.count }
     var integerPlaces: Range<Int> { whole.indices }
 }
 
@@ -195,9 +195,11 @@ private struct QuotaNumberReadout: View {
                     }
                 }
             }
-            if let glyph = places.tenth {
+            if places.fractionCount > 0 {
                 Text(verbatim: places.separator)
-                rolling(glyph)
+                ForEach(0..<places.fractionCount, id: \.self) { offset in
+                    if let glyph = places.digit(at: -(offset + 1)) { rolling(glyph) }
+                }
             }
             Text(verbatim: "%")
         }

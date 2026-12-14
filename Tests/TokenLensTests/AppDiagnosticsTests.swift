@@ -35,6 +35,27 @@ struct AppDiagnosticsTests {
         #expect((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     }
 
+    @Test func boostLogsHundredthsInBothDirectionsAndStopsAtDisplayedPrecision() async throws {
+        let dir = directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = AppDiagnostics(directory: dir)
+        for amount in [89.92, 89.91, 89.911, 89.93] {
+            log.weekly(measured: 90, estimate: amount, state: "estimated", direct: true,
+                       observed: .now, reset: nil, boost: true)
+        }
+        log.weekly(measured: 90, estimate: 89.93, state: "last_estimate", direct: true, observed: .now, reset: nil,
+                   boost: true, estimateDigits: 1)
+        log.weekly(measured: 90, estimate: 89.93, state: "estimated", direct: true, observed: .now, reset: nil)
+        let url = try await log.fileForViewing()
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == 5)
+        let amounts = lines.compactMap { $0.split(separator: " ").first { $0.hasPrefix("estimate=") } }
+        #expect(amounts == ["estimate=89.92", "estimate=89.91", "estimate=89.93", "estimate=89.9", "estimate=89.9"])
+        #expect(lines.first?.contains("mode=boost measured=90.0") == true)
+        #expect(lines.dropLast().last?.contains("mode=boost measured=90.0 estimate=89.9 state=last_estimate") == true)
+        #expect(lines.last?.contains("mode=standard") == true)
+    }
+
     @Test func concurrentWritersRotateWithinTheSameBudget() async throws {
         let dir = directory()
         defer { try? FileManager.default.removeItem(at: dir) }

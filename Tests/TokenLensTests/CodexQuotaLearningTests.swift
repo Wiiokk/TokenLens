@@ -16,7 +16,7 @@ struct CodexQuotaLearningTests {
 
     func date(_ second: Int) -> Date { start.addingTimeInterval(Double(second)) }
 
-    func replay(_ samples: [Sample], through end: Int, pending: Int) throws -> CodexQuotaEstimate? {
+    func replay(_ samples: [Sample], through end: Int, pending: Int, boosted: Bool = false) throws -> CodexQuotaEstimate? {
         // A new forecast is reconstructed from serializable index rows at every cutoff.
         // All activity for the next interval is known one second before its receipt.
         let rows = ([10.0] + samples.map(\.used)).enumerated().map { i, used in
@@ -43,7 +43,7 @@ struct CodexQuotaLearningTests {
         let reopened = try JSONDecoder().decode([QuotaReading].self, from: JSONEncoder().encode(rows + futureRows))
         let reopenedWork = try JSONDecoder().decode([CodexQuotaWork].self, from: JSONEncoder().encode(work))
         return CodexQuotaForecast.build(report: report, window: window, root: "/test",
-                                        readings: reopened.sorted { $0.date < $1.date }, work: reopenedWork, at: now).estimate
+                                        readings: reopened.sorted { $0.date < $1.date }, work: reopenedWork, at: now, boosted: boosted).estimate
     }
 
     @Test func laterConfirmedChangesImproveTimeOrderedPredictionsAfterAWorkloadShift() throws {
@@ -69,6 +69,26 @@ struct CodexQuotaLearningTests {
         print("Quota learning synthetic MAE (5 held-out blocks), learned / long / frozen:", learnedError / 5, longError / 5, frozenError / 5)
     }
 
+    @Test func boostedWorkAdaptsAfterHeldOutChangesInTheConsumptionRate() throws {
+        // The independent synthetic meter charges 4 points per 800 tokens, then per 500.
+        // Score one 125-token receipt per holdout before the official endpoint arrives.
+        let samples = (1...20).map { Sample(used: 10 + Double(4 * $0), tokens: $0 <= 10 ? 800 : 500) }
+        var errors: [Double] = []
+        for pastCount in 10..<19 {
+            let balance = 100 - samples[pastCount - 1].used
+            let actual = balance - 1
+            let fit = try #require(try replay(samples, through: pastCount, pending: 25, boosted: true))
+            let visible = (fit.remaining * 100).rounded() / 100
+            errors.append(abs(visible - actual))
+            let withoutFuture = Array(samples.prefix(pastCount + 1))
+            #expect(try replay(withoutFuture, through: pastCount, pending: 25, boosted: true) == fit)
+        }
+        let early = errors.prefix(3).reduce(0, +) / 3
+        let late = errors.suffix(3).reduce(0, +) / 3
+        #expect(early > 0.2 && late < early / 2)
+        print("Boost weekly synthetic MAE in points, first / last 3 after rate change:", early, late)
+    }
+
     @Test func weeklyTenthsFollowConfirmedWorkBetweenIntegerObservations() throws {
         // This synthetic meter reports only whole points. Hold back its exact balance for scoring;
         // the fit sees two one-point steps, then the same integer from alternating sources.
@@ -89,7 +109,7 @@ struct CodexQuotaLearningTests {
             let estimate = try #require(CodexQuotaEstimate.fit(points: readings, work: work, reset: windowEnd,
                                                                 now: date(t), weekly: true))
             let value = QuotaNumberPlaces(measured: 68, estimate: estimate, locale: Locale(identifier: "zh_CN"))
-            digits.insert(try #require(value.tenth?.wholeNumberValue))
+            digits.insert(try #require(value.digit(at: -1)?.wholeNumberValue))
             error += abs(actual - value.displayedValue)
             measuredError += abs(actual - 68)
             #expect(CodexQuotaEstimate.fit(points: readings, work: work, reset: windowEnd,

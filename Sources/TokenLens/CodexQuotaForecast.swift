@@ -35,7 +35,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
 
     static func build(report: ReportedQuota, window: CodexQuota.Window, root: String,
                       readings: [QuotaReading], work: [CodexQuotaWork] = [], at now: Date = .now,
-                      accountSnapshot: CodexQuota? = nil) -> Self {
+                      accountSnapshot: CodexQuota? = nil, boosted: Bool = false) -> Self {
         let snapshot = report.snapshot
         guard let account = snapshot.accountKey, let reset = window.resetsAt,
               let minutes = window.minutes, minutes > 0,
@@ -107,7 +107,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
             }
         }
         let fit: CodexQuotaEstimate.Fit = report.id == "codex"
-            ? CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: now, weekly: minutes == 10_080)
+            ? CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: now, weekly: minutes == 10_080, boosted: boosted)
             : .unavailable
         let cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
         let index = points.partitioningIndex { $0.date >= cutoff }

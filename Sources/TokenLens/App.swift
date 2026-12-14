@@ -97,6 +97,7 @@ struct Entry {
         let demo = AppPreferences.isDemo
         let settings = AppSettings(defaults: AppPreferences.defaults)
         let store = UsageStore(settings: settings, demo: demo)
+        if demo && CommandLine.arguments.contains("--demo-boost") { store.boost.toggle(in: store) }
         let deadline = Date().addingTimeInterval(30)
         while !store.hasLoaded && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
         RunLoop.main.run(until: Date().addingTimeInterval(1))
