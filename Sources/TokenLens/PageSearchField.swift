@@ -61,7 +61,9 @@ struct ClientFilterPicker: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            picker.pickerStyle(.segmented).fixedSize()
+            GlassSegments("筛选工具", selection: $client, values: [nil] + Client.allCases.map(Optional.some)) {
+                $0?.short ?? "全部工具"
+            }.fixedSize()
             picker.pickerStyle(.menu).fixedSize()
         }
     }

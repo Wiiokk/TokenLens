@@ -4,6 +4,16 @@ import Testing
 @testable import TokenLens
 
 struct MenuBarPanelTests {
+    @Test @MainActor func newInstallUsesGlassAndExistingMaterialChoiceSurvivesReload() throws {
+        let name = "tokenlens.test.material." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.glassPanels)
+        settings.glassPanels = false
+        #expect(!AppSettings(defaults: defaults).glassPanels)
+    }
+
     @Test @MainActor func reopenedPanelDropsExpiredLiveEntries() {
         let last = Date(timeIntervalSince1970: 1_800_000_000)
         let expiry = last.addingTimeInterval(120)

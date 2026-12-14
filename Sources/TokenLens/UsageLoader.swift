@@ -554,10 +554,11 @@ enum UsageLoader {
     private static func indexedParse(url: URL, modified: Date, size: Int, old: FileParse?, kind: Client,
                                      zstd: String?, slots: DispatchSemaphore, index: LedgerIndex?,
                                      mode: LedgerIndex.Mode, knownTitles: Set<String>) -> FileParse? {
+        let outdated = kind == .codex && (old?.quotaSchemaCurrent == false || old?.codex?.waits?.needsQuestionReplay == true)
+        let old = outdated ? nil : old
         guard let index, let identity = LedgerFileIdentity(url) else {
             return mode == .previous ? nil : refresh(url, modified: modified, size: size, old: old, kind: kind, zstd: zstd, slots: slots)
         }
-        let old = kind == .codex && old?.quotaSchemaCurrent == false ? nil : old
         if mode == .refresh, let old, old.indexIdentity == identity { return old }
         if mode != .rebuild && old == nil {
             slots.wait()

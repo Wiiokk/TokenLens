@@ -59,6 +59,58 @@ struct LedgerPricingTests {
         #expect(full.recalculated == 5)
     }
 
+    @Test func switchDelayFollowsInputCadenceOnlyWhileThePreviousResultIsUnfinished() {
+        #expect(UsageStore.switchDelay(interval: nil, unfinished: true) == nil)
+        #expect(UsageStore.switchDelay(interval: .milliseconds(65), unfinished: false) == nil)
+        #expect(UsageStore.switchDelay(interval: .milliseconds(2), unfinished: true) == .milliseconds(32))
+        #expect(UsageStore.switchDelay(interval: .milliseconds(18), unfinished: true) == .milliseconds(34))
+        #expect(UsageStore.switchDelay(interval: .milliseconds(65), unfinished: true) == .milliseconds(81))
+        #expect(UsageStore.switchDelay(interval: .milliseconds(117), unfinished: true) == .milliseconds(120))
+        #expect(UsageStore.switchDelay(interval: .milliseconds(125), unfinished: true) == nil)
+    }
+
+    @Test @MainActor func rapidFilterChoicesPublishOnlyTheLastSelectionAndAppearanceKeepsItsIndex() async throws {
+        let suite = "local.tokenlens.filter-burst." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let store = UsageStore(settings: settings, demo: true)
+        func settle() async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+            while store.analysisGeneration == 0 || store.appliedRevision != store.revision {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        try await settle()
+        let baseline = store.buildGeneration
+        for _ in 0..<8 {
+            store.select(.week)
+            settings.homeProvider = .claude
+            store.select(.today)
+            settings.homeProvider = .deepseek
+        }
+        #expect(store.scope == .vendor(.deepseek) && store.range == .today)
+        // A page visit between the click and its new aggregate must not index the old ledger selection.
+        await store.prepareAnalysis(for: .flow)
+        #expect(store.recordsGeneration < 0 && store.flowsGeneration < 0)
+        try await settle()
+        #expect(store.buildGeneration == baseline + 1)
+        #expect(store.snapshot.range == .today && store.snapshot.vendor == .deepseek)
+        await store.prepareAnalysis(for: .requests)
+        let ready = store.recordsGeneration
+        store.select(.today)
+        store.selectScope(.vendor(.deepseek))
+        settings.homeProvider = .deepseek
+        settings.glassPanels.toggle()
+        settings.theme = .dark
+        settings.tint = 0.35
+        settings.menuBarMode = .icon
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(store.buildGeneration == baseline + 1 && store.recordsGeneration == ready)
+        #expect(defaults.string(forKey: "theme") == ThemeMode.dark.rawValue && defaults.double(forKey: "tint") == 0.35)
+    }
+
     @Test @MainActor func overviewDefersIndexesAndSwitchesPublishConsistentGenerations() async throws {
         let domain = "local.tokenlens.lazy-tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: domain))

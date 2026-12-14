@@ -13,14 +13,10 @@ struct RateDirectionTests {
         for direction in [Pulse.RateDirection.rising, .falling, .steady] {
             let timeline = KeyframeTimeline(initialValue: CGFloat.zero) { RateDirectionMark.bounce(for: direction) }
             #expect(timeline.value(progress: 0) == 0)
-            if direction == .steady {
-                #expect(timeline.duration == 0)
-            } else {
-                #expect(RateDirectionMark.pitch >= 16)
-                #expect(timeline.value(time: 0.24) >= RateDirectionMark.pitch + 2.4)
-                #expect(timeline.value(time: timeline.duration + 0.001) == RateDirectionMark.pitch)
-                #expect(timeline.duration <= 0.51)
-            }
+            #expect(RateDirectionMark.pitch >= 16)
+            #expect(timeline.value(time: 0.24) >= RateDirectionMark.pitch + 2.4)
+            #expect(timeline.value(time: timeline.duration + 0.001) == RateDirectionMark.pitch)
+            #expect(timeline.duration <= 0.51)
         }
     }
 
@@ -28,7 +24,9 @@ struct RateDirectionTests {
         // Transparent padding reveals any glyph escaping its 14 × 18 pt slot.
         func pixels(_ direction: Pulse.RateDirection, _ travel: CGFloat, offset: CGFloat = 0) throws -> Set<Int> {
             let renderer = ImageRenderer(content: RateDirectionMark(sample: RateArrowSample(direction: direction, rate: 100))
-                .glyphs(at: travel).offset(y: offset).padding(8))
+                .glyphs(at: travel)
+                .offset(x: direction == .steady ? offset : 0, y: direction == .steady ? 0 : offset)
+                .padding(8))
             renderer.scale = 2
             let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
             #expect(bitmap.pixelsWide == 60 && bitmap.pixelsHigh == 68)
@@ -42,7 +40,7 @@ struct RateDirectionTests {
             return ink
         }
 
-        for direction in [Pulse.RateDirection.rising, .falling] {
+        for direction in [Pulse.RateDirection.rising, .falling, .steady] {
             let pitch = RateDirectionMark.pitch
             let start = try pixels(direction, 0)
             let middle = try pixels(direction, pitch / 2)
@@ -50,9 +48,15 @@ struct RateDirectionTests {
             let expected = try pixels(direction, 0, offset: direction == .rising ? -2 : 2)
             #expect(try pixels(direction, 2) == expected)
             #expect(try pixels(direction, pitch) == start)
-            #expect(middle.contains { $0 / 60 < 22 })
-            #expect(middle.contains { $0 / 60 >= 46 })
-            #expect(!middle.contains { (32...35).contains($0 / 60) })
+            if direction == .steady {
+                #expect(middle.contains { $0 % 60 < 22 })
+                #expect(middle.contains { $0 % 60 >= 38 })
+                #expect(!middle.contains { (28...31).contains($0 % 60) })
+            } else {
+                #expect(middle.contains { $0 / 60 < 22 })
+                #expect(middle.contains { $0 / 60 >= 46 })
+                #expect(!middle.contains { (32...35).contains($0 / 60) })
+            }
             #expect(try !pixels(direction, pitch + 2.5).isEmpty)
         }
     }
@@ -76,8 +80,26 @@ struct RateDirectionTests {
         #expect(change(90, .falling, 6) == 3)
         #expect(change(60, .falling, 7, animated: false) == 3)
         #expect(change(59, .falling, 8) == 3)
-        #expect(change(20, .steady, 9) == 3)
-        #expect(change(29, .steady, 10) == 3)
+        #expect(change(20, .steady, 9) == 4)
+        #expect(change(29, .steady, 10) == 5)
+        #expect(change(29, .steady, 11) == 5)
+        #expect(change(19, .steady, 12) == 6)
+    }
+
+    @Test func entryAndPreviewShareTheSampleCooldownAndRapidReversalsSettle() {
+        let steady = RateArrowSample(direction: .steady, rate: 500)
+        let up = RateArrowSample(direction: .rising, rate: 505)
+        var cue = RateArrowCue()
+        cue.present(steady, at: 0)
+        #expect(cue.sequence == 1 && cue.playing == .steady)
+        cue.present(steady, at: 0.2)
+        #expect(cue.sequence == 1)
+        cue.update(from: steady, to: up, at: 0.3, animated: true)
+        #expect(cue.sequence == 1 && cue.playing == nil)
+        cue.present(up, at: 1)
+        #expect(cue.sequence == 2 && cue.playing == .rising)
+        cue.update(from: up, to: steady, at: 2, animated: false)
+        #expect(cue.sequence == 2 && cue.playing == nil)
     }
 
     @Test func confirmsSuccessiveChangesOfTheRollingRate() {

@@ -3,6 +3,18 @@ import Testing
 @testable import TokenLens
 
 struct PageMotionTests {
+    @Test @MainActor func dashboardBackdropAlsoReachesALateAttachedTitlebar() {
+        _ = NSApplication.shared
+        let attachment = WindowAccessor.Attachment()
+        #expect(attachment.window == nil)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 400),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = false
+        window.contentView?.addSubview(attachment)
+        #expect(window.titlebarAppearsTransparent && window.titlebarSeparatorStyle == .none)
+        #expect(!window.isOpaque && window.backgroundColor.alphaComponent == 0)
+    }
+
     @Test func rangeKeyboardNavigationStopsAtTheTwoEdges() {
         let ranges = TimeRange.allCases
         #expect(ranges.first?.neighbor(.left) == nil)
@@ -118,14 +130,15 @@ struct PageMotionTests {
         #expect(presentation.trigger(sequence: 2, ready: true) == 2)
     }
 
-    @Test func visitingANewDestinationDoesNotInheritAReversalsCooldown() {
+    @Test func burstDoesNotStartOverlappingEntrancesAndDeliberateNewDestinationStillAnimates() {
         let cadence = MotionCadence<Page>()
         #expect(!cadence.observe(.overview, at: 1, distinctRoutes: true).animated)
         #expect(cadence.observe(.requests, at: 2, distinctRoutes: true).animated)
-        #expect(cadence.observe(.models, at: 2.15, distinctRoutes: true).animated)
+        #expect(!cadence.observe(.models, at: 2.15, distinctRoutes: true).animated)
         #expect(!cadence.observe(.requests, at: 2.30, distinctRoutes: true).animated)
         #expect(!cadence.observe(.models, at: 2.48, distinctRoutes: true).animated)
-        #expect(cadence.observe(.overview, at: 2.60, distinctRoutes: true).animated)
+        #expect(!cadence.observe(.overview, at: 2.60, distinctRoutes: true).animated)
+        #expect(cadence.observe(.trends, at: 2.90, distinctRoutes: true).animated)
     }
 
     @Test func rapidReversalsStayQuietUntilAFullIntervalAfterTheLastChange() {

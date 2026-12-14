@@ -72,7 +72,7 @@ struct DayReplayView: View {
         }
         .onDisappear { playing = false }
         .onChange(of: phase) { _, phase in if phase != .active { playing = false } }
-        .sheet(item: $opened) { mark in
+        .lensSheet(item: $opened) { mark in
             SessionTimelineView(sessionID: mark.session, title: store.sessionTitle(mark.session), fullSession: true, recordID: mark.recordID)
         }
     }
@@ -100,7 +100,7 @@ struct DayReplayView: View {
                 if !playing && nextIndex(in: replay) == nil { select(0, in: replay) }
                 playing.toggle()
             } label: { Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 17) }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.space, modifiers: [])
+                .buttonStyle(.glassProminent).keyboardShortcut(.space, modifiers: [])
                 .accessibilityLabel(playing ? "暂停" : "按事件播放").help("逐条播放，跳过没有记录的时段")
             Button {
                 playing = false; select((index ?? 0) - 1, in: replay)
@@ -156,10 +156,8 @@ struct DayReplayView: View {
                 legend("diamond.fill", "压缩", Palette.warning)
                 legend("circle", "模型切换", Palette.series(6))
                 Spacer()
-                Picker("轨道刻度", selection: $hourScale) {
-                    Text("全天").tag(false)
-                    Text("当前小时").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 130).controlSize(.small)
+                GlassSegments("轨道刻度", selection: $hourScale, values: [false, true]) { $0 ? "当前小时" : "全天" }
+                    .controlSize(.small).fixedSize()
             }
         }
     }
@@ -183,7 +181,7 @@ struct DayReplayView: View {
                                 Button(mark.project.isEmpty ? mark.detail : mark.project + " · " + mark.detail) {
                                     playing = false; opened = mark
                                 }
-                                .buttonStyle(.bordered).controlSize(.mini).help(store.sessionTitle(mark.session))
+                                .buttonStyle(LensActionStyle()).controlSize(.mini).help(store.sessionTitle(mark.session))
                             }
                         }
                     }

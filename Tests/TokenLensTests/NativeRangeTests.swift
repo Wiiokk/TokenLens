@@ -14,6 +14,10 @@ struct NativeRangeTests {
         control.apply(.week, compact: true, activate: collect)
         control.sizeToFit()
         #expect(control.segmentCount == TimeRange.allCases.count)
+        #expect(control.borderShape == .capsule)
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { #expect(control.role == .tabs) }
+        #endif
         let compactSize = control.intrinsicContentSize
         control.apply(.week, compact: false, activate: collect)
         #expect(control.intrinsicContentSize.width > compactSize.width)

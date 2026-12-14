@@ -65,8 +65,8 @@ struct ProjectAtlasView: View {
         }
         .onDisappear { playing = false }
         .onChange(of: phase) { _, new in if new != .active { playing = false } }
-        .sheet(item: $replay) { DayReplayView(day: $0.date) }
-        .sheet(item: $project) { ProjectStoryView(projectID: $0.id) }
+        .lensSheet(item: $replay) { DayReplayView(day: $0.date) }
+        .lensSheet(item: $project) { ProjectStoryView(projectID: $0.id) }
         .alert("无法保存星图", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
             Button("好") { exportError = nil }
         } message: { Text(exportError ?? "") }

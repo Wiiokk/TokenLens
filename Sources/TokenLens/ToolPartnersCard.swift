@@ -27,10 +27,8 @@ struct ToolPartnersCard: View {
                 Label("工具搭档", systemImage: "square.grid.3x3")
                     .font(.headline)
                 Spacer()
-                Picker("统计方式", selection: $parallel) {
-                    Text("同一轮次").tag(false)
-                    Text("同时执行").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 174)
+                GlassSegments("统计方式", selection: $parallel, values: [false, true]) { $0 ? "同时执行" : "同一轮次" }
+                    .frame(width: 174)
                     .interactionMotion(value: parallel)
             }
             if partners.kinds.count < 2 {
@@ -64,7 +62,7 @@ struct ToolPartnersCard: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .sheet(item: $selected) { pair in
+        .lensSheet(item: $selected) { pair in
             ToolPairTurnsSheet(snapshot: snapshot, pair: pair, parallel: parallel)
         }
     }

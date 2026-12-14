@@ -241,6 +241,9 @@ struct TokenLensApp: App {
                 SessionTimelineView(sessionID: destination.ledgerID,
                                     title: signal?.displayName ?? store.sessionTitle(destination.ledgerID),
                                     fullSession: true, activitySession: destination)
+                    .buttonStyle(LensActionStyle())
+                    .background(WindowBackdrop())
+                    .containerBackground(.clear, for: .window)
                     .environment(store).environment(settings)
                     .defaultAppStorage(AppPreferences.defaults)
                     .preferredColorScheme(settings.theme.scheme)

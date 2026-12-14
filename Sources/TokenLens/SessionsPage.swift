@@ -379,12 +379,12 @@ struct SessionInspector: View {
             timeline = result; preview = sample
             loadedScope = requestedScope
         }
-        .sheet(isPresented: $showModelComparison) {
+        .lensSheet(isPresented: $showModelComparison) {
             ModelSimulationSheet(title: row.title, timeline: timeline, revision: loadedScope,
                                  isCurrent: loadedScope == scope)
         }
-        .sheet(isPresented: $showTimeline) { SessionTimelineView(sessionID: row.id, title: row.title) }
-        .sheet(isPresented: $showExecution) { ExecutionSessionView(sessionID: row.id) }
+        .lensSheet(isPresented: $showTimeline) { SessionTimelineView(sessionID: row.id, title: row.title) }
+        .lensSheet(isPresented: $showExecution) { ExecutionSessionView(sessionID: row.id) }
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

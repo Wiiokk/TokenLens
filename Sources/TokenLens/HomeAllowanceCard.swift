@@ -40,8 +40,8 @@ struct HomeAllowanceCard: View {
             }.fixedSize(horizontal: false, vertical: true)
                 .interactionMotion(value: expanded)
         }
-        .sheet(isPresented: $showHistory) { QuotaHistoryView(provider: settings.homeProvider) }
-        .sheet(isPresented: $connecting) { ConnectClaudeSheet() }
+        .lensSheet(isPresented: $showHistory) { QuotaHistoryView(provider: settings.homeProvider) }
+        .lensSheet(isPresented: $connecting) { ConnectClaudeSheet() }
         .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: store.plan) }
     }
 

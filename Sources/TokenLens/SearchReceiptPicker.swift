@@ -27,7 +27,7 @@ struct SearchReceiptPicker: View {
             }.controlSize(.small)
             if let note { Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
-        .sheet(isPresented: $picking) {
+        .lensSheet(isPresented: $picking) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(reviewing ? "已关联的回执" : "关联一条回执").font(.headline)
                 Text(event.project + " · " + event.date.formatted(date: .abbreviated, time: .standard))

@@ -8,6 +8,7 @@ let package = Package(
         .executableTarget(
             name: "TokenLens",
             path: "Sources/TokenLens",
+            resources: [.copy("ProviderMarks")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(name: "TokenLensTests", dependencies: ["TokenLens"],

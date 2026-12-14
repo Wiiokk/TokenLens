@@ -91,6 +91,7 @@ extension EnvironmentValues {
 /// extends the quiet window, so a burst stops immediately and never schedules a replay.
 struct MotionVisit: Equatable {
     static let quietPeriod = 0.65
+    static let pageEntranceDuration = 0.24
     static let initial = Self(sequence: 0, animated: false, changedAt: 0)
     let sequence: UInt
     let animated: Bool
@@ -112,9 +113,31 @@ final class MotionCadence<Value: Equatable> {
         previous = current
         current = .some(value)
         if firstSelection { return visit }
-        let play = visit.sequence == 0 || now >= visit.changedAt + MotionVisit.quietPeriod || (distinctRoutes && !reversal)
+        // A deliberate new page can animate as soon as the previous slide ends.
+        // During a burst the renderer only needs the most recent destination.
+        let interval = distinctRoutes && !reversal ? MotionVisit.pageEntranceDuration : MotionVisit.quietPeriod
+        let play = visit.sequence == 0 || now >= visit.changedAt + interval
         visit = MotionVisit(sequence: visit.sequence &+ 1, animated: play, changedAt: now)
         return visit
+    }
+}
+
+/// The first click uses the system animation. Later clicks delivered by the
+/// same native control before it settles commit the value in a quiet transaction.
+@MainActor
+final class SelectionMotion {
+    private var lastActivation = -Double.infinity
+
+    func perform(at now: TimeInterval = ProcessInfo.processInfo.systemUptime, _ action: () -> Void) {
+        let quick = now - lastActivation < MotionVisit.pageEntranceDuration
+        lastActivation = now
+        if quick {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction, action)
+        } else {
+            action()
+        }
     }
 }
 
@@ -193,7 +216,6 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
                 let remaining = play ? (awaitingLayout ? 1 : progress) : 0
                 surface
                     .offset(x: 26 * remaining)
-                    .opacity(1 - 0.28 * Double(remaining))
             } keyframes: { _ in
                 Self.entrance(playing: play)
             }
@@ -211,7 +233,7 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
         KeyframeTrack(\CGFloat.self) {
             if playing {
                 MoveKeyframe(CGFloat(1))
-                CubicKeyframe(0, duration: 0.34, startVelocity: -4, endVelocity: 0)
+                CubicKeyframe(0, duration: MotionVisit.pageEntranceDuration, startVelocity: -4, endVelocity: 0)
             } else {
                 MoveKeyframe(CGFloat.zero)
             }

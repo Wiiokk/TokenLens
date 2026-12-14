@@ -183,7 +183,7 @@ struct OfficialImpactSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+            .lensSurface(in: RoundedRectangle(cornerRadius: 10))
     }
     private func stamp(_ date: Date) -> String { date.formatted(date: .numeric, time: .standard) }
     private func rate(_ rate: Double?) -> String { rate?.formatted(.number.precision(.significantDigits(1...8))) ?? "—" }

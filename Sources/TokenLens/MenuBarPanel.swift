@@ -26,16 +26,14 @@ struct MenuBarPanel: View {
                 .transaction { $0.animation = nil; $0.disablesAnimations = true }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 9) {
-                        todayBlock
-                        vendorBar
-                        Divider()
-                        liveBlock
-                        Divider()
-                        quotaBlock
-                        Divider()
-                        trendSummary
-                        Divider()
-                        sessionsBlock.id("menu-sessions")
+                        panelSection {
+                            todayBlock
+                            vendorBar
+                        }
+                        panelSection { liveBlock }
+                        panelSection { quotaBlock }
+                        panelSection { trendSummary }
+                        panelSection { sessionsBlock }.id("menu-sessions")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 1)
@@ -45,6 +43,7 @@ struct MenuBarPanel: View {
             }
         }
         .padding(13)
+        .buttonStyle(LensActionStyle())
         .environment(\.boostCounting, store.boost.enabled)
         .environment(\.motionDisabled, motionDisabled || lowPower)
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
@@ -59,6 +58,13 @@ struct MenuBarPanel: View {
         // The popover owns one adaptive material across its arrow and its body, including
         // the native accessibility fallback. Give its one scrolling column a finite viewport.
         .frame(width: 370, height: height)
+    }
+
+    private func panelSection<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .lensSurface(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     static func height(on screenHeight: CGFloat?) -> CGFloat {

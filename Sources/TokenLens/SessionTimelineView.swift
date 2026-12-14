@@ -186,7 +186,7 @@ struct SessionTimelineView: View {
             zoomSample = sample; sampledScope = key
         }
         .onChange(of: fullSession) { _, _ in zoom = nil }
-        .sheet(item: $detail) { RecordDetailSheet(record: $0) }
+        .lensSheet(item: $detail) { RecordDetailSheet(record: $0) }
     }
 
     private var header: some View {
@@ -201,10 +201,8 @@ struct SessionTimelineView: View {
                 }
                 Spacer()
                 if !requests.isEmpty && !prepared.estimated.isEmpty {
-                    Picker("记录", selection: $showEstimates) {
-                        Text("实测请求").tag(false)
-                        Text("估算回复").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    GlassSegments("记录", selection: $showEstimates, values: [false, true]) { $0 ? "估算回复" : "实测请求" }
+                        .fixedSize()
                         .interactionMotion(value: showEstimates)
                 }
                 if let activitySession {
@@ -214,10 +212,8 @@ struct SessionTimelineView: View {
                             .font(.mono(11)).foregroundStyle(signal.phase == .waiting ? Palette.warning : .secondary)
                     }
                 } else {
-                    Picker("范围", selection: $fullSession) {
-                        Text("当前筛选").tag(false)
-                        Text("完整会话").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                    GlassSegments("范围", selection: $fullSession, values: [false, true]) { $0 ? "完整会话" : "当前筛选" }
+                        .frame(width: 200)
                         .interactionMotion(value: fullSession)
                 }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -405,7 +401,7 @@ struct SessionTimelineView: View {
                 Button("查看请求详情") { detail = r }.buttonStyle(.glass).controlSize(.small)
             }
             Spacer(minLength: 0)
-        }.padding(12).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+        }.padding(12).lensSurface(in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var eventLegend: some View {

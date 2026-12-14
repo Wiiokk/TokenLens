@@ -25,9 +25,8 @@ struct TrendsPage: View {
                         }.controlSize(.small)
                     }
                     HStack(spacing: 9) {
-                        Picker("指标", selection: $metric) {
-                            ForEach(TrendMetric.allCases) { Text($0.label).tag($0) }
-                        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        GlassSegments("指标", selection: $metric, values: TrendMetric.allCases, label: \.label)
+                            .fixedSize()
                         if metric == .tokens || metric == .cost {
                             Picker("分组", selection: $stack) {
                                 ForEach(StackMode.allCases) { mode in
@@ -79,7 +78,7 @@ struct TrendsPage: View {
             }
             .padding(14)
         }
-        .sheet(isPresented: $comparing) { PeriodComparisonSheet(current: s.interval) }
+        .lensSheet(isPresented: $comparing) { PeriodComparisonSheet(current: s.interval) }
     }
 
     private func summary(_ s: Snapshot) -> [SummaryStrip.Item] {
@@ -311,8 +310,8 @@ struct ProjectsPage: View {
             }
             .padding(14)
         }
-        .sheet(isPresented: $managing) { ProjectManagerSheet() }
-        .sheet(item: $story) { ProjectStoryView(projectID: $0.id) }
+        .lensSheet(isPresented: $managing) { ProjectManagerSheet() }
+        .lensSheet(item: $story) { ProjectStoryView(projectID: $0.id) }
     }
 
     private func summary(_ s: Snapshot) -> [SummaryStrip.Item] {

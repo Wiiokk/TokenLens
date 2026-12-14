@@ -1,0 +1,17 @@
+Token Lens uses these marks to identify the service displayed in the dashboard.
+Brand names and marks belong to their respective owners.
+
+Source: Lobe Icons, @lobehub/icons-static-svg 1.107.0 (MIT).
+Repository: https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9
+Source archive: https://registry.npmjs.org/@lobehub/icons-static-svg/-/icons-static-svg-1.107.0.tgz
+
+chatgpt.png      package/icons/openai.svg
+claude.png       package/icons/claude-color.svg
+antigravity.png  package/icons/antigravity-color.svg
+deepseek.png     package/icons/deepseek-color.svg
+
+Each original mark is uniformly scaled on a transparent 144 x 144 canvas
+and displayed in an 18 pt slot. The visible heights are approximately
+13, 13, 13.5 and 12.5 pt, respectively. Vertical padding aligns each mark
+with its English label while retaining the shapes and multicolor gradients.
+The OpenAI mark uses the system foreground color.

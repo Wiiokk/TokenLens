@@ -76,6 +76,7 @@ struct CumulativeChart: View {
     let mode: UsageChartMode
     let hourly: Bool
     let tone: Color
+    var scope: UsageScope? = nil
 
     var body: some View {
         let data = series.points
@@ -107,7 +108,7 @@ struct CumulativeChart: View {
             }
         }
         .chartXScale(domain: 0...Double(max(1, data.count)), range: .plotDimension(padding: 0))
-        .chartYScale(domain: 0...(upper * 1.07), range: .plotDimension(padding: 0))
+        .chartYScale(domain: (mode == .cumulative ? -upper * 0.29 : 0)...(upper * 1.07), range: .plotDimension(padding: 0))
         .chartYAxis {
             AxisMarks(position: .leading, values: Array(stride(from: 0.0, through: upper * 1.07, by: tickStep))) { v in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(.primary.opacity(0.18))
@@ -129,14 +130,14 @@ struct CumulativeChart: View {
             GeometryReader { geo in
                 if let anchor = proxy.plotFrame {
                     let plot = geo[anchor]
-                    CumulativeCursor(series: series, mode: mode, hourly: hourly, tone: tone,
+                    CumulativeCursor(series: series, mode: mode, hourly: hourly, tone: tone, scope: scope,
                                      yPosition: { proxy.position(forY: Double($0)) })
                         .frame(width: plot.width, height: plot.height)
                         .position(x: plot.midX, y: plot.midY)
                 }
             }
         }
-        .accessibilityLabel(mode == .cumulative ? "累计 Token 走势" : (hourly ? "每小时 Token 用量" : "每日 Token 用量"))
+        .accessibilityLabel(mode == .cumulative ? "累计 Token 走势与分时新增柱图" : (hourly ? "每小时 Token 用量" : "每日 Token 用量"))
         .interactionMotion(value: mode)
     }
 }
@@ -147,7 +148,9 @@ private struct CumulativeCursor: View {
     let mode: UsageChartMode
     let hourly: Bool
     let tone: Color
+    let scope: UsageScope?
     let yPosition: (Int) -> CGFloat?
+    @Environment(\.pixelLength) private var pixel
     @ViewState private var hover: Int?
     @ViewState private var locked: Int?
     @FocusState private var focused: Bool
@@ -158,9 +161,24 @@ private struct CumulativeCursor: View {
             let width = geo.size.width
             let step = width / CGFloat(max(1, data.count))
             let current = (locked ?? hover).flatMap { data.indices.contains($0) ? $0 : nil }
+            let baseline = yPosition(0)
             let selectedY = current.flatMap { yPosition(data[$0].tokens(for: mode)) }
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
+                    // The small histogram below zero has its own scale. A shared x-axis
+                    // keeps the selected hour or day aligned with the cumulative curve.
+                    if mode == .cumulative, let baseline, series.peak > 0 {
+                        let room = max(0, size.height - baseline - 4)
+                        let barWidth = min(14, max(pixel, step * 0.62))
+                        for (index, point) in data.enumerated() where point.added > 0 {
+                            let h = max(pixel, room * CGFloat(point.added) / CGFloat(series.peak))
+                            let rect = CGRect(x: step * point.x - barWidth / 2, y: size.height - h - 1,
+                                              width: barWidth, height: h)
+                            let opacity = current == index ? 1.0 : (point.added == series.peak ? 0.85 : 0.48)
+                            context.fill(Path(roundedRect: rect, cornerRadius: min(2, h / 2)),
+                                         with: .color(tone.opacity(opacity)))
+                        }
+                    }
                     if let current, let y = selectedY {
                         let point = data[current]
                         let x = point.x * step
@@ -187,6 +205,7 @@ private struct CumulativeCursor: View {
                         if mode == .cumulative {
                             value("累计 Token", Fmt.exact(row.total), color: tone)
                             value("累计金额", Fmt.coveredMoney(row.accumulated, approximate: true))
+                            value(hourly ? "本小时新增" : "当日新增", Fmt.exact(row.added))
                         } else {
                             value(hourly ? "本小时 Token" : "当日 Token", Fmt.exact(row.added), color: tone)
                             value("时段金额", Fmt.coveredMoney(row.amount, approximate: true))
@@ -211,6 +230,7 @@ private struct CumulativeCursor: View {
                 locked = locked == index ? nil : index
                 focused = locked != nil
             }
+            .onChange(of: scope) { hover = nil; locked = nil }
             .onChange(of: data.first?.date) { hover = nil; locked = nil }
             .onChange(of: hourly) { hover = nil; locked = nil }
             .onChange(of: data.last?.date) { if let locked, !data.indices.contains(locked) { self.locked = nil } }

@@ -108,9 +108,9 @@ struct CostWaterfallView: View {
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }.padding(14)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 11))
+            .lensSurface(in: RoundedRectangle(cornerRadius: 11))
             .interactionMotion(value: expanded)
-            .sheet(item: $selected) { CostProjectDetail(comparison: comparison, step: $0) }
+            .lensSheet(item: $selected) { CostProjectDetail(comparison: comparison, step: $0) }
     }
 
     static func signedMoney(_ value: Double) -> String {
@@ -200,8 +200,8 @@ private struct CostProjectDetail: View {
             }.font(.body.monospacedDigit())
             Divider()
             HStack {
-                Picker("记录来源", selection: $showA) { Text("A 期").tag(true); Text("B 期").tag(false) }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 104)
+                GlassSegments("记录来源", selection: $showA, values: [true, false]) { $0 ? "A 期" : "B 期" }
+                    .fixedSize()
                     .interactionMotion(value: showA)
                 Text((category?.label ?? "全部分项") + " · " + String(rows.count) + " 条").font(.caption)
                 if category != nil { Button("清除筛选") { category = nil; page = 0 }.controlSize(.small) }
@@ -243,7 +243,7 @@ private struct CostProjectDetail: View {
                 matches = fresh
                 ready = filter
             }
-            .sheet(item: $selected) { RecordDetailSheet(record: $0) }
+            .lensSheet(item: $selected) { RecordDetailSheet(record: $0) }
     }
 
     private func coverage(_ side: ComparisonSide) -> PricedAmount {

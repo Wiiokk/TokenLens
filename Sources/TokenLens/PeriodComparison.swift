@@ -105,10 +105,7 @@ struct CustomPeriodEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("范围类型", selection: $fixed) {
-                Text("最近天数").tag(false)
-                Text("指定日期").tag(true)
-            }.pickerStyle(.segmented).labelsHidden()
+            GlassSegments("范围类型", selection: $fixed, values: [false, true]) { $0 ? "指定日期" : "最近天数" }
                 .interactionMotion(value: fixed)
             if fixed {
                 DayRangeFields(days: $days)
@@ -212,10 +209,8 @@ struct PeriodComparisonSheet: View {
                 Text("B").foregroundStyle(.secondary)
                 DayRangeFields(days: $b)
             }
-            Picker("比较内容", selection: $money) {
-                Text("用量变化").tag(false)
-                Text("费用瀑布图").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().frame(width: 215)
+            GlassSegments("比较内容", selection: $money, values: [false, true]) { $0 ? "费用瀑布图" : "用量变化" }
+                .frame(width: 215)
                 .interactionMotion(value: money)
             if let result, money {
                 CostWaterfallView(comparison: result)
@@ -237,9 +232,8 @@ struct PeriodComparisonSheet: View {
                 HStack {
                     Text("Token 变化").font(.headline)
                     Spacer()
-                    Picker("分组", selection: $byModel) {
-                        Text("项目").tag(false); Text("模型").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 140)
+                    GlassSegments("分组", selection: $byModel, values: [false, true]) { $0 ? "模型" : "项目" }
+                        .frame(width: 140)
                         .interactionMotion(value: byModel)
                 }
                 let left = byModel ? result.first.models : result.first.projects

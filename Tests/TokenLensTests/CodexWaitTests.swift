@@ -46,6 +46,96 @@ struct CodexWaitTests {
         #expect(f.codex?.waits?.pending.count == 0 && f.codex?.waits?.spans.last?.end == base.addingTimeInterval(10))
     }
 
+    private func freeQuestion(_ id: String, options: [String] = [], at second: Int = 2) throws -> Data {
+        let args = try JSONSerialization.data(withJSONObject: ["questions": [["question": "Synthetic prompt", "options": options]]])
+        return try line("response_item", ["type": "function_call", "name": "request_user_input_async",
+                                          "call_id": id, "arguments": String(decoding: args, as: UTF8.self)], second)
+    }
+
+    private func userItem(_ content: [[String: Any]], thread: String? = nil, turn: String = "t1", at second: Int) throws -> Data {
+        try line("event_msg", ["type": "item_completed", "thread_id": thread ?? sid, "turn_id": turn,
+                               "item": ["type": "UserMessage", "content": content]], second)
+    }
+
+    @Test func deliveredFreeQuestionYieldsToSameTurnTextOrImageWithoutInventingADuration() throws {
+        for content in [[["type": "text", "text": "  Yes please  "]], [["type": "local_image", "path": "/synthetic/private.png"]]] {
+            var full = FileParse(modified: base, size: 0)
+            var tail = CodexState()
+            func both(_ bytes: Data, waiting: Bool) {
+                UsageLoader.consume(bytes, into: &full, kind: .codex)
+                CodexWaitState.scan(bytes, state: &tail)
+                for state in [full.codex, tail] {
+                    let waits = state?.waits
+                    #expect((waits?.signal(session: sid, project: "Atlas", at: base.addingTimeInterval(30)) != nil) == waiting)
+                    #expect(waits?.spans.isEmpty == true)
+                }
+            }
+            try both(meta() + freeQuestion("one") + userItem(content, at: 3), waiting: true)
+            try both(output("one", #"{"accepted":true}"#, at: 4) + userItem(content, thread: "other", at: 5)
+                + userItem(content, turn: "different", at: 6), waiting: true)
+            try both(userItem([["type": "text", "text": "   "]], at: 7)
+                + userItem([["type": "text", "text": "<environment_context>...</environment_context>"]], at: 8)
+                + userItem([["type": "text", "text": "<send_user_message_question_reply>[]</send_user_message_question_reply>"]], at: 9),
+                waiting: true)
+            try both(userItem(content, at: 10), waiting: false)
+            #expect(tail.waits?.dismissals?["one"] == base.addingTimeInterval(2))
+            try both(answer(0, id: "another", at: 11), waiting: false)
+            #expect(tail.waits?.pending["one"] != nil)
+            try both(answer(0, id: "one", at: 12), waiting: false)
+            #expect(tail.waits?.pending.isEmpty == true)
+        }
+    }
+
+    @Test func uncorrelatedInputCannotDismissChoicesMultipleQuestionsOrApprovals() throws {
+        let receipt = try output("one", #"{"accepted":true}"#, at: 3)
+        let approval = try line("event_msg", ["type": "exec_approval_request", "call_id": "approval", "turn_id": "t1"], 4)
+        let cases = try [freeQuestion("one", options: ["A", "B"]) + receipt,
+                         ask("one") + receipt + answer(0, id: "one", at: 4),
+                         freeQuestion("one") + receipt + freeQuestion("two", at: 4),
+                         freeQuestion("one") + receipt + approval,
+                         approval]
+        for questions in cases {
+            var state = CodexState()
+            CodexWaitState.scan(try meta() + questions + userItem([["type": "text", "text": "OK"]], at: 5), state: &state)
+            #expect(state.waits?.signal(session: sid, project: "Atlas", at: base.addingTimeInterval(6)) != nil)
+            #expect(state.waits?.dismissals == nil)
+            #expect(state.waits?.spans.isEmpty == true)
+        }
+    }
+
+    @Test func staleAsyncCheckpointReplaysQuestionAndReceiptAfterUpgrade() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "sessions/resumed.jsonl")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let second = Int(Date.now.timeIntervalSince(base)) - 10
+        let bytes = try line("session_meta", ["id": sid], second) + line("turn_context", ["turn_id": "t1"], second)
+            + freeQuestion("legacy", at: second + 1) + output("legacy", #"{"accepted":true}"#, at: second + 2)
+            + userItem([["type": "text", "text": "go"]], at: second + 3)
+        try bytes.write(to: url)
+        let identity = try #require(LedgerFileIdentity(url))
+        var file = FileParse(modified: .now, size: bytes.count)
+        UsageLoader.consume(bytes, into: &file, kind: .codex)
+        file.indexIdentity = identity
+        let known = try #require(file.codex?.waits)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(known)) as? [String: Any])
+        var pending = try #require(json["pending"] as? [String: [String: Any]])
+        pending["legacy"]?.removeValue(forKey: "replyMode")
+        json["pending"] = pending
+        json["dismissals"] = nil
+        file.codex?.waits = try JSONDecoder().decode(CodexWaitState.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(file.codex?.waits?.needsQuestionReplay == true)
+        let index = LedgerIndex(directory: root.appending(path: "index"))
+        index.write(file, path: url.path, kind: .codex, identity: identity)
+        #expect(index.read(path: url.path, kind: .codex, identity: identity) == nil)
+        let feed = CodexWaitFeed(root: root.path)
+        let report = await feed.checkpoints([url.path: file])
+        #expect(report.sessions.isEmpty && report.spans.isEmpty)
+        file.codex?.waits = known
+        index.write(file, path: url.path, kind: .codex, identity: identity)
+        #expect(index.read(path: url.path, kind: .codex, identity: identity)?.codex?.waits?.needsQuestionReplay == false)
+    }
+
     @Test func normalTextOrShellEscalationIsNotAWaitAndAbortingRetiresTheRightTurn() throws {
         var f = FileParse(modified: base, size: 0)
         let bytes = try meta() + line("response_item", ["type":"message", "role":"assistant", "content":[["text":"request_user_input_async exec_approval_request 你觉得呢？"]]], 2)
@@ -163,6 +253,28 @@ struct CodexWaitTests {
         #expect(await feed.changed([old.path], cache: [:], now: now).sessions.count == 1)
         #expect(await feed.changed([resumed.path], cache: [:], now: now).sessions.isEmpty)
         #expect(await feed.changed([old.path], cache: [:], now: now).sessions.isEmpty)
+    }
+
+    @Test func partialResumeKeepsFreeReplyDismissedAfterLateCorrelatedAnswer() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = folder.appending(path: "old.jsonl"), resumed = folder.appending(path: "resume.jsonl")
+        let prompt = try line("turn_context", ["turn_id": "t1"], 1) + freeQuestion("one")
+            + output("one", #"{"accepted":true}"#, at: 3)
+        try (meta() + prompt).write(to: old)
+        try (meta() + Data(repeating: 32, count: 2_100_000) + Data([10]) + prompt
+            + userItem([["type": "text", "text": "Done"]], at: 4)).write(to: resumed)
+        let now = base.addingTimeInterval(20), feed = CodexWaitFeed(root: root.path)
+        #expect(await feed.changed([old.path], cache: [:], now: now).sessions.count == 1)
+        #expect(await feed.changed([resumed.path], cache: [:], now: now).sessions.isEmpty)
+        let writer = try FileHandle(forWritingTo: resumed)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        try writer.write(contentsOf: answer(0, id: "one", at: 5))
+        let report = await feed.changed([resumed.path], cache: [:], now: now)
+        #expect(report.sessions.isEmpty && report.spans.isEmpty)
     }
 
     @Test func oversizedUnterminatedAppendKeepsKnownWaitAndFindsNextCompleteReply() async throws {

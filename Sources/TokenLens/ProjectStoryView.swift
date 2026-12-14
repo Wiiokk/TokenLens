@@ -190,7 +190,7 @@ struct ProjectStoryView: View {
             guard !Task.isCancelled else { return }
             sessions = (result.rows[projectID]?[day]?.sessions ?? []).sorted { store.sessionTitle($0) < store.sessionTitle($1) }
         }
-        .sheet(item: $replay) { DayReplayView(day: $0.date) }
-        .sheet(item: $detail) { SessionTimelineView(sessionID: $0.id, title: store.sessionTitle($0.id), fullSession: true) }
+        .lensSheet(item: $replay) { DayReplayView(day: $0.date) }
+        .lensSheet(item: $detail) { SessionTimelineView(sessionID: $0.id, title: store.sessionTitle($0.id), fullSession: true) }
     }
 }

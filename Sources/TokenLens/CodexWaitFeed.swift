@@ -73,7 +73,7 @@ actor CodexWaitFeed {
         // A complete ledger can add the history preceding a provisional tail. When
         // its writer stayed busy the full reader may have a verified prefix but no stable EOF identity.
         var adopted = false
-        if let file = baseline, let state = file.codex, state.waits != nil, file.offset > 0,
+        if let file = baseline, let state = file.codex, let waits = state.waits, !waits.needsQuestionReplay, file.offset > 0,
            file.offset <= identity.bytes, cursor.map({ file.offset > $0.offset ||
                (restoring && $0.partial && (!file.fromIndex || file.offset >= $0.offset - Self.readLimit)) }) ?? true {
             let indexed = file.indexIdentity
@@ -151,13 +151,24 @@ actor CodexWaitFeed {
         var report = Report(version: version)
         var spans: [String: ConsentSpan] = [:], sessions: [String: AgentSignal] = [:]
         var seen: [String: Date] = [:]
+        // A bounded tail can supersede the same call in a resumed copy without claiming
+        // that the whole session ended or contributing a fabricated duration to history.
+        var superseded: [String: [String: Date]] = [:]
+        for cursor in cursors.values {
+            guard let state = cursor.state.waits, let session = cursor.state.sessionId else { continue }
+            guard let dismissals = state.dismissals else { continue }
+            for (id, since) in dismissals where now.timeIntervalSince(since) < CodexWaitState.unansweredLifetime {
+                superseded[session, default: [:]][id] = since
+            }
+        }
         for cursor in cursors.values {
             guard let state = cursor.state.waits, let id = cursor.state.sessionId else { continue }
             for span in state.spans where now.timeIntervalSince(span.end) < ConsentLedger.retention { spans[span.id] = span }
             // Resumed copies can describe the same thread. A newer answer/abort
             // must outrank an older file that still ends at the question.
             guard let observed = state.observed, observed <= now, observed >= (seen[id] ?? .distantPast) else { continue }
-            let signal = state.signal(session: id, project: UsageLoader.projectName(cwd: cursor.state.cwd), at: now)
+            let signal = state.signal(session: id, project: UsageLoader.projectName(cwd: cursor.state.cwd), at: now,
+                                      superseded: superseded[id] ?? [:])
             // A provisional tail can prove a specific episode ended (its span
             // carries the start and end), but cannot negate an unseen older question.
             if cursor.partial && signal == nil { continue }

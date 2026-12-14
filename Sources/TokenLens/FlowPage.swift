@@ -112,7 +112,7 @@ struct FlowPage: View {
             if next == .tokens && store.flowSelection?.category == .search { select(nil) }
         }
         .task(id: request) { await updateRecords(for: request, records: snapshot.records) }
-        .sheet(item: $selectedRecord) { row in
+        .lensSheet(item: $selectedRecord) { row in
             RecordDetailSheet(record: row)
         }
     }
@@ -151,9 +151,7 @@ struct FlowPage: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Picker("度量", selection: $metric) {
-                ForEach(FlowMetric.allCases) { Text($0.label).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
+            GlassSegments("度量", selection: $metric, values: FlowMetric.allCases, label: \.label)
                 .interactionMotion(value: metric)
             Toggle(isOn: $table) { Label("流向明细", systemImage: "tablecells").labelStyle(.iconOnly) }
                 .toggleStyle(.button).help("切换可用键盘浏览的流向明细")

@@ -88,25 +88,37 @@ struct OverviewPage: View {
 
     private var providerChoice: some View {
         @Bindable var settings = settings
-        return Picker("主要用量", selection: $settings.homeProvider) {
-            ForEach(HomeProvider.allCases) { provider in Text(provider.label).tag(provider) }
-        }
+        return GlassSegments("首页主要显示的服务", selection: $settings.homeProvider,
+                             values: HomeProvider.allCases, image: ProviderMarks.image(for:)) { $0.label }
+            .fixedSize()
     }
 
     private var providerPicker: some View {
-        return HStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                providerChoice.pickerStyle(.segmented).fixedSize()
-                providerChoice.pickerStyle(.menu).fixedSize()
-            }.labelsHidden()
-            .accessibilityLabel("首页主要显示的服务")
-            if store.scope != settings.homeProvider.scope {
-                Text("当前筛选 · " + (store.scope.label))
+        ProviderBarLayout {
+            providerChoice
+            HStack(spacing: 10) {
+                scopeChoice
+                Spacer(minLength: 4)
+                providerActions
+            }
+        }
+        .padding(.horizontal, 2).padding(.bottom, 2)
+    }
+
+    @ViewBuilder private var scopeChoice: some View {
+        if store.scope != settings.homeProvider.scope {
+            HStack(spacing: 6) {
+                Text("当前筛选 · " + store.scope.label)
                     .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
                 Button("仅看 " + settings.homeProvider.label) { store.selectScope(settings.homeProvider.scope) }
                     .controlSize(.small)
             }
-            Spacer(minLength: 4)
+            .fixedSize()
+        }
+    }
+
+    private var providerActions: some View {
+        HStack(spacing: 10) {
             BoostSwitch()
             HStack(spacing: 10) {
                 Button { page = .flow } label: { Label("用量流向", systemImage: "arrow.triangle.branch") }
@@ -115,8 +127,9 @@ struct OverviewPage: View {
             }
             .buttonStyle(.plain).font(.mono(10.5, weight: .medium)).foregroundStyle(.primary)
             .padding(.vertical, 5).padding(.horizontal, 10)
-            .background(.primary.opacity(0.055), in: Capsule())
-        }.padding(.horizontal, 2).padding(.bottom, 2)
+            .lensSurface(in: Capsule())
+        }
+        .fixedSize()
     }
 
     @ViewBuilder
@@ -136,6 +149,34 @@ struct OverviewPage: View {
         }
     }
 }
+
+/// Move the actions onto a second line using the same controls in both layouts.
+/// In particular, changing the account scope never remounts the native selector.
+private struct ProviderBarLayout: Layout {
+    private let gap: CGFloat = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let choice = subviews[0].sizeThatFits(.unspecified)
+        let actions = subviews[1].sizeThatFits(.unspecified)
+        let needed = choice.width + gap + actions.width
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? needed
+        let height = width >= needed ? max(choice.height, actions.height) : choice.height + 5 + actions.height
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let choice = subviews[0].sizeThatFits(.unspecified)
+        let actions = subviews[1].sizeThatFits(.unspecified)
+        let onOneLine = bounds.width >= choice.width + gap + actions.width
+        let leftY = onOneLine ? bounds.midY - choice.height / 2 : bounds.minY
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: leftY), proposal: .unspecified)
+        let x = onOneLine ? bounds.minX + choice.width + gap : bounds.minX
+        let y = onOneLine ? bounds.midY - actions.height / 2 : bounds.maxY - actions.height
+        subviews[1].place(at: CGPoint(x: x, y: y),
+                          proposal: ProposedViewSize(width: bounds.maxX - x, height: actions.height))
+    }
+}
+
 
 // MARK: - Live strip
 
@@ -168,23 +209,42 @@ struct RateArrowSample: Equatable {
 struct RateArrowCue {
     private var anchorRate: Int?
     private var lastPass = -Double.infinity
+    private(set) var playing: Pulse.RateDirection?
     private(set) var sequence: UInt = 0
 
-    /// Measure from the last visible pass so small, consistent changes accumulate.
+    /// Share a cooldown between sample changes, appearances, and pointer entries.
+    mutating func present(_ sample: RateArrowSample, at now: TimeInterval) {
+        guard now - lastPass >= MotionVisit.quietPeriod else { return }
+        playing = sample.direction
+        anchorRate = sample.rate
+        lastPass = now
+        sequence &+= 1
+    }
+
     mutating func update(from old: RateArrowSample, to new: RateArrowSample, at now: TimeInterval, animated: Bool) {
         guard old != new else { return }
-        guard animated, new.direction != .steady else {
+        guard animated else {
+            playing = nil
             anchorRate = new.rate
+            return
+        }
+        if old.direction != new.direction {
+            // A rapid reversal must not inherit the previous arrow's in-flight position.
+            playing = nil
+            anchorRate = new.rate
+            present(new, at: now)
             return
         }
         if anchorRate == nil { anchorRate = old.rate }
         let baseline = Double(anchorRate ?? old.rate)
-        let change = (Double(new.rate) - baseline) * (new.direction == .rising ? 1 : -1)
+        let delta = Double(new.rate) - baseline
+        let change = switch new.direction {
+        case .rising: delta
+        case .falling: -delta
+        case .steady: abs(delta)
+        }
         let threshold = max(1, max(baseline, Double(new.rate)) * 0.05)
-        guard old.direction != new.direction || (change >= threshold && now - lastPass >= 0.5) else { return }
-        anchorRate = new.rate
-        lastPass = now
-        sequence &+= 1
+        if change >= threshold { present(new, at: now) }
     }
 }
 
@@ -192,6 +252,7 @@ struct RateDirectionMark: View {
     let sample: RateArrowSample
     @ViewState private var cue = RateArrowCue()
 
+    @Environment(\.pageVisit) private var visit
     private var direction: Pulse.RateDirection { sample.direction }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
@@ -210,13 +271,9 @@ struct RateDirectionMark: View {
     static func bounce(for direction: Pulse.RateDirection) -> some Keyframes<CGFloat> {
         KeyframeTrack(\CGFloat.self) {
             MoveKeyframe(CGFloat.zero)
-            if direction == .steady {
-                MoveKeyframe(CGFloat.zero)
-            } else {
-                CubicKeyframe(pitch + 2.5, duration: 0.24, startVelocity: 0, endVelocity: 0)
-                SpringKeyframe(pitch, duration: 0.26, spring: .bouncy(duration: 0.25))
-                MoveKeyframe(pitch)
-            }
+            CubicKeyframe(pitch + 2.5, duration: 0.24, startVelocity: 0, endVelocity: 0)
+            SpringKeyframe(pitch, duration: 0.26, spring: .bouncy(duration: 0.25))
+            MoveKeyframe(pitch)
         }
     }
 
@@ -226,14 +283,14 @@ struct RateDirectionMark: View {
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(display.color)
             .contentTransition(.identity)
-        let sign: CGFloat = direction == .rising ? -1 : 1
+        let axis: CGSize = switch direction {
+        case .rising:  CGSize(width: 0, height: -1)
+        case .falling: CGSize(width: 0, height: 1)
+        case .steady:  CGSize(width: 1, height: 0)
+        }
         return ZStack {
-            if direction == .steady {
-                glyph
-            } else {
-                glyph.offset(y: sign * travel)
-                glyph.offset(y: sign * (travel - Self.pitch))
-            }
+            glyph.offset(x: axis.width * travel, y: axis.height * travel)
+            glyph.offset(x: axis.width * (travel - Self.pitch), y: axis.height * (travel - Self.pitch))
         }
         .frame(width: 14, height: 18)
         .clipped()
@@ -246,13 +303,24 @@ struct RateDirectionMark: View {
                 glyphs(at: 0)
             } else {
                 KeyframeAnimator(initialValue: CGFloat.zero, trigger: cue.sequence) { travel in
-                    glyphs(at: travel)
+                    glyphs(at: cue.playing == direction ? travel : 0)
                 } keyframes: { _ in
                     Self.bounce(for: direction)
                 }
             }
         }
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
+        .task(id: visit.sequence) {
+            guard animated, visit.sequence == 0 || visit.animated else { return }
+            // Install the animator at its resting position before sending the first cue.
+            try? await Task.sleep(for: .milliseconds(17))
+            guard !Task.isCancelled else { return }
+            cue.present(sample, at: ProcessInfo.processInfo.systemUptime)
+        }
+        .onHover { entered in
+            if entered && animated { cue.present(sample, at: ProcessInfo.processInfo.systemUptime) }
+        }
         .onChange(of: sample) { old, new in
             cue.update(from: old, to: new, at: ProcessInfo.processInfo.systemUptime, animated: animated)
         }
@@ -481,7 +549,8 @@ struct HeroCard: View {
         let tone = store.boost.enabled ? BoostStyle.accent : (store.vendorFilter?.color ?? Palette.accent)
         GlassCard(padding: 14, spacing: 7) {
             HStack {
-                Label("区间用量", systemImage: "chart.xyaxis.line")
+                Label(chartMode == .cumulative ? "累计用量" : "分时用量",
+                      systemImage: chartMode == .cumulative ? "chart.line.uptrend.xyaxis" : "chart.bar")
                     .font(.mono(12.5, weight: .semibold))
                 Spacer()
                 Text(snapshot.rangeTitle + " · " + (store.scope.label))
@@ -501,8 +570,7 @@ struct HeroCard: View {
             Group {
                 if t.total > 0 {
                     CumulativeChart(series: CumulativeSeries(snapshot.buckets), mode: chartMode,
-                                    hourly: snapshot.unit == .hour, tone: tone)
-                        .id(store.scope)
+                                    hourly: snapshot.unit == .hour, tone: tone, scope: store.scope)
                 } else {
                     Text("当前筛选暂无 Token 用量").font(.mono(11)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -527,13 +595,27 @@ struct HeroCard: View {
     }
 
     private var chartPicker: some View {
-        Picker("用量图视图", selection: $chartMode) {
-            Text("累计走势").tag(UsageChartMode.cumulative)
-            Text(snapshot.unit == .hour ? "每小时用量" : "每日用量").tag(UsageChartMode.interval)
+        let hourly = snapshot.unit == .hour
+        let cumulative = chartMode == .cumulative
+        let unit = hourly ? "逐小时" : "逐日"
+        return HStack(spacing: 8) {
+            Text(unit + (cumulative ? "累计" : "新增"))
+                .foregroundStyle(.secondary)
+            Button {
+                chartMode = cumulative ? .interval : .cumulative
+            } label: {
+                Label(cumulative ? "新增" : "累计",
+                      systemImage: cumulative ? "chart.bar.fill" : "chart.line.uptrend.xyaxis")
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(store.boost.enabled ? BoostStyle.accent : (store.vendorFilter?.color ?? Palette.accent))
+            .accessibilityLabel(cumulative ? "查看分时新增柱图" : "返回累计用量图")
+            .help(cumulative ? "查看各时段用量" : "返回累计走势与新增柱图")
         }
-        .pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize()
-        .accessibilityLabel("用量图视图")
-        .interactionMotion(value: chartMode)
+        .font(.mono(10))
+        .fixedSize()
     }
 
     @ViewBuilder private var comparison: some View {
@@ -682,20 +764,10 @@ struct OverviewTrendCard: View {
         GlassCard {
             CardHeader(title: "用量趋势", subtitle: snapshot.unit == .hour ? "按小时" : "按天", symbol: "chart.bar.xaxis", tag: "usage") {
                 HStack(spacing: 8) {
-                    Picker("分组", selection: $stack) {
-                        Text("来源").tag(StackMode.vendor)
-                        Text("类型").tag(StackMode.kind)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    GlassSegments("分组", selection: $stack, values: [.vendor, .kind]) { $0 == .vendor ? "来源" : "类型" }
                     .fixedSize()
                     .disabled(metric == .cost)
-                    Picker("指标", selection: $metric) {
-                        Text("Token").tag(TrendMetric.tokens)
-                        Text("费用").tag(TrendMetric.cost)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    GlassSegments("指标", selection: $metric, values: [.tokens, .cost], label: \.label)
                     .fixedSize()
                 }
             }

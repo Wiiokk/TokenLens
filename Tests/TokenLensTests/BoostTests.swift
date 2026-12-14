@@ -328,7 +328,7 @@ struct BoostTests {
             return bucket
         }
         let series = CumulativeSeries(buckets)
-        func greenRuns(_ mode: UsageChartMode) throws -> Int {
+        func runsByRow(_ mode: UsageChartMode) throws -> [Int] {
             let chart = CumulativeChart(series: series, mode: mode, hourly: true,
                                         tone: Color(red: 0, green: 0.84, blue: 0.1))
                 .frame(width: 320, height: 128)
@@ -336,18 +336,22 @@ struct BoostTests {
                 .environment(\.colorScheme, .light)
             let renderer = ImageRenderer(content: chart)
             let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-            var runs = 0, inside = false
-            for x in 0..<bitmap.pixelsWide {
-                let rgb = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
-                let green = rgb.map { $0.greenComponent > 0.6 && $0.redComponent < 0.2 } ?? false
-                if green && !inside { runs += 1 }
-                inside = green
+            return (0..<bitmap.pixelsHigh).map { y in
+                var runs = 0, inside = false
+                for x in 0..<bitmap.pixelsWide {
+                    let rgb = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+                    let green = rgb.map { $0.greenComponent > 0.6 && $0.redComponent < 0.25 } ?? false
+                    if green && !inside { runs += 1 }
+                    inside = green
+                }
+                return runs
             }
-            return runs
         }
-        let bars = try greenRuns(.interval)
-        let line = try greenRuns(.cumulative)
-        #expect(bars == 4)
-        #expect(line < 4)
+        let bars = try runsByRow(.interval)
+        let cumulative = try runsByRow(.cumulative)
+        #expect(bars[bars.count / 2] == 4)
+        #expect(cumulative[cumulative.count / 2] < 4)
+        // All four equal peaks also appear in the separate volume strip under the line.
+        #expect(cumulative.filter { $0 == 4 }.count >= 3)
     }
 }

@@ -109,9 +109,8 @@ private struct ExecutionWorkspace: View {
             VStack(spacing: 10) {
                 GlassCard(padding: 10) {
                     CardHeader(title: "执行分析", subtitle: scope, symbol: "waveform.path", tag: "execution") {
-                        Picker("分析内容", selection: $section) {
-                            ForEach(ExecutionSection.allCases) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
+                        GlassSegments("分析内容", selection: $section, values: ExecutionSection.allCases, label: \.rawValue)
+                            .frame(width: 250)
                             .interactionMotion(value: section)
                     }
                 }.fixedSize(horizontal: false, vertical: true)
@@ -137,7 +136,7 @@ private struct ExecutionWorkspace: View {
             guard !Task.isCancelled else { return }
             waitResult = (query, rows)
         }
-        .sheet(item: $selectedSession) { selection in ExecutionSessionView(sessionID: selection.id) }
+        .lensSheet(item: $selectedSession) { selection in ExecutionSessionView(sessionID: selection.id) }
     }
 
     @ViewBuilder private var content: some View {
@@ -465,10 +464,8 @@ struct ExecutionHealthCard: View {
                 if staticPreview {
                     TagLabel(text: usesTokens ? "上下文 Token" : "窗口占用")
                 } else if series.occupancy.count > 0 {
-                    Picker("上下文纵轴", selection: $showTokens) {
-                        Text("窗口占用").tag(false)
-                        Text("Token").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 152)
+                    GlassSegments("上下文纵轴", selection: $showTokens, values: [false, true]) { $0 ? "Token" : "窗口占用" }.controlSize(.small)
+                        .frame(width: 152)
                         .interactionMotion(value: showTokens)
                 } else if !series.points.isEmpty {
                     TagLabel(text: "Token · 上限未知")
@@ -493,7 +490,7 @@ struct ExecutionHealthCard: View {
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
-        .sheet(item: $detail) { RecordDetailSheet(record: $0) }
+        .lensSheet(item: $detail) { RecordDetailSheet(record: $0) }
         .alert("当前筛选下找不到这条请求", isPresented: $detailUnavailable) { Button("好") {} }
         .onChange(of: series.threadID) { pinned = nil }
         .onChange(of: turnID) { pinned = nil }

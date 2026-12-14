@@ -122,6 +122,7 @@ struct LedgerIndex: Sendable {
               let entry = try? JSONDecoder().decode(Entry.self, from: payload),
               entry.billingSchema == 2 || (kind != .codex && entry.billingSchema == 1),
               identity == nil || kind != .codex || entry.quotaSchema == 2,
+              kind != .codex || entry.codex?.waits?.needsQuestionReplay != true,
               identity == nil || identity == entry.identity else { return nil }
         return entry.restore(path: path)
     }

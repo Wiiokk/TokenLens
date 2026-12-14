@@ -48,11 +48,7 @@ struct QuotaHistoryView: View {
             HStack(spacing: 12) {
                 Label((provider == .chatgpt ? "ChatGPT / Codex" : provider.label) + " 额度时间线", systemImage: "gauge.with.dots.needle.33percent").font(.title3.weight(.semibold))
                 Spacer()
-                Picker("时间范围", selection: $days) {
-                    Text("24 小时").tag(1); Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                GlassSegments("时间范围", selection: $days, values: [1, 7, 30, 90]) { $0 == 1 ? "24 小时" : "\($0) 天" }
                 .fixedSize()
                 Button("完成") { dismiss() }
                     .keyboardShortcut(.cancelAction)

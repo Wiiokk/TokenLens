@@ -56,6 +56,10 @@ struct RangePicker: View {
             else { store.select(range) }
         }
         .fixedSize()
+        // AppKit supplies the tab's optical inset. The glass follows its fitting
+        // rect so the leading and trailing caps have the same clearance as the top.
+        .padding(1)
+        .lensSurface(in: Capsule())
         .popover(isPresented: $editing, arrowEdge: .bottom) { CustomPeriodEditor(period: store.customPeriod) }
     }
 }
@@ -82,6 +86,7 @@ private struct RangeSegments: NSViewRepresentable {
 final class NativeRangeSegments: NSSegmentedControl {
     private var applied: TimeRange = .month
     private var keyboardRange: TimeRange?
+    private let motion = SelectionMotion()
     private var activate: ((TimeRange) -> Void)?
 
     static func make() -> NativeRangeSegments {
@@ -90,8 +95,9 @@ final class NativeRangeSegments: NSSegmentedControl {
         control.target = control
         control.action = #selector(pressed)
         control.segmentStyle = .automatic
+        control.borderShape = .capsule
         #if compiler(>=6.4)
-        if #available(macOS 27, *) { control.role = .valueSelection }
+        if #available(macOS 27, *) { control.role = .tabs }
         #endif
         control.setAccessibilityLabel("时间范围")
         for (index, range) in TimeRange.allCases.enumerated() {
@@ -104,7 +110,8 @@ final class NativeRangeSegments: NSSegmentedControl {
         self.activate = activate
         if applied != range { keyboardRange = nil }
         applied = range
-        controlSize = compact ? .regular : .large
+        let size: NSControl.ControlSize = compact ? .regular : .large
+        if controlSize != size { controlSize = size }
         if let index = TimeRange.allCases.firstIndex(of: range), selectedSegment != index { selectedSegment = index }
     }
 
@@ -115,7 +122,7 @@ final class NativeRangeSegments: NSSegmentedControl {
         keyboardRange = nil
         // The custom editor commits only on Apply. Cancelling preserves the applied selection.
         if choice == .custom, let index = options.firstIndex(of: applied) { selectedSegment = index }
-        activate?(choice)
+        motion.perform { activate?(choice) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -127,7 +134,7 @@ final class NativeRangeSegments: NSSegmentedControl {
         case .leftArrow: direction = .left
         case .rightArrow: direction = .right
         default:
-            if [" ", "\r"].contains(event.characters) { activate?(current) }
+            if [" ", "\r"].contains(event.characters) { motion.perform { activate?(current) } }
             else { super.keyDown(with: event) }
             return
         }
@@ -209,7 +216,9 @@ struct RootView: View {
         } detail: {
             // The split view owns the viewport; a wide table or segmented picker must not resize the window.
             GeometryReader { bounds in
-                NavigationSurface(selection: page, visit: visit, ready: destinationReady) { detail }
+                NavigationSurface(selection: page, visit: visit, ready: destinationReady) {
+                    detail
+                }
                     .frame(width: bounds.size.width, height: bounds.size.height, alignment: .topLeading)
             }
             // Never sample an incoming table or chart through the title bar.
@@ -222,13 +231,16 @@ struct RootView: View {
         }
         // AppKit sizes the inspector alongside the split view. Its host must never
         // become a child of the translated page or inherit the table's intrinsic width.
-        .inspector(isPresented: inspectorPresented) { inspectorContent }
+        .inspector(isPresented: inspectorPresented) {
+            inspectorContent.background(WindowBackdrop())
+        }
         .task(id: load.records) {
             if load.records != nil { await store.prepareAnalysis(for: .requests) }
         }
         .task(id: load.detail) {
             if let detail = load.detail { await store.prepareAnalysis(for: detail.page) }
         }
+        .buttonStyle(LensActionStyle())
         .toolbar { toolbar }
         .transaction(value: page) { $0.animation = nil }
         .environment(\.pageVisit, visit)
@@ -243,7 +255,7 @@ struct RootView: View {
         .onChange(of: page) { _, destination in
             if destination != .requests { recentRequestID = nil }
         }
-        .sheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
+        .lensSheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
         .environment(\.motionDisabled, motionDisabled || lowPower)
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
             .receive(on: RunLoop.main)) { _ in
@@ -377,6 +389,7 @@ struct RootView: View {
         ToolbarItem(id: "tokenlens.range", placement: .principal) {
             RangePicker(compact: compactToolbar)
         }
+        .sharedBackgroundVisibility(.hidden)
 
         ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
             Menu {
@@ -505,7 +518,6 @@ private struct SidebarPageLabel: View {
 
 /// Totals for the range picked in the toolbar, so switching ranges visibly changes it.
 struct SidebarSummary: View {
-    @Environment(\.pixelLength) private var pixel
     @Environment(UsageStore.self) private var store
 
     var body: some View {
@@ -529,8 +541,7 @@ struct SidebarSummary: View {
             .foregroundStyle(.secondary)
         }
         .padding(11)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: pixel))
+        .lensSurface(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 

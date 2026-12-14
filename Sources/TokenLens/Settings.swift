@@ -35,13 +35,15 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// User preferences, persisted to UserDefaults. Every change calls `onChange` so the store can rebuild.
+/// Preferences persist locally. Changes to ledger inputs notify the store separately from appearance.
 @MainActor
 @Observable
 final class AppSettings {
     let defaults: UserDefaults
 
-    var homeProvider: HomeProvider { didSet { save("homeProvider", homeProvider.rawValue) } }
+    var homeProvider: HomeProvider {
+        didSet { if oldValue != homeProvider { save("homeProvider", homeProvider.rawValue) } }
+    }
 
     var currency: Currency {
         didSet {
@@ -137,13 +139,13 @@ final class AppSettings {
     var budgetNotify: Bool { didSet { save("budgetNotify", budgetNotify) } }
     var lastAlertMonth: String { didSet { save("lastAlertMonth", lastAlertMonth) } }
 
-    var theme: ThemeMode { didSet { save("theme", theme.rawValue) } }
-    var tint: Double { didSet { save("tint", tint) } }
-    var aurora: Bool { didSet { save("aurora", aurora) } }
-    var codeFont: Bool { didSet { save("codeFont", codeFont) } }
-    var glassPanels: Bool { didSet { save("glassPanels", glassPanels) } }
-    var gridBackdrop: Bool { didSet { save("gridBackdrop", gridBackdrop) } }
-    var menuBarMode: MenuBarMode { didSet { save("menuBarMode", menuBarMode.rawValue) } }
+    var theme: ThemeMode { didSet { defaults.set(theme.rawValue, forKey: "theme") } }
+    var tint: Double { didSet { defaults.set(tint, forKey: "tint") } }
+    var aurora: Bool { didSet { defaults.set(aurora, forKey: "aurora") } }
+    var codeFont: Bool { didSet { Typography.mono = codeFont; defaults.set(codeFont, forKey: "codeFont") } }
+    var glassPanels: Bool { didSet { defaults.set(glassPanels, forKey: "glassPanels") } }
+    var gridBackdrop: Bool { didSet { defaults.set(gridBackdrop, forKey: "gridBackdrop") } }
+    var menuBarMode: MenuBarMode { didSet { defaults.set(menuBarMode.rawValue, forKey: "menuBarMode") } }
 
     var deepSeekBalance: DeepSeekBalance?
     var deepSeekError: String?
@@ -224,7 +226,7 @@ final class AppSettings {
         tint = d.object(forKey: "tint") as? Double ?? 0.12
         aurora = d.object(forKey: "aurora") as? Bool ?? true
         codeFont = d.object(forKey: "codeFont") as? Bool ?? true
-        glassPanels = d.object(forKey: "glassPanels") as? Bool ?? false
+        glassPanels = d.object(forKey: "glassPanels") as? Bool ?? true
         gridBackdrop = d.object(forKey: "gridBackdrop") as? Bool ?? true
         menuBarMode = MenuBarMode(rawValue: d.string(forKey: "menuBarMode") ?? "") ?? .tokens
         rebuildPriceBook()

@@ -68,10 +68,8 @@ struct ActivityPage: View {
             VStack(spacing: 12) {
                 GlassCard {
                     CardHeader(title: "活跃热力图", subtitle: "星期 × 半小时，颜色越深越多", symbol: "square.grid.3x3.fill") {
-                        Picker("指标", selection: $metric) {
-                            ForEach(HeatMetric.allCases) { Text($0.label).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                        GlassSegments("指标", selection: $metric, values: HeatMetric.allCases, label: \.label)
+                            .frame(width: 180)
                         .interactionMotion(value: metric)
                     }
                     Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)") { elapsed in
@@ -132,8 +130,8 @@ struct ActivityPage: View {
             }
             .padding(16)
         }
-        .sheet(item: $replayDay) { DayReplayView(day: $0.date) }
-        .sheet(isPresented: $atlas) { ProjectAtlasView() }
+        .lensSheet(item: $replayDay) { DayReplayView(day: $0.date) }
+        .lensSheet(isPresented: $atlas) { ProjectAtlasView() }
     }
 }
 

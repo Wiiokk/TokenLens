@@ -610,7 +610,10 @@ final class UsageStore {
     @ObservationIgnored private var boostPending = false
     @ObservationIgnored private var scheduledReload: Task<Void, Never>?
     @ObservationIgnored private var reloadPlan = LedgerReloadPlan()
-    @ObservationIgnored private var buildGeneration = 0
+    @ObservationIgnored private(set) var buildGeneration = 0
+    @ObservationIgnored private var scheduledBuild: Task<Void, Never>?
+    @ObservationIgnored private var lastFilterChange: ContinuousClock.Instant?
+    @ObservationIgnored private var analysisDemand: [Page: (generation: Int, at: ContinuousClock.Instant)] = [:]
 
     @ObservationIgnored private let demo: Bool
 
@@ -743,7 +746,7 @@ final class UsageStore {
             Self.pulse(events: input.0, costs: input.1, savings: input.2, vendor: vendor,
                        now: now, since: previous, lastKnown: last)
         }.value
-        guard generation == buildGeneration, clockAt == previous else { return }
+        guard generation == buildGeneration, appliedRevision == revision, clockAt == previous else { return }
         clockAt = now
         // The popover also uses this update to age the latest request's relative timestamp.
         pulse = next
@@ -771,7 +774,7 @@ final class UsageStore {
         if crossedDeadline || rollingWeek {
             let calculate = planCalculation(at: now)
             let update = await Task.detached(priority: .utility, operation: calculate).value
-            guard generation == buildGeneration, clockAt == now else { return }
+            guard generation == buildGeneration, appliedRevision == revision, clockAt == now else { return }
             plan = update.0
             untracked = update.1
         }
@@ -791,15 +794,16 @@ final class UsageStore {
         guard range != self.range else { return }
         self.range = range
         revision += 1
-        rebuild()
+        rebuild(filterChanged: true)
     }
 
     func setCustomPeriod(_ period: CustomPeriod) {
+        guard range != .custom || customPeriod != period else { return }
         customPeriod = period
         period.save(to: AppPreferences.defaults)
         range = .custom
         revision += 1
-        rebuild()
+        rebuild(filterChanged: true)
     }
 
     func comparePeriods(_ first: DateInterval, _ second: DateInterval) async -> PeriodComparison {
@@ -826,7 +830,7 @@ final class UsageStore {
         scope = next
         if boost.enabled { boost.reset(scope: scope) }
         revision += 1
-        rebuild()
+        rebuild(filterChanged: true)
     }
 
     private var loadConfig: LoadConfig { settings.loadConfig }
@@ -847,15 +851,15 @@ final class UsageStore {
     }
 
     private func settingsChanged() {
+        if selectedHomeProvider != settings.homeProvider {
+            selectedHomeProvider = settings.homeProvider
+            selectScope(selectedHomeProvider.scope)
+            if selectedHomeProvider == .chatgpt { requestAutomaticQuota() }
+            return
+        }
         configureQuotaSubscription()
         restoreQuotaJournal()
         requestAutomaticQuota()
-        if selectedHomeProvider != settings.homeProvider {
-            selectedHomeProvider = settings.homeProvider
-            scope = selectedHomeProvider.scope
-            if boost.enabled { boost.reset(scope: scope) }
-            revision += 1
-        }
         if demo {
             rebuild()
             return
@@ -1291,12 +1295,38 @@ final class UsageStore {
         }
     }
 
-    private func rebuild() {
-        Task { await rebuildNow() }
+    /// Leave one frame of slack after the observed input cadence. If the last result
+    /// is already on screen, starting immediately is cheaper than holding a trailing timer.
+    nonisolated static func switchDelay(interval: Duration?, unfinished: Bool) -> Duration? {
+        let limit = Duration.milliseconds(120)
+        guard unfinished, let interval, interval >= .zero, interval < limit else { return nil }
+        return min(limit, max(.milliseconds(32), interval + .milliseconds(16)))
+    }
+
+    private func rebuild(filterChanged: Bool = false) {
+        let now = ContinuousClock.now
+        let unfinished = scheduledBuild != nil || coreWorker != nil || pricingWorker != nil
+        let interval = filterChanged ? lastFilterChange?.duration(to: now) : nil
+        let delay = Self.switchDelay(interval: interval, unfinished: unfinished)
+        scheduledBuild?.cancel()
+        if filterChanged {
+            lastFilterChange = now
+            coreWorker?.cancel()
+        }
+        // A single selection starts on the next main-actor turn. Only a burst waits
+        // for its trailing selection, while the binding already reflects every click.
+        scheduledBuild = Task { [weak self] in
+            if let delay { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self else { return }
+            scheduledBuild = nil
+            await rebuildNow()
+        }
     }
 
     /// Aggregates off the main thread; only the newest build is applied.
     private func rebuildNow(at now: Date = .now) async {
+        scheduledBuild?.cancel()
+        scheduledBuild = nil
         buildGeneration += 1
         let generation = buildGeneration
         coreWorker?.cancel()
@@ -1323,6 +1353,7 @@ final class UsageStore {
         let ledger = client == nil ? executionLedger : ExecutionLedger()
         let worker = Task.detached(priority: .userInitiated) { () -> BuildOutput? in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
+            guard !Task.isCancelled else { return nil }
             var snap = UsageStore.build(events: events, costs: costs, savings: savings, metas: metas, range: range,
                                         vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book, custom: period, boostStart: boostStart)
             guard !Task.isCancelled else { return nil }
@@ -1341,6 +1372,7 @@ final class UsageStore {
                                                metas: [:], range: .month, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             guard !Task.isCancelled else { return nil }
             let insight = range == .all ? nil : ExplorationSnapshot.changeInsight(events: events, interval: snap.interval, vendor: vendor, now: now)
+            guard !Task.isCancelled else { return nil }
             return BuildOutput(insight: insight, snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
                                month: UsageStore.budget(events: global.0, costs: global.1, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
@@ -1390,15 +1422,16 @@ final class UsageStore {
     /// Only mounted consumers request these products. On rapid navigation SwiftUI
     /// cancels the view task; a detached worker observes the same cancellation.
     func prepareAnalysis(for page: Page) async {
-        guard let input = analysisInput, !Task.isCancelled else { return }
+        guard let input = analysisInput, appliedRevision == revision, !Task.isCancelled else { return }
         let generation = analysisGeneration
         if page == .execution || page == .sources {
+            guard executionGeneration != generation, await shouldPrepare(.execution, generation: generation) else { return }
             guard executionGeneration != generation else { return }
             let result = await Self.background {
                 ExecutionSnapshot.build(ledger: input.ledger, events: input.slice.events, costs: input.slice.costs,
                                         interval: input.interval, vendor: input.scope.vendor)
             }
-            guard generation == analysisGeneration, !Task.isCancelled else { return }
+            guard generation == analysisGeneration, appliedRevision == revision, !Task.isCancelled else { return }
             execution = result
             executionGeneration = generation
             return
@@ -1406,18 +1439,24 @@ final class UsageStore {
         guard page == .requests || page == .flow else { return }
         var prepared = exploration
         if recordsGeneration != generation {
-            prepared = await Self.background {
-                ExplorationSnapshot.recordIndex(events: input.slice.events, costs: input.slice.costs, metas: input.metas,
-                    interval: input.interval, vendor: input.scope.vendor, book: input.book, now: input.now, client: input.scope.client)
+            guard await shouldPrepare(.requests, generation: generation) else { return }
+            if recordsGeneration == generation {
+                prepared = exploration
+            } else {
+                prepared = await Self.background {
+                    ExplorationSnapshot.recordIndex(events: input.slice.events, costs: input.slice.costs, metas: input.metas,
+                        interval: input.interval, vendor: input.scope.vendor, book: input.book, now: input.now, client: input.scope.client)
+                }
+                guard generation == analysisGeneration, appliedRevision == revision, !Task.isCancelled else { return }
             }
-            guard generation == analysisGeneration, !Task.isCancelled else { return }
         }
         if page == .flow, flowsGeneration != generation {
+            guard await shouldPrepare(.flow, generation: generation), flowsGeneration != generation else { return }
             let records = prepared.records
             let graphs = await Self.background {
                 (FlowGraph.build(records: records, metric: .tokens), FlowGraph.build(records: records, metric: .cost))
             }
-            guard generation == analysisGeneration, !Task.isCancelled else { return }
+            guard generation == analysisGeneration, appliedRevision == revision, !Task.isCancelled else { return }
             prepared.tokenFlow = graphs.0
             prepared.costFlow = graphs.1
             flowsGeneration = generation
@@ -1428,6 +1467,18 @@ final class UsageStore {
         }
         exploration = prepared
         recordsGeneration = generation
+    }
+
+    /// A rapid return to an unfinished page gives the next navigation a chance to cancel
+    /// its abandoned index. The first request for each product and generation starts immediately.
+    private func shouldPrepare(_ product: Page, generation: Int) async -> Bool {
+        let now = ContinuousClock.now
+        let previous = analysisDemand.updateValue((generation, now), forKey: product)
+        if let previous, previous.generation == generation,
+           let delay = Self.switchDelay(interval: previous.at.duration(to: now), unfinished: true) {
+            try? await Task.sleep(for: delay)
+        }
+        return !Task.isCancelled && generation == analysisGeneration && appliedRevision == revision
     }
 
     private nonisolated static func background<T: Sendable>(_ operation: @escaping @Sendable () -> T) async -> T {

@@ -57,34 +57,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Makes the hosting NSWindow transparent so the vibrancy layer shows the desktop.
+/// Configure the dashboard after AppKit attaches its content. The window may
+/// still be nil when SwiftUI first creates or updates the representable.
 struct WindowAccessor: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
+    final class Attachment: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
             window.isOpaque = false
             window.backgroundColor = .clear
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
             WindowKeeper.shared.attach(window)
             if AppPreferences.isDemo && CommandLine.arguments.contains("--demo-small") {
                 window.setContentSize(NSSize(width: 960, height: 620))
             }
         }
-        return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeNSView(context: Context) -> Attachment { Attachment() }
+    func updateNSView(_ nsView: Attachment, context: Context) {}
 }
 
 /// Window background: vibrancy, a static glow, a faint engineering grid and the user's tint. Nothing animates.
 struct WindowBackdrop: View {
     var boosted = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
-            VisualEffectBackground()
+            if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+            } else {
+                VisualEffectBackground()
+            }
             if settings.aurora {
                 ZStack {
                     RadialGradient(colors: [(boosted ? BoostStyle.amber : Palette.accent).opacity(scheme == .dark ? 0.22 : 0.12), .clear],
@@ -93,6 +101,12 @@ struct WindowBackdrop: View {
                     RadialGradient(colors: [Color(hex: 0xD97757).opacity(scheme == .dark ? 0.16 : 0.09), .clear],
                                    center: .bottomLeading, startRadius: 0, endRadius: 650)
                 }
+            }
+            if settings.glassPanels && !reduceTransparency {
+                // One stationary pane serves every destination and the title bar.
+                // Put it behind the grid so labels and hairlines stay crisp.
+                Color.clear.glassEffect(.clear, in: Rectangle())
+                    .allowsHitTesting(false)
             }
             Color(nsColor: .windowBackgroundColor).opacity(settings.tint)
             if settings.gridBackdrop { GridPattern().allowsHitTesting(false) }
@@ -127,34 +141,98 @@ struct GridPattern: View {
 
 // MARK: - Panels
 
-/// Content panel. By default a light translucent fill with a hairline edge (cheap to composite);
-/// with "Liquid Glass 面板" on, real glass.
-struct GlassCard<Content: View>: View {
+/// Draw the material behind the content so switching appearance preserves focus,
+/// scroll positions and the identity of charts and native tables.
+private struct LensSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.pixelLength) private var pixel
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.background {
+            if reduceTransparency {
+                shape.fill(Color(nsColor: .controlBackgroundColor))
+                    .overlay(shape.strokeBorder(.primary.opacity(0.15), lineWidth: pixel))
+            } else if settings?.glassPanels ?? true {
+                Color.clear.glassEffect(.regular, in: shape)
+                    // The content can animate independently. The stationary material
+                    // does not need an interpolated layout for each new selection.
+                    .transaction { $0.animation = nil }
+            } else {
+                shape.fill(Color(nsColor: .controlBackgroundColor).opacity(scheme == .dark ? 0.45 : 0.62))
+                    .overlay(shape.strokeBorder(
+                        LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.14 : 0.7),
+                                                .primary.opacity(scheme == .dark ? 0.06 : 0.08)],
+                                       startPoint: .top, endPoint: .bottom), lineWidth: pixel))
+            }
+        }
+    }
+}
+
+/// Standard actions share the app material while keeping native keyboard shortcuts,
+/// default actions and disabled states. Inline text links keep their local style.
+struct LensActionStyle: PrimitiveButtonStyle {
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func makeBody(configuration: Configuration) -> some View {
+        if !reduceTransparency && (settings?.glassPanels ?? true) {
+            Button(configuration).buttonStyle(.glass)
+        } else {
+            Button(configuration).buttonStyle(.automatic)
+        }
+    }
+}
+
+/// Let the presentation host clip one continuous pane to its native window shape.
+private struct LensSheetBackdrop: View {
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            Color(nsColor: .windowBackgroundColor)
+        } else if settings?.glassPanels ?? true {
+            Color.clear.glassEffect(.regular, in: Rectangle())
+        } else {
+            Rectangle().fill(.regularMaterial)
+        }
+    }
+}
+
+extension View {
+    func lensSurface<S: InsettableShape>(in shape: S) -> some View {
+        modifier(LensSurface(shape: shape))
+    }
+
+    func lensSheet<Sheet: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Sheet) -> some View {
+        sheet(isPresented: isPresented) {
+            content().buttonStyle(LensActionStyle())
+                .presentationBackground { LensSheetBackdrop() }
+        }
+    }
+
+    func lensSheet<Item: Identifiable, Sheet: View>(item: Binding<Item?>,
+                                                    @ViewBuilder content: @escaping (Item) -> Sheet) -> some View {
+        sheet(item: item) { item in
+            content(item).buttonStyle(LensActionStyle())
+                .presentationBackground { LensSheetBackdrop() }
+        }
+    }
+}
+
+struct GlassCard<Content: View>: View {
     var padding: CGFloat = 14
     var spacing: CGFloat = 10
     @ViewBuilder var content: Content
-    @Environment(AppSettings.self) private var settings
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let panel = VStack(alignment: .leading, spacing: spacing) { content }
+        VStack(alignment: .leading, spacing: spacing) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        if settings.glassPanels {
-            panel.glassEffect(.regular, in: shape)
-        } else {
-            panel
-                .background(Color(nsColor: .controlBackgroundColor).opacity(scheme == .dark ? 0.45 : 0.62), in: shape)
-                .overlay(
-                    shape.strokeBorder(
-                        LinearGradient(colors: [Color.white.opacity(scheme == .dark ? 0.14 : 0.7),
-                                                Color.primary.opacity(scheme == .dark ? 0.06 : 0.08)],
-                                       startPoint: .top, endPoint: .bottom),
-                        lineWidth: pixel)
-                )
-        }
+            .lensSurface(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -327,17 +405,15 @@ struct Sparkline: View {
     }
 }
 
-/// Chart tooltip surface. A material, not glass: glass inside a chart annotation refracts the bars behind it.
+/// A separate regular glass surface keeps hovered values legible above plotted marks.
 struct TooltipSurface<Content: View>: View {
-    @Environment(\.pixelLength) private var pixel
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) { content }
             .padding(10)
             .frame(minWidth: 160, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: pixel))
+            .lensSurface(in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 

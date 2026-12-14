@@ -4,20 +4,34 @@ import Foundation
 struct CodexWaitState: Codable, Sendable {
     static let unansweredLifetime: TimeInterval = 24 * 3600
 
+    enum ReplyMode: String, Codable, Sendable {
+        case structured, awaitingDelivery, delivered
+    }
+
     struct Pending: Codable, Sendable {
         let since: Date
         let turn: String?
         /// Nil for blocking tools or approval requests; async replies identify question indices.
         var unanswered: Set<Int>?
+        var replyMode: ReplyMode?
     }
     private(set) var pending: [String: Pending] = [:]
     private(set) var observed: Date?
+    /// Identification survives a later tool receipt, so a resumed copy cannot revive the same prompt.
+    private(set) var dismissals: [String: Date]?
     private(set) var spans: [ConsentSpan] = []
     var ownerStart: Date?
     private var episodeStart: Date?
 
+    /// An older checkpoint knows only the remaining indices, not the original question or its receipt.
+    var needsQuestionReplay: Bool {
+        pending.values.contains { $0.unanswered != nil && $0.replyMode == nil &&
+            Date.now.timeIntervalSince($0.since) < Self.unansweredLifetime }
+    }
+
     static let markers = ["request_user_input", "exec_approval_request", "apply_patch_approval_request",
                           "request_permissions", "request_user_input_response"].map { Data($0.utf8) }
+    private static let userMessage = Data(#""UserMessage""#.utf8)
     private static let output = Data(#""function_call_output""#.utf8)
     private static let reply = Data("<send_user_message_question_reply>".utf8)
     private static let resolution = Data(#"_response""#.utf8)
@@ -53,7 +67,7 @@ struct CodexWaitState: Codable, Sendable {
     }
 
     static func needsParsing(_ line: Data.SubSequence, pending: Bool) -> Bool {
-        if pending && (line.has(output) || line.has(reply) || line.has(resolution)) { return true }
+        if pending && (line.has(output) || line.has(reply) || line.has(resolution) || line.has(userMessage)) { return true }
         return markers.contains { line.has($0) }
     }
 
@@ -68,7 +82,8 @@ struct CodexWaitState: Codable, Sendable {
         }
         guard type == "event_msg", let kind else { return false }
         return ["exec_approval_request", "apply_patch_approval_request", "request_permissions", "request_user_input"].contains(kind)
-            || (pending && (kind.hasSuffix("_response") || kind == "task_complete" || kind == "turn_aborted"))
+            || (pending && (kind.hasSuffix("_response") || kind == "task_complete" || kind == "turn_aborted" ||
+                            (kind == "item_completed" && (payload["item"] as? [String: Any])?["type"] as? String == "UserMessage")))
     }
 
     mutating func consume(type: String, payload: [String: Any], date: Date, turn: String?,
@@ -84,13 +99,19 @@ struct CodexWaitState: Codable, Sendable {
         if type == "response_item", kind == "function_call", let id, let name = payload["name"] as? String,
            ["request_user_input", "request_user_input_async"].contains(name), pending[id] == nil {
             var indices: Set<Int>?
+            var mode: ReplyMode?
             if name == "request_user_input_async" {
                 guard let args = payload["arguments"] as? String,
                       let fields = (try? JSONSerialization.jsonObject(with: Data(args.utf8))) as? [String: Any],
                       let questions = fields["questions"] as? [Any], !questions.isEmpty, questions.count <= 128 else { return }
                 indices = Set(questions.indices)
+                mode = .structured
+                if questions.count == 1, let question = questions[0] as? [String: Any],
+                   question["options"] == nil || question["options"] is NSNull || (question["options"] as? [Any])?.isEmpty == true {
+                    mode = .awaitingDelivery
+                }
             }
-            pending[id] = Pending(since: date, turn: turn, unanswered: indices)
+            pending[id] = Pending(since: date, turn: turn, unanswered: indices, replyMode: mode)
             changed = true
         } else if type == "response_item", kind == "function_call_output", let id, let call = pending[id], date >= call.since {
             let text = payload["output"] as? String ?? ""
@@ -100,6 +121,9 @@ struct CodexWaitState: Codable, Sendable {
             if call.unanswered == nil || fields?["accepted"] as? Bool != true {
                 pending.removeValue(forKey: id)
                 changed = true
+            } else if call.replyMode == .awaitingDelivery {
+                pending[id]?.replyMode = .delivered
+                observed = date
             }
         } else if type == "response_item", kind == "message", payload["role"] as? String == "user" {
             for part in payload["content"] as? [[String: Any]] ?? [] {
@@ -114,6 +138,19 @@ struct CodexWaitState: Codable, Sendable {
         } else if type == "event_msg" {
             let turnID = payload["turn_id"] as? String ?? turn
             switch kind {
+            case "item_completed":
+                guard payload["thread_id"] as? String == session, let turnID = payload["turn_id"] as? String,
+                      !turnID.isEmpty, Self.isUserInput(payload) else { return }
+                // Free input has no call ID. It can remove a unique delivered free-form prompt
+                // from the display, but it cannot acknowledge a permission or complete a timed span.
+                let candidates = pending.filter { $0.value.turn == turnID && dismissals?[$0.key] != $0.value.since }
+                guard candidates.count == 1, let call = candidates.first, call.value.replyMode == .delivered else { return }
+                var recent = dismissals?.filter { date.timeIntervalSince($0.value) < Self.unansweredLifetime } ?? [:]
+                recent[call.key] = call.value.since
+                dismissals = recent
+                episodeStart = pending.compactMap { recent[$0.key] == $0.value.since ? nil : $0.value.since }.min()
+                observed = date
+                return
             case "exec_approval_request", "apply_patch_approval_request", "request_permissions", "request_user_input":
                 guard let id, pending[id] == nil else { return }
                 pending[id] = Pending(since: date, turn: turnID, unanswered: nil)
@@ -136,13 +173,39 @@ struct CodexWaitState: Codable, Sendable {
         }
         if changed {
             observed = max(observed ?? date, date)
-            if !pending.isEmpty, episodeStart == nil { episodeStart = date }
-            if pending.isEmpty, let previous, date >= previous.since {
+            let visible = pending.contains { dismissals?[$0.key] != $0.value.since }
+            if visible, episodeStart == nil { episodeStart = date }
+            if !visible, let previous, date >= previous.since {
                 episodeStart = nil
                 spans.append(ConsentSpan(signal: previous, end: date))
                 spans = Array(spans.suffix(64))
             }
         }
+    }
+
+    private static func isUserInput(_ payload: [String: Any]) -> Bool {
+        guard let item = payload["item"] as? [String: Any], item["type"] as? String == "UserMessage",
+              payload["is_synthetic"] as? Bool != true, item["is_synthetic"] as? Bool != true,
+              let content = item["content"] as? [[String: Any]] else { return false }
+        // Codex also wraps environment and tool notifications as user turns.
+        let reserved = ["<environment_context", "<turn_aborted", "<subagent_notification", "<user_instructions",
+                        "<send_user_message", "<system-reminder", "<permissions instructions", "<synthetic",
+                        "# AGENTS.md instructions", "[Request interrupted"]
+        var input = false
+        for part in content {
+            switch part["type"] as? String {
+            case "text":
+                let text = (part["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if reserved.contains(where: text.hasPrefix) { return false }
+                if !text.isEmpty { input = true }
+            case "local_image":
+                if let path = part["path"] as? String, !path.isEmpty { input = true }
+            case "image":
+                if let url = part["url"] as? String, !url.isEmpty { input = true }
+            default: break
+            }
+        }
+        return input
     }
 
     private static func answers(_ text: String) -> [(String, Int)] {
@@ -160,8 +223,12 @@ struct CodexWaitState: Codable, Sendable {
         }
     }
 
-    func signal(session: String, project: String, at date: Date) -> AgentSignal? {
-        let fresh = pending.values.filter { date >= $0.since && date.timeIntervalSince($0.since) < Self.unansweredLifetime }
+    func signal(session: String, project: String, at date: Date, superseded: [String: Date] = [:]) -> AgentSignal? {
+        let fresh = pending.compactMap { id, call -> Pending? in
+            guard dismissals?[id] != call.since, superseded[id] != call.since, date >= call.since,
+                  date.timeIntervalSince(call.since) < Self.unansweredLifetime else { return nil }
+            return call
+        }
         guard let first = fresh.map(\.since).min(), let latest = fresh.map(\.since).max() else { return nil }
         return AgentSignal(client: .codex, session: session, project: project, phase: .waiting, agents: 0,
                            observed: latest, since: episodeStart ?? first, expires: latest.addingTimeInterval(Self.unansweredLifetime))

@@ -14,6 +14,10 @@ struct SettingsView: View {
             Tab("外观", systemImage: "paintpalette", value: .appearance) { AppearanceSettings() }
             Tab("使用说明", systemImage: "book", value: .guide) { UsageGuide() }
         }
+        .buttonStyle(LensActionStyle())
+        .scrollContentBackground(.hidden)
+        .background(WindowBackdrop())
+        .containerBackground(.clear, for: .window)
         .frame(width: 720, height: 520)
     }
 }
@@ -144,7 +148,7 @@ struct ClaudeConnectionRow: View {
                 }
             }
         }
-        .sheet(isPresented: $connecting) { ConnectClaudeSheet().environment(store) }
+        .lensSheet(isPresented: $connecting) { ConnectClaudeSheet().environment(store) }
     }
 
     private var statusText: String {
@@ -289,10 +293,8 @@ struct PriceSettings: View {
         @Bindable var settings = settings
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker("价格来源", selection: $showOnline) {
-                    Text("OpenAI 官方报价").tag(true)
-                    Text("本地规则").tag(false)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
+                GlassSegments("价格来源", selection: $showOnline, values: [true, false]) { $0 ? "OpenAI 官方报价" : "本地规则" }
+                    .frame(width: 250)
                 Spacer()
                 TextField("搜索模型 ID", text: $query)
                     .textFieldStyle(.roundedBorder).frame(maxWidth: 220)
@@ -325,10 +327,8 @@ struct PriceSettings: View {
                 OnlinePriceList(query: query)
             } else {
                 HStack {
-                    Picker("厂商", selection: $vendor) {
-                        Text("全部").tag(Vendor?.none)
-                        ForEach(Vendor.allCases) { Text($0.label).tag(Vendor?.some($0)) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 320)
+                    GlassSegments("厂商", selection: $vendor, values: [nil] + Vendor.allCases.map(Optional.some)) { $0?.label ?? "全部" }
+                        .fixedSize()
                     Spacer()
                     Menu {
                         ForEach(Vendor.allCases) { v in Button("新增 " + v.label + " 规则") { add(v) } }
@@ -358,7 +358,7 @@ struct PriceSettings: View {
         } message: {
             Text("你修改或新增的本地价格规则都会被替换。")
         }
-        .sheet(isPresented: $showImpact) { OfficialImpactSheet() }
+        .lensSheet(isPresented: $showImpact) { OfficialImpactSheet() }
     }
 
     private func header(_ s: String, width: CGFloat?) -> some View {
@@ -525,14 +525,14 @@ struct AppearanceSettings: View {
         Form {
 
             Section("主题") {
-                Picker("外观", selection: $settings.theme) {
-                    ForEach(ThemeMode.allCases) { Text($0.label).tag($0) }
+                LabeledContent("外观") {
+                    GlassSegments("外观", selection: $settings.theme, values: ThemeMode.allCases, label: \.label)
+                        .fixedSize()
                 }
-                .pickerStyle(.segmented)
             }
             Section("字体与面板") {
                 Toggle("使用代码字体（SF Mono）", isOn: $settings.codeFont)
-                Picker("面板材质", selection: $settings.glassPanels) {
+                Picker("界面材质", selection: $settings.glassPanels) {
                     Text("轻量半透明（省电）").tag(false)
                     Text("Liquid Glass").tag(true)
                 }
