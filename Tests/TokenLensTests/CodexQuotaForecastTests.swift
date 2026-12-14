@@ -43,6 +43,27 @@ struct CodexQuotaForecastTests {
         #expect(idle.projection(window: window, observed: end, now: end, remainingEstimate: 0).outcome == nil)
     }
 
+    @Test func withholdingAnExistingFitHasItsOwnVisibleReason() {
+        var forecast = CodexQuotaForecast.empty
+        forecast.estimate = CodexQuotaEstimate(remaining: 2.83, anchor: end, lastWork: end, intervals: 10,
+                                              requests: 53, validUntil: end.addingTimeInterval(3600),
+                                              validationIntervals: 4, workWeight: 0.3, weeklyCalibrationPoints: 9)
+        #expect(forecast.estimate?.displayable(against: 3, at: end) == nil)
+        #expect(forecast.calibrationLabel(at: end, computing: false) == "回测偏差较大")
+        forecast.estimate = nil
+        forecast.waitingReason = .awaitingConfirmedWork
+        #expect(forecast.calibrationLabel(at: end, computing: false) == "等已确认请求")
+        #expect(CodexQuotaForecast.empty.calibrationLabel(at: end, computing: true) == "正在核对")
+    }
+
+    @Test func recoveryKeepsEarlierConsumptionOutOfTheNewPaceAndClock() {
+        let rows = [reading(120, 70), reading(75, 95), reading(60, 2, direct: true), reading(30, 4)]
+        let beforeReset = CodexQuotaWork(id: "before-reset", date: end.addingTimeInterval(-4_000), tokens: 99, model: "test")
+        let (forecast, window) = result(6, history: rows, work: [beforeReset])
+        #expect(forecast.trace.map(\.used) == [2, 4, 6])
+        #expect(forecast.lastActivity == nil && forecast.projection(window: window, observed: end, now: end).outcome == nil)
+    }
+
     @Test func evidenceIsScopedAndCorrectionsRestartTheFit() {
         let noise = [reading(50, 2, account: "b"), reading(45, 3, root: "/other"), reading(40, 4, pool: "chatgpt"),
                      reading(35, 5, slot: "secondary"), reading(0, 92), reading(-20, 99)]

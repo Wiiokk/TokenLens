@@ -48,6 +48,7 @@ struct CodexQuotaOutlook: View {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
                                     separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
                                     atMeasurement: forecast.atMeasurement || newMeasuredStep,
+                                    calibrationLabel: forecast.calibrationLabel(at: asOf, computing: prepared == nil),
                                     compact: compact, showDetails: expanded)
                     // Reuse the LIVE expiry boundary so an open, idle panel loses its
                     // scenario on time without polling the account or the ledger.
@@ -63,8 +64,8 @@ struct CodexQuotaOutlook: View {
                         if let pending = next.pending {
                             Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
                                 .font(.mono(9)).foregroundStyle(.secondary)
-                        } else if let estimate {
-                            Text("校准 " + String(estimate.intervals) + " 段 · 后续验证 " + String(estimate.validationIntervals) + " 段 · 新增 " + String(estimate.requests) + " 次请求")
+                        } else if let fit = forecast.estimate {
+                            Text("校准 " + String(fit.intervals) + " 段 · 后续验证 " + String(fit.validationIntervals) + " 段 · 新增 " + String(fit.requests) + " 次请求")
                                 .font(.mono(9)).foregroundStyle(.secondary)
                         }
                     }
@@ -162,6 +163,26 @@ struct CodexQuotaOutlook: View {
         let pace = "近 " + Self.duration(forecast.duration) + " · " + String(forecast.sampleCount) + " 次观测 · 净耗 " +
             speed + (unit >= 86_400 ? " 点/天" : " 点/小时")
         return pace + (allowance.map { " · " + $0 } ?? "")
+    }
+}
+
+extension CodexQuotaForecast {
+    /// A fitted estimate can be withheld by validation. Show that decision separately
+    /// from a genuinely missing calibration or an in-flight first load.
+    func calibrationLabel(at date: Date, computing: Bool) -> String {
+        if let estimate {
+            if date >= estimate.validUntil { return "等待新读数" }
+            return estimate.workWeight < 0.6 ? "回测偏差较大" : "等待更清晰的变化"
+        }
+        switch waitingReason {
+        case .insufficientSteps: return "等有效消耗区间"
+        case .awaitingConfirmedWork: return "等已确认请求"
+        case .unmatchedWork: return "等相近用量样本"
+        case .unstableCalibration: return "消耗率波动较大"
+        case .unreliableValidation: return "回测偏差较大"
+        case .staleMeasurement: return "等待新读数"
+        case nil: return computing ? "正在核对" : "等校准样本"
+        }
     }
 }
 

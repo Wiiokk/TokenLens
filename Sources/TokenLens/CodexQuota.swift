@@ -33,6 +33,31 @@ enum UsageScope: Hashable, Sendable {
     }
 }
 
+/// Spending credits reported for a quota bucket. Reset cards are a separate
+/// account-level inventory and never change this balance locally.
+struct CodexCreditBalance: Equatable, Sendable, Codable {
+    let hasCredits: Bool
+    let unlimited: Bool
+    let balance: Decimal?
+
+    static func parse(_ fields: [String: Any]?) -> Self? {
+        guard let fields, let hasCredits = jsonFlag(fields["has_credits"] ?? fields["hasCredits"]),
+              let unlimited = jsonFlag(fields["unlimited"]) else { return nil }
+        let balance = (fields["balance"] as? String).flatMap { text -> Decimal? in
+            // Decimal(string:) alone accepts numeric prefixes of malformed text.
+            guard text.utf8.count <= 64, text.wholeMatch(of: #/[0-9]+(?:\.[0-9]+)?/#) != nil,
+                  text.filter(\.isNumber).drop(while: { $0 == "0" }).count <= 38 else { return nil }
+            return Decimal(string: text, locale: Locale(identifier: "en_US_POSIX"))
+        }
+        return Self(hasCredits: hasCredits, unlimited: unlimited, balance: balance)
+    }
+
+    static func jsonFlag(_ raw: Any?) -> Bool? {
+        guard let value = raw as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        return value.boolValue
+    }
+}
+
 /// Server-reported limits preserved as one atomic snapshot. `primary` is NOT always five hours:
 /// Pro can report its weekly limit there, with no secondary limit at all.
 struct CodexQuota: Equatable, Sendable, Codable {
@@ -74,6 +99,7 @@ struct CodexQuota: Equatable, Sendable, Codable {
     let observedAt: Date
     let planType: String?
     let windows: [Window]
+    var credits: CodexCreditBalance? = nil
     var accountKey: String? = nil
     // Older v2 entries only stored general Codex snapshots.
     private(set) var limitID: String? = nil
@@ -128,7 +154,7 @@ struct CodexQuota: Equatable, Sendable, Codable {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : LedgerIndex.key($0)
         }
         return CodexQuota(observedAt: date, planType: object["plan_type"] as? String, windows: windows,
-                          accountKey: account, limitID: id)
+                          credits: CodexCreditBalance.parse(object["credits"] as? [String: Any]), accountKey: account, limitID: id)
     }
 
     static func latest(_ samples: [CodexQuota]) -> CodexQuota? {
@@ -142,7 +168,8 @@ struct CodexQuota: Equatable, Sendable, Codable {
 
     /// Includes values as well as time, so quota-only writes invalidate the UI cache.
     var fingerprint: String {
-        "\(poolID)|\(accountKey ?? "")|\(observedAt.timeIntervalSince1970)|\(planType ?? "")|" + windows.map {
+        let creditKey = credits.map { "\($0.hasCredits):\($0.unlimited):\($0.balance?.description ?? "?")|" } ?? ""
+        return "\(creditKey)\(poolID)|\(accountKey ?? "")|\(observedAt.timeIntervalSince1970)|\(planType ?? "")|" + windows.map {
             "\($0.id):\($0.usedPercent):\($0.minutes ?? 0):\($0.resetsAt?.timeIntervalSince1970 ?? 0)"
         }.joined(separator: "|")
     }

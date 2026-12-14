@@ -56,8 +56,12 @@ struct CodexQuotaLog: Sendable {
             return (a.id, a.minutes ?? 0, a.usedPercent, a.resetsAt ?? .distantPast)
                  > (b.id, b.minutes ?? 0, b.usedPercent, b.resetsAt ?? .distantPast)
         }
-        return (candidate.planType ?? "", candidate.planType == nil ? 0 : 1, candidate.limitID ?? "")
-             > (current.planType ?? "", current.planType == nil ? 0 : 1, current.limitID ?? "")
+        let a = (candidate.planType ?? "", candidate.planType == nil ? 0 : 1, candidate.limitID ?? "")
+        let b = (current.planType ?? "", current.planType == nil ? 0 : 1, current.limitID ?? "")
+        if a != b { return a > b }
+        if (candidate.credits?.balance != nil) != (current.credits?.balance != nil) { return candidate.credits?.balance != nil }
+        if (candidate.credits != nil) != (current.credits != nil) { return candidate.credits != nil }
+        return candidate.fingerprint > current.fingerprint
     }
 
     /// Without a direct identity, prefer the most recent general pool in this directory.
@@ -110,14 +114,16 @@ struct CodexQuotaLog: Sendable {
                 for row in QuotaReading.points(sample, root: root, pool: sample.poolID) where accepts(row) { rows.insert(row) }
             }
         }
-        // Keep a direct measurement on an exact-time collision with a local copy.
+        // Direct readings supersede logs at the same time. Keep disagreements
+        // between direct readings so accounting can invalidate that boundary.
         let snapshots = account == nil ? Array(samples.suffix(1)) : samples
         var directKeys = Set<QuotaReading.Identity>()
-        var directRows: [QuotaReading] = []
+        var directRows = Set<QuotaReading>()
         for sample in snapshots where sample.root == root && sample.accountKey == account && sample.observedAt >= since {
             for bucket in sample.buckets {
                 for row in QuotaReading.points(bucket.snapshot, root: root, pool: bucket.id, label: bucket.label, direct: true) {
-                    if directKeys.insert(row.identity).inserted { directRows.append(row) }
+                    directKeys.insert(row.identity)
+                    directRows.insert(row)
                 }
             }
         }
@@ -155,7 +161,9 @@ struct CodexQuotaJournal {
             if errno != EINTR { throw POSIXError(.EIO) }
         }
         var samples = try read(sample.root)
-        samples.removeAll { $0.accountKey == sample.accountKey && $0.observedAt == sample.observedAt }
+        // Replaying a response is idempotent. A conflicting response at the
+        // same instant must survive a restart so neither value becomes a fact.
+        if samples.contains(where: { $0.observedAt == sample.observedAt && $0 == sample }) { return samples }
         samples.append(sample)
         samples.sort { $0.observedAt < $1.observedAt }
         let cutoff = (samples.last?.observedAt ?? sample.observedAt).addingTimeInterval(-91 * 86_400)

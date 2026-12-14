@@ -57,6 +57,7 @@ struct QuotaHistoryData: Sendable {
     var activity: [QuotaActivity] = []
     var series: [String: [String: QuotaSeries]] = [:]
     var latestSource: String?
+    var resetCards: (scope: String, history: CodexResetCardHistory)?
 
     static func build(readings: [QuotaReading], events: some Collection<UsageEvent>, interval: DateInterval,
                       vendor: Vendor, hourly: Bool = false) -> Self {
@@ -73,8 +74,20 @@ struct QuotaHistoryData: Sendable {
             buckets[start, default: QuotaActivity(date: start)].projects[event.project, default: 0] += 1
         }
         if Task.isCancelled { return Self() }
-        let series = Dictionary(grouping: observations, by: \.scope).mapValues { source in
-            Dictionary(grouping: source, by: \.windowKey).mapValues { QuotaSeries($0, interval: interval) }
+        // A previous cycle can establish a reset just inside the chosen range. Its readings
+        // are for accounting only; the graph and the observation count use the selected dates.
+        let evidence = readings.filter { row in
+            guard row.date < interval.end else { return false }
+            if row.date >= interval.start { return true }
+            guard vendor == .openai, row.poolID != nil, let minutes = row.minutes, minutes > 0 else { return false }
+            return interval.start.timeIntervalSince(row.date) <= Double(minutes) * 60
+        }
+        let series = Dictionary(grouping: evidence, by: \.scope).compactMapValues { source in
+            let windows = Dictionary(grouping: source, by: \.windowKey).compactMapValues { rows -> QuotaSeries? in
+                guard rows.contains(where: { $0.date >= interval.start }) else { return nil }
+                return QuotaSeries(rows, interval: interval)
+            }
+            return windows.isEmpty ? nil : windows
         }
         return Self(readings: observations, activity: buckets.values.sorted { $0.date < $1.date }, series: series,
                     latestSource: observations.max { $0.date < $1.date }?.scope)
@@ -87,6 +100,8 @@ struct QuotaSeries: Sendable {
     let resets: [Date]
     let trace: [TraceSample]
     let label: String?
+    let replenishment: QuotaReplenishment?
+    let replenishmentObservations: Set<Date>
 
     struct TraceSample: Identifiable, Sendable {
         let id: Int
@@ -95,19 +110,29 @@ struct QuotaSeries: Sendable {
     }
 
     init(_ readings: [QuotaReading], interval: DateInterval) {
-        let sorted = readings.sorted { $0.date < $1.date }
+        let sorted = readings.filter { $0.date >= interval.start && $0.date < interval.end }.sorted { $0.date < $1.date }
         points = sorted
         label = (sorted.last(where: { $0.poolName != nil }) ?? sorted.last)?.label
         let codex = sorted.first?.poolID != nil
+        let changes = codex && sorted.first?.account != nil ? QuotaReplenishment(history: readings, interval: interval) : nil
+        replenishment = changes
+        replenishmentObservations = Set(changes?.events.map(\.observedAt) ?? [])
         func sameReset(_ date: Date?, _ anchor: Date?) -> Bool {
             date == anchor || (codex && CodexQuota.Window.sameReset(date, anchor))
         }
-        let reportedResets = Set(sorted.compactMap(\.reset).filter { $0 >= interval.start && $0 <= interval.end })
+        let reportedResets = Set(sorted.compactMap(\.reset).filter { $0 >= interval.start && $0 < interval.end })
         resets = reportedResets.sorted().reduce(into: []) { dates, next in
             if !sameReset(next, dates.last) { dates.append(next) }
         }
 
         // Preserve discontinuities even if their neighboring samples are later omitted from the drawing.
+        var conflictingDates = Set<Date>()
+        if codex, var first = sorted.first {
+            for row in sorted.dropFirst() {
+                if row.date != first.date { first = row }
+                else if row.used != first.used || !sameReset(row.reset, first.reset) { conflictingDates.insert(row.date) }
+            }
+        }
         var run = 0
         var resetAnchor = sorted.first?.reset
         let samples = sorted.indices.map { i in
@@ -116,7 +141,8 @@ struct QuotaSeries: Sendable {
                 let gapLimit = min(3600, Double(next.minutes ?? 240) * 15)
                 let newCycle = !sameReset(next.reset, resetAnchor)
                 if newCycle { resetAnchor = next.reset }
-                if newCycle || next.used < previous.used
+                if newCycle || next.used < previous.used || changes?.breaks.contains(next.date) == true
+                    || conflictingDates.contains(previous.date) || conflictingDates.contains(next.date)
                     || next.date.timeIntervalSince(previous.date) > gapLimit { run += 1 }
             }
             return TraceSample(id: i, run: run, reading: sorted[i])

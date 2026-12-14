@@ -148,7 +148,7 @@ struct CodexCurrentQuotaTests {
         for before in [history, history + [point(21, 31)]] {
             let corrected = before + [correction]
             #expect(CodexQuotaEstimate.evaluate(points: corrected, work: training + [row(21), row(24)],
-                                                  reset: reset, now: point(25, 0).date, weekly: true) == .unavailable)
+                                                  reset: reset, now: point(25, 0).date, weekly: true) == .waiting(.insufficientSteps))
         }
         #expect(CodexQuotaEstimate.evaluate(points: history, work: training, reset: reset,
                                             now: point(20, 0).date, weekly: true) == .atMeasurement)

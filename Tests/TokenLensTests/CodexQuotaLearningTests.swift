@@ -109,6 +109,25 @@ struct CodexQuotaLearningTests {
         #expect(try replay(series, through: 19, pending: 119) == nil)
     }
 
+    @Test func weeklyFitCanRecoverWhenTheModelThatFailedHasBeenReplaced() throws {
+        var samples: [Sample] = []
+        var used = 10.0
+        func interval(_ tokens: Int, _ step: Double) {
+            used += step
+            samples.append(Sample(used: used, tokens: tokens))
+        }
+        for _ in 0..<5 { interval(400, 1) }
+        // The earlier 400-token model repeatedly overpredicts unchanged official readings.
+        for _ in 0..<5 { interval(3_200, 0) }
+        // New independent measurements now cluster around 4,000 tokens per point.
+        for _ in 0..<14 { interval(4_000, 1) }
+        let cutoff = samples.count
+        interval(2_000, 0)
+        let fit = try #require(try replay(samples, through: cutoff, pending: 119))
+        #expect(fit.showsFractionalRemaining && fit.workWeight >= 0.6)
+        #expect(abs(fit.remaining - (100 - used - 0.5)) < 0.15)
+    }
+
     @Test func weeklyIntegerPlateausKeepOneFrozenHoldoutAcrossHoursOfDenseReceipts() throws {
         // One point every 40 minutes, a local reading every two minutes. Frequent
         // identical receipts should create just three informative two-point spans.

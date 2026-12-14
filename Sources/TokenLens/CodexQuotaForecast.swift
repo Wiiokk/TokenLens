@@ -22,6 +22,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
     let trace: [Point]
     var estimate: CodexQuotaEstimate?
     var atMeasurement = false
+    var waitingReason: CodexQuotaEstimate.WaitingReason?
     var lastActivity: Date?
 
     static let empty = Self(sampleCount: 0, duration: 0, pointsPerSecond: nil, trace: [])
@@ -85,6 +86,20 @@ struct CodexQuotaForecast: Equatable, Sendable {
             points.removeAll(keepingCapacity: true)
         }
         points.append(Point(date: snapshot.observedAt, used: window.usedPercent, direct: report.direct))
+        // After a confirmed allowance restoration, usage from before the change still
+        // belongs to history, but its slope and training intervals no longer describe this balance.
+        var activityStart = start
+        if report.id == "codex", zip(points, points.dropFirst()).contains(where: { $0.used - $1.used > 1 }) {
+            let history = points.map {
+                QuotaReading(source: root, account: account, window: window.id, minutes: minutes,
+                             date: $0.date, used: $0.used, reset: reset, poolID: report.id, direct: $0.direct)
+            }
+            let interval = DateInterval(start: start, end: snapshot.observedAt.addingTimeInterval(0.001))
+            if let restoration = QuotaReplenishment(history: history, interval: interval).events.last {
+                activityStart = restoration.observedAt
+                points.removeAll { $0.date < restoration.date }
+            }
+        }
         let fit: CodexQuotaEstimate.Fit = report.id == "codex"
             ? CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: now, weekly: minutes == 10_080)
             : .unavailable
@@ -106,7 +121,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         let activity: Date?
         if report.id == "codex" {
             activity = work.last {
-                !$0.provisional && $0.tokens > 0 && $0.date >= start && $0.date <= now
+                !$0.provisional && $0.tokens > 0 && $0.date >= activityStart && $0.date <= now
                     && ($0.confirmedAt ?? $0.date) <= now
             }?.date
         } else {
@@ -115,7 +130,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
             }.map { points[$0 - 1].date }
         }
         return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace,
-                    estimate: fit.estimate, atMeasurement: fit == .atMeasurement, lastActivity: activity)
+                    estimate: fit.estimate, atMeasurement: fit == .atMeasurement, waitingReason: fit.waitingReason, lastActivity: activity)
     }
 
     /// Parallel conversations sometimes briefly alternate between adjacent integer readings.

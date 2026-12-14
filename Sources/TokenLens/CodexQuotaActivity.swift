@@ -293,6 +293,24 @@ struct CodexQuotaRefreshPolicy {
         }
     }
 
+    /// Local logs can stay fresh throughout a reset but do not carry the account's card inventory.
+    /// Run only on the existing activity/foreground triggers and share the normal RPC cooldown.
+    static func needsAccountEvidence(_ direct: CodexAccountLimits?, reports: [ReportedQuota], at now: Date) -> Bool {
+        guard let direct else { return true }
+        let age = now.timeIntervalSince(direct.observedAt)
+        guard age >= 0 else { return false }
+        if age >= ((direct.resetCredits?.availableCount ?? 0) > 0 ? 300 : 1_800) { return true }
+        return reports.contains { report in
+            guard !report.direct, report.snapshot.observedAt > direct.observedAt,
+                  report.snapshot.accountKey == direct.accountKey, direct.accountKey != nil,
+                  let previous = direct.buckets.first(where: { $0.id == report.id })?.snapshot else { return false }
+            return report.snapshot.windows.contains { next in
+                guard let old = previous.windows.first(where: { $0.id == next.id && $0.minutes == next.minutes }) else { return false }
+                return old.usedPercent - next.usedPercent > 1
+            }
+        }
+    }
+
     mutating func started(at now: Date) { nextAttempt = now.addingTimeInterval(120) }
     mutating func finished(success: Bool, at now: Date) {
         failures = success ? 0 : min(failures + 1, 4)

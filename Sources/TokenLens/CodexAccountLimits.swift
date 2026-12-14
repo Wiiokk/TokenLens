@@ -1,13 +1,60 @@
+import CoreFoundation
 import Darwin
 import Foundation
 
+/// Account-level inventory from account/rateLimits/read. The backend can supply
+/// only a count or a capped detail list. A missing card is not a redemption.
+struct CodexResetCredits: Sendable, Codable, Equatable {
+    let availableCount: Int
+    let credits: [Credit]?
+
+    struct Credit: Sendable, Codable, Equatable, Identifiable {
+        let id: String
+        let grantedAt: Date
+        let expiresAt: Date?
+        let status: String
+        let resetType: String
+    }
+
+    static func parse(_ fields: [String: Any]?) -> Self? {
+        guard let fields, let count = integer(fields["availableCount"]), count >= 0 else { return nil }
+        let details = (fields["credits"] as? [[String: Any]]).flatMap { rows -> [Credit]? in
+            var credits: [Credit] = []
+            for row in rows {
+                guard let id = row["id"] as? String, !id.isEmpty,
+                      let granted = date(row["grantedAt"]), let status = row["status"] as? String,
+                      let type = row["resetType"] as? String else { return nil }
+                let expires = date(row["expiresAt"])
+                if row["expiresAt"] != nil && !(row["expiresAt"] is NSNull) && expires == nil { return nil }
+                credits.append(Credit(id: LedgerIndex.key(id), grantedAt: granted, expiresAt: expires,
+                                      status: status, resetType: type))
+            }
+            return credits
+        }
+        return Self(availableCount: count, credits: details)
+    }
+
+    private static func integer(_ raw: Any?) -> Int? {
+        guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.compare(NSNumber(value: n.int64Value)) == .orderedSame else { return nil }
+        return Int(exactly: n.int64Value)
+    }
+
+    private static func date(_ raw: Any?) -> Date? {
+        guard let seconds = integer(raw), (1..<253402300800).contains(seconds) else { return nil }
+        return Date(timeIntervalSince1970: Double(seconds))
+    }
+}
+
 /// An explicit refresh reads a single account through the user's installed Codex client.
 /// Keep the buckets together: the legacy projection may duplicate a bucket in the map.
-struct CodexAccountLimits: Sendable, Codable {
+struct CodexAccountLimits: Sendable, Codable, Equatable {
     let root: String
     let observedAt: Date
     let accountKey: String?
     let buckets: [ReportedQuota]
+    var resetCredits: CodexResetCredits? = nil
+    var ordinaryUsageAllowed: Bool? = nil
 
     static func decode(_ result: [String: Any], root: String, at date: Date) throws -> Self {
         let account = (result["accountId"] as? String).flatMap {
@@ -28,6 +75,7 @@ struct CodexAccountLimits: Sendable, Codable {
             var fields: [String: Any] = [:]
             fields["limit_id"] = key
             fields["plan_type"] = raw["planType"]
+            fields["credits"] = raw["credits"]
             fields["account_id"] = result["accountId"]
             for id in ["primary", "secondary"] where raw[id] != nil {
                 if let w = raw[id] as? [String: Any] {
@@ -44,7 +92,9 @@ struct CodexAccountLimits: Sendable, Codable {
             return ReportedQuota(id: key, label: label, snapshot: snapshot, direct: true)
         }
         guard rows.isEmpty || !buckets.isEmpty else { throw LimitReadError.invalid }
-        return Self(root: root, observedAt: date, accountKey: account, buckets: buckets)
+        return Self(root: root, observedAt: date, accountKey: account, buckets: buckets,
+                    resetCredits: CodexResetCredits.parse(result["rateLimitResetCredits"] as? [String: Any]),
+                    ordinaryUsageAllowed: CodexCreditBalance.jsonFlag(result["ordinaryUsageAllowed"]))
     }
 
     static func displayName(_ key: String) -> String {
@@ -140,7 +190,7 @@ struct CodexAccountLimits: Sendable, Codable {
             }
             throw LimitReadError.timeout
         }
-        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.19.9"]]])
+        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.20.0"]]])
         _ = try response(0)
         try send(["method": "initialized", "params": [:] as [String: Any]])
         try send(["method": "account/rateLimits/read", "id": 1])

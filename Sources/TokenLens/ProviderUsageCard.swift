@@ -30,6 +30,7 @@ struct CodexQuotaGauge: View {
     var estimate: CodexQuotaEstimate?
     var separateEstimate = false
     var atMeasurement = false
+    var calibrationLabel = "等校准样本"
     var compact = false
     var showDetails = false
     @Environment(\.locale) private var locale
@@ -76,14 +77,14 @@ struct CodexQuotaGauge: View {
                         .font(.mono(9.5, weight: .medium)).foregroundStyle(separateEstimate || estimate == nil ? Color.secondary : color)
                 }
             }
-            if separateEstimate && !expired {
+            if separateEstimate && !expired && window.remainingPercent > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text("估余").foregroundStyle(.secondary)
                     if let estimate {
                         QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale))
                             .foregroundStyle(color)
                     } else {
-                        Text(atMeasurement ? "已与实测同步" : "待校准").foregroundStyle(.secondary)
+                        Text(atMeasurement ? "已与实测同步" : calibrationLabel).foregroundStyle(.secondary)
                     }
                 }
                 .font(.mono(compact ? 12 : 14, weight: .semibold))

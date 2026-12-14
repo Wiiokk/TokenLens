@@ -88,7 +88,7 @@ struct GeneralSettings: View {
                 }
             }
             Section("刷新与启动") {
-                Toggle("本机读数过旧时自动核对 Codex 额度", isOn: $settings.autoRefreshCodexQuota)
+                Toggle("自动核对 Codex 额度和重置卡", isOn: $settings.autoRefreshCodexQuota)
                     .help("优先读取新写入的会话额度，必要时通过已登录的 Codex 核对。")
                 ConsentNotificationSetting()
                 Picker("自动刷新", selection: $settings.refreshSeconds) {

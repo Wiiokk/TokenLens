@@ -89,7 +89,14 @@ struct HomeAllowanceCard: View {
     @ViewBuilder private func quotaRows(now: Date) -> some View {
         if isChatGPT {
             let reports = store.reportedQuotas
-            if settings.codexEnabled, !reports.isEmpty {
+            if let account = store.currentAccountLimits, account.accountKey != nil, let cards = account.resetCredits,
+               reports.allSatisfy({ $0.snapshot.windows.isEmpty }) {
+                Button { showHistory = true } label: {
+                    Label("重置卡 · 可用 \(cards.availableCount) 张", systemImage: "ticket")
+                }
+                .controlSize(.small)
+                .help("查看账户重置卡与使用记录")
+            } else if settings.codexEnabled, !reports.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(expanded ? reports : Array(reports.prefix(1))) { report in
                         if reports.count > 1 {

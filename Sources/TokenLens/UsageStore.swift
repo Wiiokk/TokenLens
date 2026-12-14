@@ -875,7 +875,8 @@ final class UsageStore {
     }
 
     private func requestAutomaticQuota(otherAccountActive: Bool = false) {
-        let recheckAccount = otherAccountActive && (currentAccountLimits.map { Date.now.timeIntervalSince($0.observedAt) >= 300 } ?? false)
+        let recheckAccount = CodexQuotaRefreshPolicy.needsAccountEvidence(currentAccountLimits, reports: reportedQuotas, at: .now)
+            || (otherAccountActive && (currentAccountLimits.map { Date.now.timeIntervalSince($0.observedAt) >= 300 } ?? false))
         guard !demo, settings.codexEnabled, settings.autoRefreshCodexQuota, quotaWarm, quotaJournalReady, !readingAccountLimits,
               quotaPolicy.shouldRead(reports: reportedQuotas, at: .now, recheckAccount: recheckAccount) else { return }
         let root = quotaRoot
@@ -1085,7 +1086,12 @@ final class UsageStore {
 
     func quotaHistory(for provider: HomeProvider, interval: DateInterval, hourly: Bool = false) async -> QuotaHistoryData {
         guard let vendor = provider.vendor, provider == .claude || provider == .chatgpt else { return QuotaHistoryData() }
-        let chatReadings = provider == .chatgpt && settings.codexEnabled ? quotaHistoryTask(since: interval.start) : nil
+        let codex = provider == .chatgpt && settings.codexEnabled
+        let account = codex ? currentAccountLimits : nil
+        let cardSnapshots = account == nil ? [] : directQuotaSamples
+        let longestWindow = codex ? reportedQuotas.flatMap { $0.snapshot.windows.compactMap(\.minutes) }.max() : nil
+        let lookback = Double(max(10_080, longestWindow ?? 0)) * 60
+        let chatReadings = codex ? quotaHistoryTask(since: interval.start.addingTimeInterval(-lookback)) : nil
         let history = provider == .claude ? QuotaReading.claude(planSamples) : []
         let records = events, demo = self.demo
         let worker = Task.detached(priority: .userInitiated) {
@@ -1098,8 +1104,13 @@ final class UsageStore {
             guard !Task.isCancelled else { return QuotaHistoryData() }
             let first = records.partitioningIndex { $0.date >= interval.start }
             let end = records.partitioningIndex { $0.date >= interval.end }
-            return QuotaHistoryData.build(readings: readings, events: records[first..<end],
-                                          interval: interval, vendor: vendor, hourly: hourly)
+            var data = QuotaHistoryData.build(readings: readings, events: records[first..<end],
+                                              interval: interval, vendor: vendor, hourly: hourly)
+            if let account, let key = account.accountKey {
+                let history = CodexResetCardHistory(snapshots: cardSnapshots, root: account.root, account: key, interval: interval)
+                if history.hasEvidence { data.resetCards = (account.root + "|" + key, history) }
+            }
+            return data
         }
         return await withTaskCancellationHandler { await worker.value } onCancel: {
             chatReadings?.cancel()

@@ -93,6 +93,10 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         let long: Double, recent: Double, conservative: Double
         let intervals: Int, largestChange: Double, weeklyPoints: Double, weeklyGain: Double
 
+        static func comparable(_ rate: Double, to reference: Double) -> Bool {
+            rate >= reference / 1.8 && rate <= reference * 1.8
+        }
+
         init?(history: [Calibration], matching work: Volume, weekly: Bool = false, since correction: Date? = nil) {
             let matches = Array(history.reversed().lazy.filter { work.matches($0.volume) }.prefix(12))
             if matches.count == 1, weekly, let sample = matches.first, sample.supportsWeeklyStart(at: work.firstRequest, since: correction) {
@@ -108,7 +112,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             guard matches.count >= 2 else { return nil }
             let sorted = matches.map(\.rate).sorted()
             let median = sorted[sorted.count / 2]
-            let usable = matches.filter { $0.rate >= median / 1.8 && $0.rate <= median * 1.8 }
+            let usable = matches.filter { Self.comparable($0.rate, to: median) }
             guard usable.count >= 2, usable.count * 2 > matches.count,
                   matches.count > 2 || sorted[1] <= sorted[0] * 1.8 else { return nil }
             func rate(_ samples: ArraySlice<Calibration>) -> Double {
@@ -133,6 +137,9 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     }
 
     private struct Check {
+        // Save the frozen model that actually made the prediction. A later fit may
+        // charge the same workload at a substantially different observed rate.
+        let trainedRate: Double
         let work: Volume
         let longError: Double, recentError: Double, frozenError: Double
     }
@@ -189,16 +196,20 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                 $0 + ($1.rounded() == $1 ? 0.5 : 0.05)
             }
             func error(_ rate: Double) -> Double { max(0, abs(rate * work.total - change) - uncertainty) }
-            let check = Check(work: work, longError: error(rates.long), recentError: error(rates.recent),
+            let check = Check(trainedRate: rates.long, work: work, longError: error(rates.long), recentError: error(rates.recent),
                               frozenError: max(0, change - uncertainty))
             guard max(check.longError, check.recentError, check.frozenError) > 0 else { return }
             if checks.count == 24 { checks.removeFirst() }
             checks.append(check)
         }
 
-        func weights(for pending: Volume) -> (count: Int, recent: Double, work: Double) {
+        func weights(for pending: Volume, weeklyRate: Double?) -> (count: Int, recent: Double, work: Double) {
             var long = 0.0, recent = 0.0, frozen = 0.0, mass = 0.0, count = 0
             for check in checks where pending.matches(check.work) {
+                // For weekly interpolation, judge forecasts made by the current rate
+                // regime, using the same outlier band as training. Retrospectively
+                // scoring today's rate against the old endpoints would leak the answer.
+                if let weeklyRate, !Rates.comparable(check.trainedRate, to: weeklyRate) { continue }
                 long = long * 0.75 + check.longError
                 recent = recent * 0.75 + check.recentError
                 frozen = frozen * 0.75 + check.frozenError
@@ -215,9 +226,20 @@ struct CodexQuotaEstimate: Equatable, Sendable {
         }
     }
 
-    enum Fit: Equatable {
+    enum WaitingReason: Equatable, Sendable {
+        case insufficientSteps, awaitingConfirmedWork, unmatchedWork
+        case unstableCalibration, unreliableValidation, staleMeasurement
+    }
+
+    enum Fit: Equatable, Sendable {
         case unavailable, atMeasurement
+        case waiting(WaitingReason)
         case estimated(CodexQuotaEstimate)
+
+        var waitingReason: WaitingReason? {
+            if case let .waiting(reason) = self { return reason }
+            return nil
+        }
 
         var estimate: CodexQuotaEstimate? {
             if case let .estimated(value) = self { return value }
@@ -232,8 +254,10 @@ struct CodexQuotaEstimate: Equatable, Sendable {
 
     static func evaluate(points: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
                     reset: Date, now: Date, weekly: Bool = false) -> Fit {
-        guard points.count >= (weekly ? 2 : 3), let first = points.first, let latest = points.last, latest.used < 100,
-              latest.date <= now, now < reset, now.timeIntervalSince(latest.date) <= 7_200, !work.isEmpty else { return .unavailable }
+        guard points.count >= (weekly ? 2 : 3), let first = points.first, let latest = points.last else { return .waiting(.insufficientSteps) }
+        guard latest.used < 100 else { return .unavailable }
+        guard latest.date <= now, now < reset, now.timeIntervalSince(latest.date) <= 7_200 else { return .waiting(.staleMeasurement) }
+        guard !work.isEmpty else { return .waiting(.awaitingConfirmedWork) }
         var hist: [Calibration] = []
         var start: CodexQuotaForecast.Point? = first
         var highWater = first.used
@@ -313,7 +337,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             start = point
             volume = Volume()
         }
-        guard hist.count >= (weekly ? 1 : 2) else { return .unavailable }
+        guard hist.count >= (weekly ? 1 : 2) else { return .waiting(.insufficientSteps) }
 
         var pending = Volume(), beforeLatest = Volume()
         var lastWork = anchor.date
@@ -329,7 +353,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             if item.date <= latest.date { beforeLatest.add(item) }
             lastWork = item.date
         }
-        guard !pending.unknown else { return .unavailable }
+        guard !pending.unknown else { return .waiting(.unmatchedWork) }
         if pending.requests == 0 {
             // A new official step can arrive before there is any work to extrapolate.
             // Keep that distinct from insufficient or contradictory calibration data.
@@ -337,25 +361,27 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                sample.supportsWeeklyStart(at: latest.date, since: lastCorrection) {
                 return .atMeasurement
             }
-            return .unavailable
+            return .waiting(.awaitingConfirmedWork)
         }
-        guard let rates = Rates(history: hist, matching: pending, weekly: weekly, since: lastCorrection) else { return .unavailable }
-        let weights = validation.weights(for: pending)
-        guard weights.work >= 0.2 else { return .unavailable }
+        guard let rates = Rates(history: hist, matching: pending, weekly: weekly, since: lastCorrection) else {
+            return .waiting(hist.contains { pending.matches($0.volume) } ? .unstableCalibration : .unmatchedWork)
+        }
+        let weights = validation.weights(for: pending, weeklyRate: weekly ? rates.long : nil)
+        guard weights.work >= 0.2 else { return .waiting(.unreliableValidation) }
         let rate = weights.count < 3 ? rates.conservative
             : (rates.long + weights.recent * (rates.recent - rates.long)) * weights.work
         let weeklyPoints = pending.provisionalUntil == nil ? rates.weeklyPoints : 0
-        if rates.intervals == 1 && weeklyPoints == 0 { return .unavailable }
+        if rates.intervals == 1 && weeklyPoints == 0 { return .waiting(.insufficientSteps) }
         let gain = weights.count < 3 && weeklyPoints > 0 ? rates.weeklyGain : 1
         let modelled = beforeLatest.total * rate
         let extrapolated = (pending.total - beforeLatest.total) * rate
-        guard extrapolated <= min(5, 2 * rates.largestChange) else { return .unavailable }
+        guard extrapolated <= min(5, 2 * rates.largestChange) else { return .waiting(.staleMeasurement) }
         let spent: Double
         if weekly {
             // An unchanged integer is consistent with progress toward the next observed
             // step. Interpolate in work units; keep the confirmed part inside that step.
             // Only work after the observation can carry the estimate past the next integer.
-            if weights.count < 3 && modelled > 2 { return .unavailable }
+            if weights.count < 3 && modelled > 2 { return .waiting(.unreliableValidation) }
             let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
             if weeklyPoints > 0 && weights.count < 3 {
                 // Do not cross an unobserved boundary on early evidence. An identical read
@@ -369,9 +395,9 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
             spent = confirmed + after
         }
-        guard spent >= 0.05 || (weekly && weeklyPoints >= 1) else { return .unavailable }
+        guard spent >= 0.05 || (weekly && weeklyPoints >= 1) else { return .waiting(.awaitingConfirmedWork) }
         let validUntil = min(reset, latest.date.addingTimeInterval(7_200), pending.provisionalUntil ?? .distantFuture)
-        guard now < validUntil else { return .unavailable }
+        guard now < validUntil else { return .waiting(.staleMeasurement) }
         return .estimated(Self(remaining: max(0, 100 - latest.used - spent), anchor: anchor.date, lastWork: lastWork,
                     intervals: rates.intervals, requests: pending.requests, validUntil: validUntil,
                     validationIntervals: weights.count, recentWeight: weights.recent, workWeight: weights.work,

@@ -54,6 +54,35 @@ struct QuotaInspectionTests {
         #expect(series.resets == [start.addingTimeInterval(12_000), start.addingTimeInterval(12_004)])
     }
 
+    @Test func windowHistoryKeepsEvidenceBeforeTheRangeOutOfTheGraphAndCounts() throws {
+        let interval = DateInterval(start: start, duration: 120)
+        func sample(_ offset: Int, _ used: Double, reset: Int, account: String = "a", window: String = "primary") -> QuotaReading {
+            QuotaReading(source: "/fixture", account: account, window: window, minutes: 300,
+                         date: start.addingTimeInterval(Double(offset)), used: used,
+                         reset: start.addingTimeInterval(Double(reset)), poolID: "codex", direct: true)
+        }
+        let old = sample(-10, 70, reset: 20)
+        let rows = [old, sample(30, 5, reset: 170), sample(40, 10, reset: 170),
+                    sample(50, 3, reset: 170), sample(55, 4, reset: 170), sample(120, 100, reset: 170),
+                    sample(-5, 98, reset: 24, account: "old-account"), sample(-5, 95, reset: 15, window: "old-window")]
+        let data = QuotaHistoryData.build(readings: rows, events: [], interval: interval, vendor: .openai)
+        #expect(data.readings.map(\.used) == [5, 10, 3, 4])
+        #expect(Array(data.series.keys) == [old.scope])
+        #expect(data.series[old.scope]?.count == 1)
+        let series = try #require(data.series[old.scope]?[old.windowKey])
+        #expect(series.points == data.readings)
+        #expect(series.trace.map(\.run) == [0, 0, 1, 1])
+        let changes = try #require(series.replenishment)
+        #expect(changes.hasCoverage)
+        #expect(changes.events.map(\.kind) == [.cycleReset, .inCycleRecovery])
+        #expect(changes.events.map(\.date) == [start.addingTimeInterval(20), start.addingTimeInterval(50)])
+        #expect(changes.events.first?.previousDate == old.date)
+        #expect(series.replenishmentObservations == Set([start.addingTimeInterval(30), start.addingTimeInterval(50)]))
+        let conflict = QuotaSeries([sample(0, 30, reset: 110), sample(10, 31, reset: 110),
+                                    sample(10, 90, reset: 110), sample(20, 33, reset: 110)], interval: interval)
+        #expect(conflict.trace.map(\.run) == [0, 1, 2, 3])
+    }
+
     @Test func noticesIgnoreOldEpisodesAndRetractedWaitsCanStartAgain() {
         let id = "F01607CD-9388-4095-9F9B-AEFB7907D037"
         var state = ConsentNoticeState(startedAt: start)
