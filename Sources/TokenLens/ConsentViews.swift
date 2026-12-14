@@ -116,10 +116,11 @@ struct ConsentList: View {
     private var sessions: [AgentSignal] { store.activeAgents }
     let openSession: (ConsentSession) -> Void
     var scrollsInternally = true
+    var title = "运行中的会话"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label("运行中的会话", systemImage: "terminal").font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
+            Label(title, systemImage: "terminal").font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
             if sessions.isEmpty { Text("当前没有已接入的活跃会话").font(.caption).foregroundStyle(.secondary) }
             else if scrollsInternally {
                 ScrollView { rows }

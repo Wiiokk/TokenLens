@@ -227,7 +227,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
     }
 
     enum WaitingReason: Equatable, Sendable {
-        case insufficientSteps, awaitingConfirmedWork, unmatchedWork
+        case insufficientSteps, awaitingConfirmedWork, smallChange, unmatchedWork
         case unstableCalibration, unreliableValidation, staleMeasurement
     }
 
@@ -395,7 +395,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             let after = weights.count < 3 ? min(2, extrapolated) : extrapolated
             spent = confirmed + after
         }
-        guard spent >= 0.05 || (weekly && weeklyPoints >= 1) else { return .waiting(.awaitingConfirmedWork) }
+        guard spent >= 0.05 || (weekly && weeklyPoints >= 1) else { return .waiting(.smallChange) }
         let validUntil = min(reset, latest.date.addingTimeInterval(7_200), pending.provisionalUntil ?? .distantFuture)
         guard now < validUntil else { return .waiting(.staleMeasurement) }
         return .estimated(Self(remaining: max(0, 100 - latest.used - spent), anchor: anchor.date, lastWork: lastWork,

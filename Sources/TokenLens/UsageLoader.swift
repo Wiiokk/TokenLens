@@ -26,6 +26,9 @@ struct FileParse: Sendable {
     /// Changes on full rereads and edits to an already-counted response.
     var revision = 0
     var indexIdentity: LedgerFileIdentity?
+    /// A growing Codex JSONL can have a proven prefix without a persistable whole-file identity.
+    var quotaPrefixIdentity: LedgerFileIdentity?
+    var quotaPrefixHash: SHA256?
     var fromIndex = false
     var appendWitness: Data?
     var quotaHistory: [CodexQuota] = []
@@ -50,6 +53,29 @@ struct FileParse: Sendable {
     var costStates: [CostState] = []
     var errors: [ApiError] = []
     var limitHits: [LimitHit] = []
+
+    /// Confirm every byte that contributed to these rows, allowing the unparsed suffix to grow.
+    /// The descriptor and the path must still identify the same file when verification finishes.
+    func verifiedQuotaPrefix(at url: URL, identity: LedgerFileIdentity) -> LedgerFileIdentity? {
+        guard let expected = quotaPrefixHash, offset > 0, Int64(offset) <= identity.bytes,
+              let input = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? input.close() }
+        var info = stat()
+        guard fstat(input.fileDescriptor, &info) == 0, info.st_dev == identity.device, info.st_ino == identity.inode,
+              info.st_size >= identity.bytes else { return nil }
+        var hash = SHA256()
+        var remaining = offset
+        while remaining > 0 {
+            guard !Task.isCancelled, let data = try? input.read(upToCount: min(512 * 1024, remaining)),
+                  !data.isEmpty else { return nil }
+            hash.update(data: data)
+            remaining -= data.count
+        }
+        guard hash.finalize() == expected.finalize(), let end = LedgerFileIdentity(url),
+              end.device == identity.device, end.inode == identity.inode, end.bytes >= info.st_size else { return nil }
+        guard end.bytes > info.st_size || (end.changed == info.st_ctimespec.tv_sec && end.nanoseconds == info.st_ctimespec.tv_nsec) else { return nil }
+        return end
+    }
 }
 
 /// Claude Code parse state carried across incremental reads.
@@ -572,15 +598,42 @@ enum UsageLoader {
         }
         guard mode != .previous else { return nil }
         // A changed disk-restored file is parsed as a unit; the compact index omitted its private content.
-        let incremental = mode == .refresh && old?.fromIndex == false && old?.indexIdentity?.inode == identity.inode &&
-            old.map { size > $0.size } == true ? old : nil
+        let plainCodex = kind == .codex && !isCompressed(url)
+        let size = plainCodex ? Int(identity.bytes) : size
+        let priorIdentity = old?.indexIdentity ?? old?.quotaPrefixIdentity
+        let incremental = mode == .refresh && old?.fromIndex == false && priorIdentity?.device == identity.device &&
+            priorIdentity?.inode == identity.inode && old.map { size > $0.size } == true ? old : nil
         guard var result = refresh(url, modified: modified, size: size, old: incremental, kind: kind, zstd: zstd, slots: slots) else { return nil }
-        if LedgerFileIdentity(url) == identity {
+        let inheritedPrefix = result.quotaPrefixIdentity
+        result.indexIdentity = nil
+        result.quotaPrefixIdentity = nil
+        var finished = LedgerFileIdentity(url)
+        if plainCodex, finished != identity || (inheritedPrefix != nil && inheritedPrefix != identity) {
+            guard let after = finished, after.device == identity.device, after.inode == identity.inode,
+                  after == identity || after.bytes > identity.bytes else { return nil }
+            if let verified = result.verifiedQuotaPrefix(at: url, identity: identity) {
+                finished = verified
+            } else {
+                // An edit inside the prefix invalidates all inherited rows. Retry a stable
+                // generation from the beginning, never persist mixed-generation data.
+                guard inheritedPrefix != nil, LedgerFileIdentity(url) == identity,
+                      var fresh = refresh(url, modified: modified, size: size, old: nil, kind: kind, zstd: zstd, slots: slots),
+                      LedgerFileIdentity(url) == identity else { return nil }
+                fresh.revision = result.revision + 1
+                result = fresh
+                finished = identity
+            }
+        }
+        if finished == identity {
             result.indexIdentity = identity
             if incremental != nil && index.recentWrite(path: url.path, kind: kind) { return result }
             slots.wait()
             index.write(result, path: url.path, kind: kind, identity: identity)
             slots.signal()
+        } else if plainCodex {
+            // Keep the generation seen by the verifier. If it is still current at
+            // the next scan, only the suffix has to be parsed to finish that generation.
+            result.quotaPrefixIdentity = finished
         }
         return result
     }
@@ -681,6 +734,7 @@ enum UsageLoader {
         }
 
         var p = FileParse(modified: modified, size: size)
+        if kind == .codex && !compressed { p.quotaPrefixHash = SHA256() }
         if let old { p.revision = old.revision + 1 }
         switch kind {
         case .codex: p.codex = CodexState()
@@ -728,6 +782,7 @@ enum UsageLoader {
     static func consume(_ data: Data, into p: inout FileParse, kind: Client) {
         guard let lastNewline = data.lastIndex(of: 0x0A) else { return }
         let complete = data[data.startIndex...lastNewline]
+        p.quotaPrefixHash?.update(data: complete)
         switch kind {
         case .claudeCode: ClaudeParser.parse(complete, into: &p)
         case .codex: CodexParser.parse(complete, into: &p)
@@ -747,7 +802,7 @@ enum UsageLoader {
         defer { if large { slots.signal() } }
         do {
             try handle.seek(toOffset: UInt64(offset))
-            try JSONLStream.read(handle, consumeFinal: false, consume: consume)
+            try JSONLStream.read(handle, consumeFinal: false, byteLimit: bytes, consume: consume)
             return true
         } catch {
             return false
@@ -1225,6 +1280,10 @@ enum CodexParser {
                     waits.consume(type: type, payload: payload, date: date, turn: st.currentTurnID,
                                       session: sid, project: UsageLoader.projectName(cwd: st.cwd))
                 }
+                if let session = st.sessionId {
+                    CodexRunningTurn.consume(type, payload: payload, at: date, session: session,
+                                              ownerStart: waits.ownerStart, current: &waits.runningTurn)
+                }
                 ExecutionParser.consume(type: type, payload: payload, date: date, state: &st, ledger: &out.execution)
             }
 
@@ -1552,11 +1611,13 @@ enum Zstd {
 
 private enum JSONLStream {
     /// Pass whole rows to the parser while keeping the largest row as the only unbounded buffer.
-    static func read(_ handle: FileHandle, consumeFinal: Bool, consume: (Data) -> Void) throws {
+    static func read(_ handle: FileHandle, consumeFinal: Bool, byteLimit: Int? = nil, consume: (Data) -> Void) throws {
         var pending = Data()
-        while true {
+        var remaining = byteLimit ?? .max
+        while remaining > 0 {
             try Task.checkCancellation()
-            guard let chunk = try handle.read(upToCount: 512 * 1024), !chunk.isEmpty else { break }
+            guard let chunk = try handle.read(upToCount: min(512 * 1024, remaining)), !chunk.isEmpty else { break }
+            remaining -= chunk.count
             guard let last = chunk.lastIndex(of: 0x0A) else { pending.append(chunk); continue }
             pending.append(chunk.prefix(through: last))
             autoreleasepool { consume(pending) }

@@ -94,6 +94,39 @@ struct UsageTests {
         #expect(parsed.quotaWork.filter { $0.status == .confirmed }.map(\.work.model) == ["gpt-5.4-mini", ""])
     }
 
+    @Test func quotaOnlyRebroadcastUpdatesTheWindowWithoutBillingTheLastResponseTwice() throws {
+        // Some CLI logs repeat last_token_usage when only the account limit changes (openai/codex#14489).
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessions = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let file = sessions.appending(path: "rollout.jsonl")
+        let start = Date.now.addingTimeInterval(-90)
+        let header = try line("session_meta", ["id": "fixture", "account_scoped": true,
+                                               "creator_account_id": "fixture-account", "model_provider": "openai"], at: start)
+        let usage = ["input_tokens": 90, "output_tokens": 10]
+        let response = try line("token_usage_record", ["response_id": "response", "thread_id": "fixture",
+                                                       "model": "gpt-5", "usage": usage] as [String: Any], at: start)
+        func quotaEvent(_ used: Int, seconds: Double) throws -> Data {
+            let info: [String: Any] = ["last_token_usage": usage, "total_token_usage": ["total_tokens": 100]]
+            let limits: [String: Any] = ["limit_id": "codex", "primary": ["window_minutes": 10080, "used_percent": used]]
+            return try line("event_msg", ["type": "token_count", "info": info, "rate_limits": limits],
+                            at: start.addingTimeInterval(seconds))
+        }
+        let reiterated = try quotaEvent(2, seconds: 1) + quotaEvent(3, seconds: 3)
+        let config = LoadConfig(claudeEnabled: false, claudePath: "", codexEnabled: true, codexPath: root.path,
+                                codexArchived: false, harnessEnabled: false, harnessPath: "", chatEnabled: false)
+        for hasResponseIDs in [false, true] {
+            try (header + (hasResponseIDs ? response : Data()) + reiterated).write(to: file)
+            let result = UsageLoader.load(config: config, cache: [:], codexRoots: [root.path])
+            #expect(result.events.map(\.total) == [100])
+            #expect(result.quotaLog.history(direct: []).map(\.used) == [2, 3])
+            let work = result.quotaLog.work.history(account: LedgerIndex.key("fixture-account"), adding: [],
+                                                    allowProvisional: false, now: .now)
+            #expect(work.map(\.id) == (hasResponseIDs ? ["response"] : []))
+        }
+    }
+
     @Test func testPrimaryCanBeWeeklyWithoutInventingFiveHours() throws {
         let q = try #require(quota())
         #expect(q.windows.count == 1)

@@ -5,7 +5,9 @@ import Foundation
 actor CodexWaitFeed {
     struct Report: Sendable {
         let version: Int
-        var sessions: [AgentSignal] = []
+        var waiting: [AgentSignal] = []
+        var working: [AgentSignal] = []
+        var sessions: [AgentSignal] { waiting + working }
         var spans: [ConsentSpan] = []
     }
     private struct Cursor {
@@ -73,7 +75,7 @@ actor CodexWaitFeed {
         // A complete ledger can add the history preceding a provisional tail. When
         // its writer stayed busy the full reader may have a verified prefix but no stable EOF identity.
         var adopted = false
-        if let file = baseline, let state = file.codex, let waits = state.waits, !waits.needsQuestionReplay, file.offset > 0,
+        if let file = baseline, var state = file.codex, let waits = state.waits, !waits.needsQuestionReplay, file.offset > 0,
            file.offset <= identity.bytes, cursor.map({ file.offset > $0.offset ||
                (restoring && $0.partial && (!file.fromIndex || file.offset >= $0.offset - Self.readLimit)) }) ?? true {
             let indexed = file.indexIdentity
@@ -83,6 +85,9 @@ actor CodexWaitFeed {
                 // Older disk entries omitted the digest. Seed it only if the entire file
                 // still has the recorded identity; never trust a rewritten prefix.
                 if let witness, indexed == identity || file.appendWitness == witness {
+                    if state.waits?.runningTurn == nil, let id = state.sessionId {
+                        state.waits?.runningTurn = CodexRunningTurn.restore(file.execution, session: id, ownerStart: waits.ownerStart)
+                    }
                     cursor = Cursor(file: identity, offset: file.offset, state: state, witness: witness)
                     adopted = true
                 }
@@ -177,11 +182,23 @@ actor CodexWaitFeed {
             sessions[id] = signal
         }
         for span in spans.values {
-            if let live = sessions[span.signal.id], live.since == span.signal.since, live.observed <= span.end {
-                sessions[live.id] = nil
+            if let live = sessions[span.signal.session], live.since == span.signal.since, live.observed <= span.end {
+                sessions[live.session] = nil
             }
         }
-        report.sessions = sessions.values.sorted { $0.id < $1.id }
+        report.waiting = sessions.values.sorted { $0.id < $1.id }
+        var copies: [String: [(turn: CodexRunningTurn, project: String)]] = [:]
+        for cursor in cursors.values {
+            guard let id = cursor.state.sessionId, let run = cursor.state.waits?.runningTurn,
+                  sessions[id] == nil, run.observed <= now else { continue }
+            copies[id, default: []].append((run, UsageLoader.projectName(cwd: cursor.state.cwd)))
+        }
+        report.working = copies.compactMap { id, candidates in
+            guard let latest = CodexRunningTurn.latest(in: candidates.map(\.turn)) else { return nil }
+            let project = candidates.filter { $0.turn.id == latest.id && !$0.project.isEmpty }
+                .max { ($0.turn.observed, $0.project) < ($1.turn.observed, $1.project) }?.project ?? ""
+            return latest.signal(session: id, project: project, at: now)
+        }.sorted { $0.id < $1.id }
         report.spans = Array(spans.values.sorted { $0.end < $1.end }.suffix(512))
         return report
     }
@@ -192,6 +209,7 @@ extension UsageStore {
         let root = settings.codexEnabled && !isDemo ? SourceLocator.resolved(settings.codexPath) : nil
         guard root != codexWaitRoot else { return }
         codexWaitRoot = root
+        readingCodexSessions = root != nil
         consent.setPermissionRoot(root)
         codexWaitFeed = root.map { CodexWaitFeed(root: $0) }
         codexWaitVersion = 0
@@ -207,6 +225,7 @@ extension UsageStore {
                 let batch = Array(paths[start..<min(start + 4, paths.count)])
                 acceptCodexWait(await feed.changed(batch, cache: files), from: feed)
             }
+            if codexWaitFeed === feed { readingCodexSessions = false }
         }
     }
 

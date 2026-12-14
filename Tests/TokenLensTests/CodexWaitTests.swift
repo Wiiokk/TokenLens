@@ -130,7 +130,7 @@ struct CodexWaitTests {
         #expect(index.read(path: url.path, kind: .codex, identity: identity) == nil)
         let feed = CodexWaitFeed(root: root.path)
         let report = await feed.checkpoints([url.path: file])
-        #expect(report.sessions.isEmpty && report.spans.isEmpty)
+        #expect(report.waiting.isEmpty && report.spans.isEmpty)
         file.codex?.waits = known
         index.write(file, path: url.path, kind: .codex, identity: identity)
         #expect(index.read(path: url.path, kind: .codex, identity: identity)?.codex?.waits?.needsQuestionReplay == false)
@@ -162,25 +162,25 @@ struct CodexWaitTests {
         try bytes.dropLast().write(to: path)
         let feed = CodexWaitFeed(root: root.path)
         let now = base.addingTimeInterval(30)
-        #expect(await feed.changed([path.path], cache: [:], now: now).sessions.isEmpty)
+        #expect(await feed.changed([path.path], cache: [:], now: now).waiting.isEmpty)
         let fd = try FileHandle(forWritingTo: path)
         try fd.seekToEnd(); try fd.write(contentsOf: Data([10]))
         let physical = try #require(realpath(path.path, nil))
         let resolved = String(cString: physical)
         free(physical)
         let next = await feed.changed([resolved], cache: [:], now: now)
-        #expect(next.sessions.map(\.session) == [sid])
-        #expect(next.sessions.first?.project == "Atlas")
+        #expect(next.waiting.map(\.session) == [sid])
+        #expect(next.waiting.first?.project == "Atlas")
         var checkpoint = FileParse(modified: base, size: bytes.count)
         UsageLoader.consume(bytes, into: &checkpoint, kind: .codex)
         checkpoint.indexIdentity = LedgerFileIdentity(path)
         checkpoint.appendWitness = UsageLoader.appendWitness(url: path, through: bytes.count)
         let cold = CodexWaitFeed(root: root.path), other = CodexWaitFeed(root: dir.appending(path: "other").path)
-        #expect(await cold.checkpoints([path.path: checkpoint], now: now).sessions.count == 1)
-        #expect(await other.changed([path.path], cache: [:], now: now).sessions.isEmpty)
+        #expect(await cold.checkpoints([path.path: checkpoint], now: now).waiting.count == 1)
+        #expect(await other.changed([path.path], cache: [:], now: now).waiting.isEmpty)
         try fd.write(contentsOf: output("a", #"{"answers":{}}"#, at: 3))
         try fd.close()
-        #expect(await cold.changed([path.path], cache: [path.path: checkpoint], now: now).sessions.isEmpty)
+        #expect(await cold.changed([path.path], cache: [path.path: checkpoint], now: now).waiting.isEmpty)
     }
 
     @Test func launchFindsResumedGigabyteFileAndFollowsQuestionThroughAnswer() async throws {
@@ -200,12 +200,12 @@ struct CodexWaitTests {
         let paths = await feed.recentPaths(now: now)
         #expect(paths.count == 1)
         let open = await feed.changed(paths, cache: [:], now: now)
-        #expect(open.sessions.map(\.session) == [sid] && open.sessions.first?.project == "Atlas")
+        #expect(open.waiting.map(\.session) == [sid] && open.waiting.first?.project == "Atlas")
         try writer.write(contentsOf: answer(0, id: "live", at: 4))
-        #expect(await feed.changed(paths, cache: [:], now: now).sessions.count == 1)
+        #expect(await feed.changed(paths, cache: [:], now: now).waiting.count == 1)
         try writer.write(contentsOf: answer(1, id: "live", at: 5))
         let closed = await feed.changed(paths, cache: [:], now: now)
-        #expect(closed.sessions.isEmpty && closed.spans.last?.end == base.addingTimeInterval(5))
+        #expect(closed.waiting.isEmpty && closed.spans.last?.end == base.addingTimeInterval(5))
     }
 
     @Test func diskCheckpointKeepsOldQuestionAcrossAppendAndRetiresItOnCompletion() async throws {
@@ -223,7 +223,7 @@ struct CodexWaitTests {
         let legacy = try #require(index.read(path: url.path, kind: .codex, identity: nil))
         let now = base.addingTimeInterval(30)
         let feed = CodexWaitFeed(root: root.path)
-        #expect(await feed.checkpoints([url.path: legacy], now: now).sessions.count == 1)
+        #expect(await feed.checkpoints([url.path: legacy], now: now).waiting.count == 1)
         file.appendWitness = try #require(UsageLoader.appendWitness(url: url, through: file.offset))
         index.write(file, path: url.path, kind: .codex, identity: identity)
         #expect(index.read(path: url.path, kind: .codex, identity: identity)?.appendWitness == file.appendWitness)
@@ -231,13 +231,13 @@ struct CodexWaitTests {
         defer { try? writer.close() }
         try writer.seekToEnd()
         try writer.write(contentsOf: line("event_msg", ["type": "token_count"], 4))
-        #expect(await feed.changed([url.path], cache: [url.path: legacy], now: now).sessions.count == 1)
+        #expect(await feed.changed([url.path], cache: [url.path: legacy], now: now).waiting.count == 1)
         // The full scan raced an append. Its validated prefix can supply a question
         // older than the live reader's tail, even without a stable EOF identity.
         let second = CodexWaitFeed(root: root.path)
-        #expect(await second.checkpoints([url.path: file], now: now).sessions.count == 1)
+        #expect(await second.checkpoints([url.path: file], now: now).waiting.count == 1)
         try writer.write(contentsOf: line("event_msg", ["type": "task_complete", "turn_id": "t1"], 5))
-        #expect(await feed.changed([url.path], cache: [url.path: legacy], now: now).sessions.isEmpty)
+        #expect(await feed.changed([url.path], cache: [url.path: legacy], now: now).waiting.isEmpty)
     }
 
     @Test func resumedCopyWithNewerAnswerWinsOverOlderPendingFile() async throws {
@@ -250,9 +250,9 @@ struct CodexWaitTests {
         try open.write(to: old)
         try (open + output("prompt", #"{"answers":{}}"#, at: 4)).write(to: resumed)
         let feed = CodexWaitFeed(root: root.path), now = base.addingTimeInterval(10)
-        #expect(await feed.changed([old.path], cache: [:], now: now).sessions.count == 1)
-        #expect(await feed.changed([resumed.path], cache: [:], now: now).sessions.isEmpty)
-        #expect(await feed.changed([old.path], cache: [:], now: now).sessions.isEmpty)
+        #expect(await feed.changed([old.path], cache: [:], now: now).waiting.count == 1)
+        #expect(await feed.changed([resumed.path], cache: [:], now: now).waiting.isEmpty)
+        #expect(await feed.changed([old.path], cache: [:], now: now).waiting.isEmpty)
     }
 
     @Test func partialResumeKeepsFreeReplyDismissedAfterLateCorrelatedAnswer() async throws {
@@ -267,14 +267,14 @@ struct CodexWaitTests {
         try (meta() + Data(repeating: 32, count: 2_100_000) + Data([10]) + prompt
             + userItem([["type": "text", "text": "Done"]], at: 4)).write(to: resumed)
         let now = base.addingTimeInterval(20), feed = CodexWaitFeed(root: root.path)
-        #expect(await feed.changed([old.path], cache: [:], now: now).sessions.count == 1)
-        #expect(await feed.changed([resumed.path], cache: [:], now: now).sessions.isEmpty)
+        #expect(await feed.changed([old.path], cache: [:], now: now).waiting.count == 1)
+        #expect(await feed.changed([resumed.path], cache: [:], now: now).waiting.isEmpty)
         let writer = try FileHandle(forWritingTo: resumed)
         defer { try? writer.close() }
         try writer.seekToEnd()
         try writer.write(contentsOf: answer(0, id: "one", at: 5))
         let report = await feed.changed([resumed.path], cache: [:], now: now)
-        #expect(report.sessions.isEmpty && report.spans.isEmpty)
+        #expect(report.waiting.isEmpty && report.spans.isEmpty)
     }
 
     @Test func oversizedUnterminatedAppendKeepsKnownWaitAndFindsNextCompleteReply() async throws {
@@ -284,18 +284,18 @@ struct CodexWaitTests {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (meta() + ask("open", async: false)).write(to: url)
         let feed = CodexWaitFeed(root: root.path), now = base.addingTimeInterval(12)
-        #expect(await feed.changed([url.path], cache: [:], now: now).sessions.count == 1)
+        #expect(await feed.changed([url.path], cache: [:], now: now).waiting.count == 1)
         let writer = try FileHandle(forWritingTo: url)
         defer { try? writer.close() }
         try writer.seek(toOffset: 48 * 1024 * 1024)
         try writer.write(contentsOf: Data([32]))
-        #expect(await feed.changed([url.path], cache: [:], now: now).sessions.count == 1)
+        #expect(await feed.changed([url.path], cache: [:], now: now).waiting.count == 1)
         let reply = try output("open", #"{"answers":{}}"#, at: 5)
         try writer.write(contentsOf: Data([10]) + reply.dropLast())
-        #expect(await feed.changed([url.path], cache: [:], now: now).sessions.count == 1)
+        #expect(await feed.changed([url.path], cache: [:], now: now).waiting.count == 1)
         try writer.write(contentsOf: Data([10]))
         let closed = await feed.changed([url.path], cache: [:], now: now)
-        #expect(closed.sessions.isEmpty && closed.spans.last?.end == base.addingTimeInterval(5))
+        #expect(closed.waiting.isEmpty && closed.spans.last?.end == base.addingTimeInterval(5))
     }
 
     @Test func partialTailCannotRetireAnEarlierUnrelatedQuestion() async throws {
@@ -309,8 +309,117 @@ struct CodexWaitTests {
         try (meta() + Data(repeating: 32, count: 2_100_000) + Data([10]) + later).write(to: copy)
         let now = base.addingTimeInterval(12), feed = CodexWaitFeed(root: root.path)
         let report = await feed.changed([first.path, copy.path], cache: [:], now: now)
-        #expect(report.sessions.count == 1 && report.sessions.first?.since == base.addingTimeInterval(2))
+        #expect(report.waiting.count == 1 && report.waiting.first?.since == base.addingTimeInterval(2))
         #expect(report.spans.count == 1 && report.spans.first?.signal.since == base.addingTimeInterval(4))
+    }
+
+    @Test func activeTurnFollowsOwnedLifecycleAndSurvivesPermissionRoundTrip() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let path = folder.appending(path: "current.jsonl")
+        try meta().write(to: path)
+        let feed = CodexWaitFeed(root: root.path), now = base.addingTimeInterval(12)
+        func report() async -> CodexWaitFeed.Report { await feed.changed([path.path], cache: [:], now: now) }
+        #expect(await report().sessions.map(\.phase) == [.working])
+        let fd = try FileHandle(forWritingTo: path)
+        defer { try? fd.close() }
+        try fd.seekToEnd()
+        try fd.write(contentsOf: ask("confirm", async: false))
+        #expect(await report().sessions.map(\.phase) == [.waiting])
+        try fd.write(contentsOf: output("confirm", #"{"answers":{}}"#, at: 3))
+        #expect(await report().sessions.map(\.phase) == [.working])
+        try fd.write(contentsOf: line("event_msg", ["type": "task_complete", "turn_id": "old"], 4)
+            + line("event_msg", ["type": "turn_aborted", "thread_id": "other", "turn_id": "t1"], 5))
+        #expect(await report().sessions.map(\.phase) == [.working])
+        let expired = await feed.changed([path.path], cache: [:], now: now.addingTimeInterval(ConsentLedger.freshness))
+        #expect(expired.sessions.isEmpty)
+        try fd.write(contentsOf: line("event_msg", ["type": "turn_aborted", "turn_id": "t1"], 6)
+            + line("token_usage_record", ["thread_id": sid, "turn_id": "t1"], 7))
+        #expect(await report().sessions.isEmpty)
+    }
+
+    @Test func completedWaitInPartialCopyRetiresTheMatchingEpisode() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let original = folder.appending(path: "original.jsonl"), copy = folder.appending(path: "copy.jsonl")
+        let prompt = try ask("decision", async: false, at: 3)
+        try (meta() + prompt).write(to: original)
+        try (meta() + Data(repeating: 32, count: 2_100_000) + Data([10]) + prompt
+             + output("decision", #"{"answers":{}}"#, at: 4)).write(to: copy)
+        let feed = CodexWaitFeed(root: root.path)
+        let report = await feed.changed([original.path, copy.path], cache: [:], now: base.addingTimeInterval(8))
+        #expect(report.spans.count == 1)
+        #expect(report.waiting.isEmpty)
+        #expect(report.working.map(\.session) == [sid])
+    }
+
+    @Test func resumedCopiesCloseOnlyTheirTurnRegardlessOfOrder() {
+        func run(_ id: String, _ start: Int?, _ end: Int?) -> CodexRunningTurn {
+            let started = start.map { base.addingTimeInterval(Double($0)) }
+            let ended = end.map { base.addingTimeInterval(Double($0)) }
+            return CodexRunningTurn(id: id, started: started, ended: ended, observed: ended ?? started!)
+        }
+        let permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+        for closed in ["first", "second"] {
+            let copies = [run("first", 1, nil), run("second", 5, nil), run(closed, nil, 8)]
+            for order in permutations {
+                let latest = CodexRunningTurn.latest(in: order.map { copies[$0] })
+                #expect(latest?.id == "second")
+                #expect((latest?.ended != nil) == (closed == "second"))
+            }
+        }
+        let unmatched = CodexRunningTurn.latest(in: [run("other", nil, 10), run("second", 5, nil)])
+        #expect(unmatched?.id == "second" && unmatched?.ended == nil)
+    }
+
+    @Test func forkWithCopiedStartAndForeignProgressDoesNotReportAParentAsWorking() throws {
+        let now = base.addingTimeInterval(30)
+        var state = CodexState()
+        let foreign = try line("session_meta", ["id": "child", "parent_thread_id": sid], 1)
+            + line("event_msg", ["type": "task_started", "turn_id": "parent-turn"], 3)
+            + line("token_usage_record", ["turn_id": "parent-turn", "thread_id": sid], 4)
+        CodexWaitState.scan(foreign, state: &state)
+        #expect(state.waits?.runningTurn?.signal(session: "child", project: "", at: now) == nil)
+        let child = try line("event_msg", ["type": "task_started", "turn_id": "child-turn"], 5)
+            + line("event_msg", ["type": "item_completed", "turn_id": "child-turn", "thread_id": "child"], 6)
+            + line("event_msg", ["type": "turn_aborted", "turn_id": "child-turn", "session_id": sid], 7)
+        CodexWaitState.scan(child, state: &state)
+        #expect(state.waits?.runningTurn?.signal(session: "child", project: "", at: now)?.phase == .working)
+    }
+
+    @Test func resumedTerminalOutranksCopiedRunAndQuotaSnapshotsCannotStartTasks() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = folder.appending(path: "a.jsonl"), copy = folder.appending(path: "b.jsonl")
+        let child = folder.appending(path: "child.jsonl"), now = base.addingTimeInterval(20)
+        try meta().write(to: old)
+        try (line("session_meta", ["id": sid], 0)
+            + line("event_msg", ["type": "task_complete", "turn_id": "t1"], 8)).write(to: copy)
+        try (line("session_meta", ["id": "child", "forked_from_id": sid], 10)
+            + line("event_msg", ["type": "task_started", "turn_id": "parent"], 3)
+            + line("event_msg", ["type": "token_count", "rate_limits": ["used_percent": 0]], 11)
+            + line("token_usage_record", ["thread_id": sid, "turn_id": "parent"], 12)).write(to: child)
+        for paths in [[old.path, copy.path, child.path], [copy.path, child.path, old.path]] {
+            let feed = CodexWaitFeed(root: root.path)
+            for path in paths { _ = await feed.changed([path], cache: [:], now: now) }
+            #expect(await feed.changed([], cache: [:], now: now).sessions.isEmpty)
+        }
+
+        var file = FileParse(modified: base, size: 0)
+        let bytes = try meta() + line("token_usage_record", ["thread_id": sid, "turn_id": "t1"], 9)
+        try bytes.write(to: old)
+        UsageLoader.consume(bytes, into: &file, kind: .codex)
+        file.codex?.waits?.runningTurn = nil // Checkpoint saved before running sessions were tracked.
+        file.indexIdentity = LedgerFileIdentity(old)
+        let cold = CodexWaitFeed(root: root.path)
+        let restored = await cold.checkpoints([old.path: file], now: now)
+        #expect(restored.sessions.map(\.phase) == [.working])
     }
 
     @Test @MainActor func overlappingWaitSourcesExposeOneSessionAndTheNewestPrompt() throws {

@@ -30,7 +30,8 @@ struct CodexQuotaGauge: View {
     var estimate: CodexQuotaEstimate?
     var separateEstimate = false
     var atMeasurement = false
-    var calibrationLabel = "等校准样本"
+    var calibrationLabel = "额度样本不足"
+    var syncingRequests = false
     var compact = false
     var showDetails = false
     @Environment(\.locale) private var locale
@@ -54,6 +55,7 @@ struct CodexQuotaGauge: View {
     private var readingHelp: String {
         var lines = ["上次实测 " + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
         if let estimate { lines.append("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard)) }
+        if syncingRequests { lines.append("正在同步请求记录") }
         lines.append(resetText)
         return lines.joined(separator: "\n")
     }
@@ -83,6 +85,11 @@ struct CodexQuotaGauge: View {
                     if let estimate {
                         QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale))
                             .foregroundStyle(color)
+                        if syncingRequests {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.caption2).foregroundStyle(.secondary)
+                                .accessibilityLabel("正在同步请求记录")
+                        }
                     } else {
                         Text(atMeasurement ? "已与实测同步" : calibrationLabel).foregroundStyle(.secondary)
                     }

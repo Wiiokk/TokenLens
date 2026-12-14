@@ -29,6 +29,10 @@ struct CodexQuotaOwner: Sendable, Codable {
     private var pending: Pending?
     private var awaitingPool: [CodexQuotaWork]?
 
+    // Only the first header assigns the billing account. A proven review, foreign
+    // provider or unscoped transcript cannot contribute even in an unread prefix.
+    var mayContributeWork: Bool { !seenHeader || (account != nil && openAIProvider && reviewThread != true) }
+
     mutating func header(_ object: [String: Any]) {
         guard !seenHeader else { return }
         seenHeader = true
@@ -153,12 +157,45 @@ actor CodexQuotaTail {
         let account: String?
         let usage: Date?
         let recentActivity: Bool
+        var endWitness: Data? = nil
 
         func covered(by file: FileParse?, through end: Int) -> Bool {
-            guard let file, file.quotaSchemaCurrent, let indexed = file.indexIdentity else { return false }
-            return indexed.device == identity.device && indexed.inode == identity.inode && file.offset >= end
+            guard let file, file.quotaSchemaCurrent, let indexed = file.indexIdentity ?? file.quotaPrefixIdentity else { return false }
+            return indexed.device == identity.device && indexed.inode == identity.inode
+                && file.offset >= end && indexed.bytes >= Int64(end)
         }
     }
+    /// When an unread overlay is evicted, remember the exact file/account range,
+    /// so an unrelated account or a busy neighbouring file can continue reporting.
+    struct MissingWork {
+        let path: String
+        let account: String?
+        let identity: LedgerFileIdentity
+        let offset: Int
+        let noticedAt: Date
+
+        init?(_ update: Update, at date: Date) {
+            guard update.requiredPrefix > 0 || !update.work.isEmpty else { return nil }
+            path = update.path
+            account = update.account
+            identity = update.identity
+            offset = update.offset
+            noticedAt = date
+        }
+
+        func resolved(by file: FileParse?, scanStarted: Date?) -> Bool {
+            if let file, file.quotaSchemaCurrent, let seen = file.indexIdentity ?? file.quotaPrefixIdentity,
+               seen.device == identity.device, seen.inode == identity.inode,
+               seen.bytes >= Int64(offset), file.offset >= offset { return true }
+            // A full scan following deletion/replacement owns the new ledger.
+            guard let scanStarted, scanStarted >= noticedAt else { return false }
+            if let seen = LedgerFileIdentity(URL(fileURLWithPath: path)) {
+                return (seen.device != identity.device || seen.inode != identity.inode) && file?.quotaSchemaCurrent == true
+            }
+            return errno == ENOENT
+        }
+    }
+
     private struct Cursor {
         var identity: LedgerFileIdentity
         var owner: CodexQuotaOwner
@@ -174,6 +211,98 @@ actor CodexQuotaTail {
     static func physical(_ path: String, under root: BoostTail.Root) -> String? {
         let file = root.canonical(path)
         return file.hasSuffix(".jsonl") && (file.hasPrefix(root.path + "/sessions/") || file.hasPrefix(root.path + "/archived_sessions/")) ? file : nil
+    }
+
+    private func parse(_ data: Data, owner: inout CodexQuotaOwner, fractional: ISO8601DateFormatter,
+                       plain: ISO8601DateFormatter) -> (samples: [CodexQuota], work: [CodexWorkReceipt], recentActivity: Bool) {
+        var samples: [CodexQuota] = []
+        var work: [CodexWorkReceipt] = []
+        var recentActivity = false
+        for line in data.jsonLines() where Self.markers.contains(where: { line.has($0) }) {
+            guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let payload = object["payload"] as? [String: Any] else { continue }
+            let type = object["type"] as? String
+            if type == "session_meta" { owner.header(payload); continue }
+            if type == "turn_context" { owner.context(payload); continue }
+            guard let raw = object["timestamp"] as? String, let date = fractional.date(from: raw) ?? plain.date(from: raw) else { continue }
+            if type == "token_usage_record" {
+                work.record(owner.usage(payload, at: date))
+                if let counts = payload["usage"] as? [String: Any], date > Date.now.addingTimeInterval(-120), date <= Date.now,
+                   ["input_tokens", "output_tokens", "total_tokens"].contains(where: { (counts[$0] as? Int ?? 0) > 0 }) {
+                    recentActivity = true
+                }
+            }
+            if type == "event_msg", payload["type"] as? String == "token_count",
+               let fields = payload["rate_limits"] as? [String: Any], let sample = owner.identified(fields, at: date) {
+                samples.append(sample)
+                work.record(owner.confirm(sample, info: payload["info"] as? [String: Any]))
+                if date > Date.now.addingTimeInterval(-120), date <= Date.now { recentActivity = true }
+            }
+        }
+        return (samples, work, recentActivity)
+    }
+
+    private struct Repair {
+        let path: String
+        let checkpoint: Int
+        let end: Int
+        let identity: LedgerFileIdentity
+        let startWitness: Data
+        let endWitness: Data
+        let work: [CodexWorkReceipt]
+    }
+    private var repairs: [Repair] = []
+
+    /// Restore short gaps from the index's validated parser checkpoint. Reparse
+    /// the clipped tail too, so response → pool matching is continuous at both ends.
+    /// Large gaps and replaced files wait for the already scheduled full scan.
+    func work(updates: [Update], root: BoostTail.Root, cache: [String: FileParse], account: String) -> [CodexWorkReceipt]? {
+        let relevant = updates.filter { $0.account == nil || $0.account == account }
+        let grouped = Dictionary(grouping: relevant, by: \.path)
+        var work: [CodexWorkReceipt] = []
+        for (path, changes) in grouped {
+            if Task.isCancelled { return nil }
+            let indexed = root.cachedFile(path, in: cache)
+            if let gap = changes.last(where: { $0.requiredPrefix > 0 && !$0.covered(by: indexed, through: $0.offset) }) {
+                guard let indexed, let recovered = repair(gap, from: indexed) else { return nil }
+                work.append(contentsOf: recovered)
+                for change in changes where change.offset > gap.offset { work.append(contentsOf: change.work) }
+            } else {
+                for change in changes { work.append(contentsOf: change.work) }
+            }
+        }
+        return work
+    }
+
+    private func repair(_ gap: Update, from file: FileParse) -> [CodexWorkReceipt]? {
+        let count = gap.offset - file.offset
+        guard count > 0, count <= 4 * limit, gap.covered(by: file, through: file.offset),
+              var owner = file.codex?.quotaOwner, let startWitness = file.appendWitness,
+              let endWitness = gap.endWitness else { return nil }
+        if let hit = repairs.last(where: { $0.path == gap.path && $0.identity == gap.identity
+            && $0.checkpoint == file.offset && $0.end == gap.offset
+            && $0.startWitness == startWitness && $0.endWitness == endWitness }) { return hit.work }
+        let url = URL(fileURLWithPath: gap.path)
+        guard let initial = LedgerFileIdentity(url), initial.device == gap.identity.device, initial.inode == gap.identity.inode,
+              initial.bytes >= gap.offset, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard UsageLoader.appendWitness(url: url, through: file.offset) == startWitness,
+              (try? handle.seek(toOffset: UInt64(file.offset))) != nil,
+              let data = try? handle.read(upToCount: count), data.count == count, data.last == 10,
+              UsageLoader.appendWitness(url: url, through: gap.offset) == endWitness,
+              let final = LedgerFileIdentity(url), final == initial || (final.device == initial.device
+                && final.inode == initial.inode && final.bytes > initial.bytes) else { return nil }
+        let (fractional, plain) = UsageLoader.makeISO()
+        let rows = parse(data, owner: &owner, fractional: fractional, plain: plain).work
+        if var cursor = cursors[gap.path], cursor.identity == gap.identity, cursor.offset == gap.offset {
+            cursor.owner = owner
+            cursors[gap.path] = cursor
+        }
+        repairs.removeAll { $0.path == gap.path }
+        if repairs.count >= 8 { repairs.removeFirst() }
+        repairs.append(Repair(path: gap.path, checkpoint: file.offset, end: gap.offset, identity: gap.identity,
+                              startWitness: startWitness, endWitness: endWitness, work: rows))
+        return rows
     }
 
     /// Date-based Codex folders let us attach to an already-open writer at launch
@@ -240,38 +369,16 @@ actor CodexQuotaTail {
             count(data.count)
             guard let end = data.lastIndex(of: 10) else { continue }
             let from = clipping ? (data.firstIndex(of: 10) ?? end) + 1 : 0
-            var samples: [CodexQuota] = []
-            var work: [CodexWorkReceipt] = []
-            var recentActivity = false
-            for line in data[from..<(end + 1)].jsonLines() where Self.markers.contains(where: { line.has($0) }) {
-                guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      let payload = object["payload"] as? [String: Any] else { continue }
-                let type = object["type"] as? String
-                if type == "session_meta" { owner.header(payload); continue }
-                if type == "turn_context" { owner.context(payload); continue }
-                guard let raw = object["timestamp"] as? String, let date = fractional.date(from: raw) ?? plain.date(from: raw) else { continue }
-                if type == "token_usage_record" {
-                    work.record(owner.usage(payload, at: date))
-                    if let counts = payload["usage"] as? [String: Any], date > Date.now.addingTimeInterval(-120), date <= Date.now,
-                       ["input_tokens", "output_tokens", "total_tokens"].contains(where: { (counts[$0] as? Int ?? 0) > 0 }) {
-                        recentActivity = true
-                    }
-                }
-                if type == "event_msg", payload["type"] as? String == "token_count",
-                   let fields = payload["rate_limits"] as? [String: Any], let sample = owner.identified(fields, at: date) {
-                    samples.append(sample)
-                    work.record(owner.confirm(sample, info: payload["info"] as? [String: Any]))
-                    if date > Date.now.addingTimeInterval(-120), date <= Date.now { recentActivity = true }
-                }
-            }
+            let parsed = parse(data[from..<(end + 1)], owner: &owner, fractional: fractional, plain: plain)
             let offset = start + end + 1
             guard let after = LedgerFileIdentity(url), after == id ||
                     (after.device == id.device && after.inode == id.inode && after.bytes > id.bytes) else { continue }
-            cursors[path] = Cursor(identity: id, owner: owner, offset: offset, witness: UsageLoader.appendWitness(url: url, through: offset, didRead: count))
+            let witness = UsageLoader.appendWitness(url: url, through: offset, didRead: count)
+            cursors[path] = Cursor(identity: id, owner: owner, offset: offset, witness: witness)
             recent.removeAll { $0 == path }
             recent.append(path)
             if recent.count > 16 { cursors.removeValue(forKey: recent.removeFirst()) }
-            updates.append(Update(path: path, identity: id, offset: offset, requiredPrefix: clipping ? start + from : 0, samples: samples, work: work, restarted: restarted, account: owner.account, usage: owner.lastUsage, recentActivity: recentActivity))
+            updates.append(Update(path: path, identity: id, offset: offset, requiredPrefix: clipping && owner.mayContributeWork ? start + from : 0, samples: parsed.samples, work: parsed.work, restarted: restarted, account: owner.account, usage: owner.lastUsage, recentActivity: parsed.recentActivity, endWitness: witness))
         }
         return updates
     }

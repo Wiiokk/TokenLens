@@ -52,8 +52,21 @@ struct CodexQuotaForecastTests {
         #expect(forecast.calibrationLabel(at: end, computing: false) == "回测偏差较大")
         forecast.estimate = nil
         forecast.waitingReason = .awaitingConfirmedWork
-        #expect(forecast.calibrationLabel(at: end, computing: false) == "等已确认请求")
-        #expect(CodexQuotaForecast.empty.calibrationLabel(at: end, computing: true) == "正在核对")
+        #expect(forecast.calibrationLabel(at: end, computing: false) == "暂无已记账的新请求")
+        #expect(forecast.calibrationLabel(at: end, computing: false, syncing: true) == "正在同步请求记录")
+        #expect(CodexQuotaForecast.empty.calibrationLabel(at: end, computing: true) == "正在计算估余")
+    }
+
+    @Test func recordedWorkTooSmallForRoundingIsNotLabeledAsMissing() {
+        let points = [0.0, 1.0, 2.0].enumerated().map { i, used in
+            CodexQuotaForecast.Point(date: end.addingTimeInterval(Double(i) * 120), used: used)
+        }
+        let work = [1, 100, 121, 220, 241].map { offset in
+            CodexQuotaWork(id: String(offset), date: end.addingTimeInterval(Double(offset)),
+                           tokens: offset == 241 ? 1 : 10_000, model: "fixture")
+        }
+        let result = CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: end.addingTimeInterval(300))
+        #expect(result == .waiting(.smallChange))
     }
 
     @Test func recoveryKeepsEarlierConsumptionOutOfTheNewPaceAndClock() {

@@ -9,6 +9,7 @@ struct MenuBarPanel: View {
     var screen: () -> NSScreen? = { NSScreen.main }
     @ViewState private var height = preferredHeight
     static let preferredHeight: CGFloat = 510
+    static let width: CGFloat = 370
     @ViewState private var presentedAt = Date.now
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -27,10 +28,21 @@ struct MenuBarPanel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 9) {
                         panelSection {
-                            todayBlock
-                            vendorBar
+                            if pulseMatchesScope {
+                                todayBlock
+                                vendorBar
+                            } else {
+                                emptyState("正在读取" + store.scope.label + "今日用量", symbol: "chart.bar")
+                            }
                         }
-                        panelSection { liveBlock }
+                        panelSection {
+                            if pulseMatchesScope {
+                                liveBlock
+                            } else {
+                                Text("正在读取 " + store.scope.label + " 实时用量")
+                                    .font(.mono(10)).foregroundStyle(.secondary).frame(minHeight: 29)
+                            }
+                        }
                         panelSection { quotaBlock }
                         panelSection { trendSummary }
                         panelSection { sessionsBlock }.id("menu-sessions")
@@ -57,7 +69,7 @@ struct MenuBarPanel: View {
         .tint(store.boost.enabled ? BoostStyle.accent : nil)
         // The popover owns one adaptive material across its arrow and its body, including
         // the native accessibility fallback. Give its one scrolling column a finite viewport.
-        .frame(width: 370, height: height)
+        .frame(width: Self.width, height: height)
     }
 
     private func panelSection<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -74,9 +86,9 @@ struct MenuBarPanel: View {
     @ViewBuilder private var sessionsBlock: some View {
         let sessions = store.activeAgents
         if sessions.isEmpty {
-            Label("暂无运行中的会话", systemImage: "terminal").font(.mono(10)).foregroundStyle(.secondary)
+            Label(store.readingCodexSessions ? "正在读取会话" : "暂未检测到活动会话", systemImage: "terminal").font(.mono(10)).foregroundStyle(.secondary)
         } else {
-            ConsentList(openSession: openSession, scrollsInternally: false)
+            ConsentList(openSession: openSession, scrollsInternally: false, title: "运行中的会话 · 全部来源")
         }
     }
 
@@ -118,13 +130,13 @@ struct MenuBarPanel: View {
     // MARK: Header
 
     private func header(showSessions: @escaping () -> Void) -> some View {
-        let last = LiveReading(last: store.pulse.last, boost: store.boost).date
+        let last = pulseMatchesScope ? LiveReading(last: store.pulse.last, boost: store.boost).date : nil
         let waiting = store.waitingAgents
         return HStack(spacing: 7) {
             Button(action: open) {
                 HStack(spacing: 6) {
                     AppIconView().frame(width: 18, height: 18)
-                    Text("Token Lens").font(.mono(12.5, weight: .semibold))
+                    Text("Token Lens").font(.mono(12.5, weight: .semibold)).fixedSize()
                 }
                 .contentShape(Rectangle())
             }
@@ -142,6 +154,7 @@ struct MenuBarPanel: View {
                         .foregroundStyle(Palette.warning)
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .accessibilityHint("打开待确认的会话")
             } else {
                 // An explicit timeline may replay its previous entry when the popover reopens.
@@ -154,9 +167,14 @@ struct MenuBarPanel: View {
                     }
                 }
             }
-            Spacer()
+            Spacer(minLength: 2)
+            providerPicker
             if let u = store.lastUpdated {
-                Text(u.formatted(date: .omitted, time: .shortened)).font(.mono(10)).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    Text(u.formatted(date: .omitted, time: .shortened)).font(.mono(10)).foregroundStyle(.secondary)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .layoutPriority(-1)
             }
             Menu {
                 Button("打开 Token Lens") { open() }.keyboardShortcut("o")
@@ -184,15 +202,34 @@ struct MenuBarPanel: View {
         }
     }
 
+    private var providerPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(HomeProvider.allCases) { provider in
+                let selected = settings.homeProvider == provider && store.scope == provider.scope
+                MenuProviderButton(provider: provider, selected: selected) { next in
+                    settings.homeProvider = next
+                    // Pressing the current provider also clears a custom dashboard scope.
+                    store.selectScope(next.scope)
+                }
+                .frame(width: 26, height: 25)
+                .background { if selected { Capsule().fill(.primary.opacity(0.13)) } }
+            }
+        }
+        .padding(2)
+        .lensSurface(in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("切换用量来源")
+    }
+
     // MARK: Today
 
     private var todayBlock: some View {
-        let t = store.today
+        let t = store.scopedToday
         let (number, unit) = Fmt.compactParts(Double(t.total))
         let yesterday = store.lastWeek.dropLast().last?.totals
         return HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("今日 Token · 全部来源").font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
+                Text("今日 Token · " + store.scope.label).font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     RollingNumber(store.boost.enabled ? Fmt.tokens(t.total) : number, value: Double(t.total), counting: Fmt.compact)
                         .font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
@@ -285,7 +322,9 @@ struct MenuBarPanel: View {
                             if report.snapshot.windows.isEmpty {
                                 Text("未返回有效窗口").font(.mono(10)).foregroundStyle(.secondary)
                             } else {
-                                HStack(alignment: .top, spacing: 10) {
+                                // Retain every reported window and wrap extra pools inside the popover.
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 154), spacing: 10, alignment: .topLeading)],
+                                          alignment: .leading, spacing: 8) {
                                     ForEach(report.snapshot.windows) { window in
                                         CodexQuotaOutlook(report: report, window: window, now: context.date,
                                                           compact: true, expanded: true, explainsForecast: false)
@@ -332,6 +371,11 @@ struct MenuBarPanel: View {
 
     // MARK: Live
 
+    // Scope changes immediately; its background aggregate arrives later.
+    private var pulseMatchesScope: Bool {
+        store.snapshot.client == store.scope.client && store.snapshot.vendor == store.scope.vendor
+    }
+
     private var liveBlock: some View {
         let p = store.pulse
         let reading = LiveReading(last: p.last, boost: store.boost)
@@ -363,7 +407,8 @@ struct MenuBarPanel: View {
     // MARK: Week & month
 
     @ViewBuilder private var trendSummary: some View {
-        weekBlock
+        if pulseMatchesScope { weekBlock }
+        else { emptyState("正在读取" + store.scope.label + "近 7 天用量", symbol: "chart.bar") }
         if store.pricingIsCurrent { monthBlock }
         else { Text("正在更新本月费用").font(.caption).foregroundStyle(.secondary) }
     }
@@ -375,7 +420,7 @@ struct MenuBarPanel: View {
         let weekTokens = store.lastWeek.reduce(0) { $0 + $1.tokens }
         let weekAmount = store.lastWeek.reduce(into: PricedAmount()) { $0.merge($1.totals.amount) }
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("近 7 天 · 全部来源", trailing: Fmt.tokens(weekTokens) + " · " + Fmt.coveredMoney(weekAmount), numeric: Double(weekTokens))
+            sectionTitle("近 7 天 · " + store.scope.label, trailing: Fmt.tokens(weekTokens) + " · " + Fmt.coveredMoney(weekAmount), numeric: Double(weekTokens))
             Chart(store.lastWeek) { b in
                 ForEach(Vendor.allCases) { v in
                     if let tokens = b.tokensByVendor[v], tokens > 0 {
@@ -403,7 +448,7 @@ struct MenuBarPanel: View {
         let budget = settings.monthlyBudget
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("本月").font(.mono(10)).foregroundStyle(.secondary)
+                Text("本月 · 全部来源").font(.mono(10)).foregroundStyle(.secondary)
                 RollingNumber(Fmt.coveredMoney(m.amount), value: m.amount.entirelyUnpriced ? nil : m.spent).font(.mono(12, weight: .semibold)).monospacedDigit()
                 if budget > 0 {
                     RollingNumber("/ " + Fmt.money(budget, digits: 0), value: budget).font(.mono(10.5)).foregroundStyle(.secondary)
@@ -440,4 +485,41 @@ struct MenuBarPanel: View {
         openWindow(id: "dashboard")
         WindowKeeper.shared.bringForward()
     }
+}
+
+/// The system button handles keyboard focus, tooltips and VoiceOver. Selection is
+/// drawn behind the artwork because AppKit tints selected image-only segments.
+private struct MenuProviderButton: NSViewRepresentable {
+    let provider: HomeProvider
+    let selected: Bool
+    let choose: (HomeProvider) -> Void
+
+    func makeNSView(context: Context) -> MenuProviderControl {
+        let button = MenuProviderControl()
+        button.isBordered = false
+        button.setButtonType(.momentaryChange)
+        button.title = ""
+        button.imageScaling = .scaleProportionallyDown
+        button.setAccessibilityRole(.radioButton)
+        button.target = button
+        button.action = #selector(MenuProviderControl.press)
+        return button
+    }
+
+    func updateNSView(_ button: MenuProviderControl, context: Context) {
+        button.provider = provider
+        button.choose = choose
+        button.image = ProviderMarks.image(for: provider)
+        button.imagePosition = .imageOnly
+        button.toolTip = provider.label
+        button.setAccessibilityLabel(provider.label)
+        button.setAccessibilityValue(selected ? 1 : 0)
+    }
+}
+
+final class MenuProviderControl: NSButton {
+    var provider: HomeProvider = .chatgpt
+    var choose: ((HomeProvider) -> Void)?
+
+    @objc func press() { choose?(provider) }
 }

@@ -403,10 +403,10 @@ final class UsageStore {
     @ObservationIgnored private var quotaTail = CodexQuotaTail()
     @ObservationIgnored private var quotaFileWatch: BoostFileWatch?
     @ObservationIgnored private var quotaPending: [String] = []
-    @ObservationIgnored private var quotaLostWorkAt: Date?
+    @ObservationIgnored private var missingQuotaWork: [String: CodexQuotaTail.MissingWork] = [:]
     @ObservationIgnored private var quotaWorker: Task<Void, Never>?
     @ObservationIgnored private var quotaReadingsTask: (root: String, task: Task<[QuotaReading], Never>)?
-    @ObservationIgnored private var quotaWorkTask: (root: String, account: String, task: Task<[CodexQuotaWork], Never>)?
+    @ObservationIgnored private var quotaWorkTask: (root: String, account: String, task: Task<[CodexQuotaWork]?, Never>)?
     @ObservationIgnored private var quotaPolicy = CodexQuotaRefreshPolicy()
     @ObservationIgnored private var quotaWarm = false
     @ObservationIgnored private var quotaJournalReady = false
@@ -455,24 +455,35 @@ final class UsageStore {
     }
 
     func codexQuotaWork(for report: ReportedQuota) async -> [CodexQuotaWork] {
-        guard settings.codexEnabled, quotaLostWorkAt == nil, report.id == "codex", let account = report.snapshot.accountKey,
+        await codexQuotaWorkEvidence(for: report) ?? []
+    }
+
+    func codexQuotaWorkEvidence(for report: ReportedQuota) async -> [CodexQuotaWork]? {
+        guard settings.codexEnabled, report.id == "codex", let account = report.snapshot.accountKey,
               reportedQuotas.contains(where: { $0.id == report.id && $0.snapshot.accountKey == account }) else { return [] }
         let revision = codexQuotaRevision, root = quotaRoot
+        guard quotaLog.root == root,
+              !missingQuotaWork.values.contains(where: { $0.account == nil || $0.account == account }) else { return nil }
         if let cached = quotaWorkTask, cached.account == account, cached.root == root {
             let result = await cached.task.value
-            return revision == codexQuotaRevision && root == quotaRoot ? result : []
+            return revision == codexQuotaRevision && root == quotaRoot ? result : nil
         }
-        let base = activeQuotaLog.work, updates = quotaSubscriptionRoot == quotaRoot ? liveQuota : []
-        for update in updates where update.requiredPrefix > 0 && (update.account == nil || update.account == account) {
-            guard update.covered(by: quotaPhysicalRoot?.cachedFile(update.path, in: cache), through: update.requiredPrefix) else { return [] }
-        }
+        let base = quotaLog.work, updates = quotaSubscriptionRoot == root ? liveQuota : []
+        let reader = quotaTail, physical = quotaPhysicalRoot, files = cache
         let single = reportedQuotas.allSatisfy { $0.id == "codex" || $0.id == "chatgpt" }
-        let task = Task.detached(priority: .utility) {
-            base.history(account: account, adding: updates.flatMap(\.work), allowProvisional: single, now: .now)
+        let task = Task.detached(priority: .utility) { () -> [CodexQuotaWork]? in
+            let receipts: [CodexWorkReceipt]
+            if let physical, !updates.isEmpty {
+                guard let reconciled = await reader.work(updates: updates, root: physical, cache: files, account: account) else { return nil }
+                receipts = reconciled
+            } else { receipts = [] }
+            guard !Task.isCancelled else { return nil }
+            return base.evidence(account: account, adding: receipts, allowProvisional: single, now: .now)
         }
         quotaWorkTask = (root, account, task)
         let result = await task.value
-        return revision == codexQuotaRevision && root == quotaRoot ? result : []
+        guard revision == codexQuotaRevision, root == quotaRoot else { return nil }
+        return result
     }
 
     /// Forecast views share one background read per revision; the full historical chart has its own date range.
@@ -604,6 +615,7 @@ final class UsageStore {
     @ObservationIgnored private var lastConfig: LoadConfig?
     @ObservationIgnored var codexWaitRoot: String?
     @ObservationIgnored var codexWaitFeed: CodexWaitFeed?
+    var readingCodexSessions = false
     @ObservationIgnored var codexWaitVersion = 0
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var reloadPending = false
@@ -894,7 +906,7 @@ final class UsageStore {
         quotaWorker?.cancel()
         quotaWorker = nil
         quotaPending.removeAll()
-        quotaLostWorkAt = nil
+        missingQuotaWork.removeAll()
         liveQuota.removeAll()
         liveQuotaIndex = CodexQuotaLog(root: root ?? "")
         quotaFileWatch = nil
@@ -931,13 +943,11 @@ final class UsageStore {
         guard let root = quotaSubscriptionRoot, let source = quotaPhysicalRoot else { return }
         let files = paths.compactMap { CodexQuotaTail.physical($0, under: source) }
         guard !files.isEmpty else { return }
-        for path in files where !quotaPending.contains(path) { quotaPending.append(path) }
-        if quotaPending.count > 64 {
-            quotaPending = Array(quotaPending.suffix(64))
-            quotaLostWorkAt = .now
-            quotaChanged()
-            requestReload()
-        }
+        var pendingPaths = Set(quotaPending)
+        for path in files where pendingPaths.insert(path).inserted { quotaPending.append(path) }
+        // Queue names only; dropping the oldest would invalidate an entire account
+        // when an archive import creates a burst of unrelated file notifications.
+        if quotaPending.count > 64 { requestReload() }
         guard quotaWorker == nil else { return }
         let reader = quotaTail
         quotaWorker = Task { [weak self] in
@@ -969,14 +979,18 @@ final class UsageStore {
             liveQuota.append(update)
             if liveQuota.count > 192 {
                 let evicted = liveQuota.removeFirst()
-                if !evicted.covered(by: quotaPhysicalRoot?.cachedFile(evicted.path, in: cache), through: evicted.offset) {
-                    quotaLostWorkAt = .now
+                if !evicted.covered(by: quotaPhysicalRoot?.cachedFile(evicted.path, in: cache), through: evicted.offset),
+                   let missing = CodexQuotaTail.MissingWork(evicted, at: .now) {
+                    missingQuotaWork[missing.path] = missing
                     requestReload()
                 }
             }
             changed = true
         }
         if changed { updateLiveQuotaIndex(); quotaChanged() }
+        if updates.contains(where: { $0.requiredPrefix > 0 && !$0.covered(by: quotaPhysicalRoot?.cachedFile($0.path, in: cache), through: $0.requiredPrefix) }) {
+            requestReload()
+        }
         if activity { requestAutomaticQuota(otherAccountActive: otherAccountActive) }
     }
 
@@ -1119,6 +1133,15 @@ final class UsageStore {
     }
 
     private func applyLoad(_ result: LoadResult, at date: Date, config: LoadConfig, configChanged: Bool, scanStarted: Date? = nil) async {
+        // Coverage can advance across non-usage bytes without changing a single
+        // quota receipt or removing a tail update. A waiting view must still retry.
+        let coverageChanged = liveQuota.contains { update in
+            guard update.requiredPrefix > 0, let root = quotaPhysicalRoot else { return false }
+            let old = root.cachedFile(update.path, in: cache)
+            let next = root.cachedFile(update.path, in: result.cache)
+            return old?.offset != next?.offset || old?.indexIdentity != next?.indexIdentity
+                || old?.quotaPrefixIdentity != next?.quotaPrefixIdentity || old?.appendWitness != next?.appendWitness
+        }
         cache = result.cache
         restoreCodexWaitFiles()
         sources = result.sources
@@ -1129,15 +1152,18 @@ final class UsageStore {
         liveQuota.removeAll { update in
             update.covered(by: quotaPhysicalRoot?.cachedFile(update.path, in: result.cache), through: update.offset)
         }
-        let workRecovered = quotaLostWorkAt.map { loss in scanStarted.map { $0 >= loss } ?? false } ?? false
-        if workRecovered { quotaLostWorkAt = nil }
+        let priorGaps = missingQuotaWork.count
+        missingQuotaWork = missingQuotaWork.filter { entry in
+            !entry.value.resolved(by: quotaPhysicalRoot?.cachedFile(entry.key, in: result.cache), scanStarted: scanStarted)
+        }
+        let workRecovered = missingQuotaWork.count != priorGaps
         if pendingCount != liveQuota.count { updateLiveQuotaIndex() }
         quotaLog = result.quotaLog
         if quotaSubscriptionRoot == quotaLog.root, let physical = quotaPhysicalRoot {
             let paths = quotaLog.recentFiles.compactMap { CodexQuotaTail.physical($0.path, under: physical) }
             quotaFileWatch?.track(paths)
         }
-        if workRecovered || previous.root != quotaLog.root || previous.historyDigest != quotaLog.historyDigest
+        if workRecovered || coverageChanged || previous.root != quotaLog.root || previous.historyDigest != quotaLog.historyDigest
             || previous.lastUsage != quotaLog.lastUsage || previous.work.digest != quotaLog.work.digest || pendingCount != liveQuota.count
             || previous.reports(direct: currentAccountLimits) != quotaLog.reports(direct: currentAccountLimits) { quotaChanged() }
         planSamples = result.planSamples
@@ -1372,19 +1398,21 @@ final class UsageStore {
             UsageStore.annotate(&snap, events: events, costs: costs, compactions: extras.0, errors: extras.1,
                                 metas: metas, vendor: vendor)
             snap.calendar = UsageStore.calendar(events: events, costs: costs, vendor: vendor, now: now)
-            let week = UsageStore.build(events: global.0, costs: global.1, savings: global.2, metas: [:], range: .week,
-                                        vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
-                                        light: true)
+            let week = range == .week ? snap : UsageStore.build(events: events, costs: costs, savings: savings,
+                                      metas: [:], range: .week, vendor: vendor, now: now, modelOrder: order, book: book, light: true)
             guard !Task.isCancelled else { return nil }
             let (plan, untracked) = calculatePlan()
-            let scopedToday = range == .today ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings, metas: [:],
-                                               range: .today, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
+            let scopedToday = week.buckets.last?.totals ?? Totals()
+            // The system status item and the budget keep their all-source scope.
+            let allToday = client == nil && vendor == nil ? scopedToday : UsageStore.build(events: global.0,
+                              costs: global.1, savings: global.2, metas: [:], range: .today, vendor: nil, now: now,
+                              modelOrder: order, book: book, light: true).totals
             let scopedMonth = range == .month ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings,
                                                metas: [:], range: .month, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             guard !Task.isCancelled else { return nil }
             let insight = range == .all ? nil : ExplorationSnapshot.changeInsight(events: events, interval: snap.interval, vendor: vendor, now: now)
             guard !Task.isCancelled else { return nil }
-            return BuildOutput(insight: insight, snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
+            return BuildOutput(insight: insight, snapshot: snap, week: week.buckets, today: allToday,
                                month: UsageStore.budget(events: global.0, costs: global.1, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
                                                        vendor: vendor, now: now),

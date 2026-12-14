@@ -56,6 +56,12 @@ struct CodexWorkLedger: Sendable {
     }
 
     func history(account: String, adding extra: [CodexWorkReceipt], allowProvisional: Bool, now: Date) -> [CodexQuotaWork] {
+        evidence(account: account, adding: extra, allowProvisional: allowProvisional, now: now) ?? []
+    }
+
+    /// nil means the verified stream has an outstanding attribution gap. An empty
+    /// array is a complete ledger with no applicable work for this account.
+    func evidence(account: String, adding extra: [CodexWorkReceipt], allowProvisional: Bool, now: Date) -> [CodexQuotaWork]? {
         var ledger = self
         for receipt in extra where receipt.account == account { ledger.add(receipt) }
         let lower = now.addingTimeInterval(-48 * 3600)
@@ -63,7 +69,7 @@ struct CodexWorkLedger: Sendable {
         // An exceptional burst exhausted this stream's in-flight pool matching buffer.
         // Keep the official value until uncertain work can no longer affect a live estimate.
         guard !values.contains(where: { $0.status == .uncovered && $0.observed <= now
-            && now.timeIntervalSince($0.work.date) < 900 }) else { return [] }
+            && now.timeIntervalSince($0.work.date) < 900 }) else { return nil }
         return values.compactMap { row in
             guard row.work.date >= lower, row.work.date <= now, row.observed <= now,
                   row.status == .confirmed || (allowProvisional && row.status == .provisional) else { return nil }

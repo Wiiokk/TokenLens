@@ -85,4 +85,32 @@ struct CodexQuotaDisplayTests {
         let old = reading(reset: 1)
         #expect(CodexQuotaDisplay(old).receiving(reading(2, used: 37, reset: 1), at: origin.addingTimeInterval(2)).pending == nil)
     }
+
+    @Test func indexingCanRetainAValidFitButCompletedEmptyEvidenceAndScopeChangesWithdrawIt() throws {
+        let initial = reading(0, used: 2)
+        let repeated = reading(5, used: 2)
+        var fitted = CodexQuotaForecast.empty
+        fitted.estimate = .init(remaining: 97.6, anchor: origin, lastWork: origin, intervals: 3, requests: 62,
+                                validUntil: origin.addingTimeInterval(30), weeklyCalibrationPoints: 2)
+        var state = CodexOutlookPreparation()
+        state.receive(fitted, for: initial, resetAnchor: initial.window.resetsAt, revision: 1)
+        state.receive(nil, for: repeated, resetAnchor: repeated.window.resetsAt, revision: 2)
+        #expect(state.syncing(reading: repeated, revision: 2))
+        #expect(!state.hasCurrentEstimate(for: repeated, revision: 2, at: repeated.observed))
+        let available = try #require(state.forecast(for: repeated)?.estimate)
+        #expect(available.displayable(against: 98, at: repeated.observed)?.remaining == 97.6)
+        #expect(available.displayable(against: 98, at: available.validUntil) == nil)
+        for changed in [reading(6, used: 3), reading(6, used: 2, account: "b"), reading(6, used: 2, root: "elsewhere"),
+                        reading(6, used: 2, pool: "chatgpt"), reading(6, used: 2, reset: 1000)] {
+            #expect(state.forecast(for: changed) == nil)
+        }
+        var refreshed = state
+        refreshed.receive(.empty, for: repeated, resetAnchor: repeated.window.resetsAt, revision: 3)
+        #expect(!refreshed.syncing(reading: repeated, revision: 2) && refreshed.forecast(for: repeated)?.estimate == nil)
+        var corrected = state
+        corrected.select(reading(8, used: 3, direct: true))
+        #expect(corrected.forecast(for: reading(10, used: 2)) == nil)
+        state.select(reading(10, used: 2, account: "b"))
+        #expect(state.forecast(for: initial) == nil && !state.syncing(reading: repeated, revision: 2))
+    }
 }

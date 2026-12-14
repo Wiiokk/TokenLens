@@ -10,6 +10,7 @@ enum ProviderMarks {
                                        subdirectory: "ProviderMarks"),
                   let icon = NSImage(contentsOf: url) else { continue }
             icon.size = NSSize(width: 20, height: 20)
+            icon.accessibilityDescription = provider.label
             images[provider] = icon
         }
         return images

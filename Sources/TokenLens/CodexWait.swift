@@ -21,6 +21,7 @@ struct CodexWaitState: Codable, Sendable {
     private(set) var dismissals: [String: Date]?
     private(set) var spans: [ConsentSpan] = []
     var ownerStart: Date?
+    var runningTurn: CodexRunningTurn?
     private var episodeStart: Date?
 
     /// An older checkpoint knows only the remaining indices, not the original question or its receipt.
@@ -38,19 +39,26 @@ struct CodexWaitState: Codable, Sendable {
     private static let contextMarkers = ["\"session_meta\"", "\"turn_context\"", "\"task_started\""].map { Data($0.utf8) }
     private static let endMarkers = ["\"task_complete\"", "\"turn_aborted\""].map { Data($0.utf8) }
 
-    /// The live reader needs only thread/turn ownership and explicit question events.
+    private static let activityMarkers = [#""token_usage_record""#, #""item_completed""#].map { Data($0.utf8) }
+
+    /// The live reader observes turn boundaries and prompts without building usage or tool records.
     /// Scanning a burst never constructs usage, tool details or an execution ledger.
     static func scan(_ data: Data, state: inout CodexState) {
         let (fractional, plain) = UsageLoader.makeISO()
         var waits = state.waits ?? Self()
         for line in data.jsonLines() {
             let pending = !waits.pending.isEmpty
-            guard contextMarkers.contains(where: line.has) || (pending && endMarkers.contains(where: line.has)) ||
+            guard contextMarkers.contains(where: line.has) || endMarkers.contains(where: line.has) ||
+                  (waits.runningTurn?.started != nil && waits.runningTurn?.ended == nil && activityMarkers.contains(where: line.has)) ||
                   needsParsing(line, pending: pending),
                   let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = row["type"] as? String, let p = row["payload"] as? [String: Any],
                   let stamp = row["timestamp"] as? String, let date = fractional.date(from: stamp) ?? plain.date(from: stamp)
             else { continue }
+            if let id = state.sessionId {
+                CodexRunningTurn.consume(type, payload: p, at: date, session: id, ownerStart: waits.ownerStart,
+                                          current: &waits.runningTurn)
+            }
             if type == "session_meta", state.sessionId == nil {
                 state.sessionId = p["id"] as? String ?? p["session_id"] as? String
                 state.cwd = p["cwd"] as? String

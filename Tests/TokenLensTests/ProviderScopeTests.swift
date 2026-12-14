@@ -73,6 +73,15 @@ struct ProviderScopeTests {
         }
         store.select(.all)
         try await settle()
+        func verifyMenuTotals() throws {
+            let start = try #require(store.lastWeek.first?.date)
+            let today = try #require(store.lastWeek.last?.date)
+            let entries = store.exploration.records.map(\.event)
+            #expect(store.lastWeek.reduce(0) { $0 + $1.tokens } == entries.filter { $0.date >= start }.reduce(0) { $0 + $1.total })
+            #expect(store.scopedToday.total == entries.filter { $0.date >= today }.reduce(0) { $0 + $1.total })
+        }
+        try verifyMenuTotals()
+        let globalToday = store.today.total
         let records = store.exploration.records
         #expect(store.scope == .antigravity && store.snapshot.client == .antigravity)
         #expect(!records.isEmpty && records.allSatisfy { $0.event.client == .antigravity })
@@ -87,9 +96,13 @@ struct ProviderScopeTests {
         #expect(history.activity.isEmpty)
         store.selectScope(.vendor(.deepseek))
         try await settle()
+        try verifyMenuTotals()
+        #expect(store.today.total == globalToday)
         #expect(Set(store.exploration.records.map { $0.event.client }) == [.harness, .claudeCode])
         store.selectScope(.all)
         try await settle()
+        try verifyMenuTotals()
+        #expect(store.scopedToday.total == globalToday)
         #expect(store.snapshot.client == nil && store.exploration.records.count > records.count)
     }
 }

@@ -10,7 +10,7 @@ struct CodexQuotaOutlook: View {
     var explainsForecast = true
     @Environment(UsageStore.self) private var store
     @ViewState private var display: CodexQuotaDisplay?
-    @ViewState private var prepared: (reading: CodexQuotaDisplay.Reading, resetAnchor: Date?, revision: Int, forecast: CodexQuotaForecast)?
+    @ViewState private var preparation = CodexOutlookPreparation()
 
     private struct Revision: Equatable {
         let reading: CodexQuotaDisplay.Reading
@@ -34,21 +34,17 @@ struct CodexQuotaOutlook: View {
         let key = Revision(reading: input, history: store.codexQuotaRevision, holding: next.pending != nil)
         return Group {
             if !visible.window.expired(at: asOf), visible.window.resetsAt != nil {
-                let forecast = prepared.flatMap {
-                    visible.allowsForecast(from: $0.reading, anchor: $0.resetAnchor) ? $0.forecast : nil
-                } ?? .empty
-                let newMeasuredStep = prepared.map {
-                    visible.sameCycle(as: $0.reading, anchor: $0.resetAnchor)
-                        && visible.observed >= $0.reading.observed
-                        && visible.window.usedPercent > $0.reading.window.usedPercent
-                        && $0.forecast.estimate?.showsFractionalRemaining == true
-                } ?? false
+                let matching = preparation.forecast(for: visible)
+                let forecast = matching ?? .empty
+                let syncing = preparation.syncing(reading: input, revision: key.history)
+                let computing = matching == nil || preparation.revision != key.history
                 let estimate = forecast.estimate?.displayable(against: visible.window.remainingPercent, at: asOf)
                 VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
                                     separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
-                                    atMeasurement: forecast.atMeasurement || newMeasuredStep,
-                                    calibrationLabel: forecast.calibrationLabel(at: asOf, computing: prepared == nil),
+                                    atMeasurement: forecast.atMeasurement && !syncing,
+                                    calibrationLabel: forecast.calibrationLabel(at: asOf, computing: computing, syncing: syncing),
+                                    syncingRequests: syncing,
                                     compact: compact, showDetails: expanded)
                     // Reuse the LIVE expiry boundary so an open, idle panel loses its
                     // scenario on time without polling the account or the ledger.
@@ -65,7 +61,7 @@ struct CodexQuotaOutlook: View {
                             Text("最新日志剩余 " + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + " · 正在核对并发回报")
                                 .font(.mono(9)).foregroundStyle(.secondary)
                         } else if let fit = forecast.estimate {
-                            Text("校准 " + String(fit.intervals) + " 段 · 后续验证 " + String(fit.validationIntervals) + " 段 · 新增 " + String(fit.requests) + " 次请求")
+                            Text("校准 \(fit.intervals) 段 · 后续验证 \(fit.validationIntervals) 段 · 新增 \(fit.requests) 次请求")
                                 .font(.mono(9)).foregroundStyle(.secondary)
                         }
                     }
@@ -77,9 +73,7 @@ struct CodexQuotaOutlook: View {
         }
         .onChange(of: next, initial: true) {
             display = next
-            if let prior = prepared, !visible.sameCycle(as: prior.reading, anchor: prior.resetAnchor) {
-                prepared = nil
-            }
+            preparation.select(visible)
         }
         .task(id: next.pending?.until) {
             guard let until = next.pending?.until else { return }
@@ -88,23 +82,31 @@ struct CodexQuotaOutlook: View {
             display = current.receiving(pending.reading, at: max(until, .now))
         }
         .task(id: key) {
-            guard !key.holding, input == visible, !window.expired(at: asOf), window.resetsAt != nil else { return }
-            // Reattaching a cached dashboard restarts view tasks. A still-valid fit of the
-            // same ledger revision and official reading already contains the requested result.
-            if let prepared, prepared.revision == key.history, prepared.reading == input,
-               let validUntil = prepared.forecast.estimate?.validUntil, asOf < validUntil { return }
-            async let readings = store.codexQuotaReadings()
-            async let work = store.codexQuotaWork(for: report)
-            let data = await (readings, work)
-            guard !Task.isCancelled, store.codexQuotaRevision == key.history else { return }
-            let worker = Task.detached(priority: .utility) { [report, window] in
-                CodexQuotaForecast.build(report: report, window: window, root: input.root,
-                                         readings: data.0, work: data.1, at: .now, accountSnapshot: accountSnapshot)
-            }
-            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            guard !Task.isCancelled, store.codexQuotaRevision == key.history else { return }
-            prepared = (input, next.resetAnchor, key.history, result)
+            await prepare(key, for: next, accountSnapshot: accountSnapshot, at: asOf)
         }
+    }
+
+    private func prepare(_ key: Revision, for next: CodexQuotaDisplay, accountSnapshot: CodexQuota?, at asOf: Date) async {
+        let input = key.reading, visible = next.reading, window = input.window
+        guard !Task.isCancelled, !key.holding, input == visible, !window.expired(at: asOf), window.resetsAt != nil else { return }
+        // Reattaching a cached dashboard restarts view tasks. A still-valid fit of the
+        // same ledger revision and official reading already contains the requested result.
+        if preparation.hasCurrentEstimate(for: input, revision: key.history, at: asOf) { return }
+        async let readings = store.codexQuotaReadings()
+        async let evidence = store.codexQuotaWorkEvidence(for: report)
+        let data = await (readings, evidence)
+        guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root else { return }
+        guard let work = data.1 else {
+            preparation.receive(nil, for: input, resetAnchor: next.resetAnchor, revision: key.history)
+            return
+        }
+        let worker = Task.detached(priority: .utility) { [report, window] in
+            CodexQuotaForecast.build(report: report, window: window, root: input.root,
+                                     readings: data.0, work: work, at: .now, accountSnapshot: accountSnapshot)
+        }
+        let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, store.codexQuotaRevision == key.history, store.quotaRoot == input.root else { return }
+        preparation.receive(result, for: input, resetAnchor: next.resetAnchor, revision: key.history)
     }
 
     private func content(_ forecast: CodexQuotaForecast, _ projection: CodexQuotaForecast.Projection, at now: Date) -> some View {
@@ -166,22 +168,62 @@ struct CodexQuotaOutlook: View {
     }
 }
 
+/// A pending snapshot is distinct from a completed calculation with no usable work.
+/// Keep the last completed result available only to compatible readings.
+struct CodexOutlookPreparation {
+    private var completed: (reading: CodexQuotaDisplay.Reading, anchor: Date?, revision: Int, value: CodexQuotaForecast)?
+    private var pending: (reading: CodexQuotaDisplay.Reading, revision: Int)?
+    var revision: Int? { completed?.revision }
+
+    func forecast(for reading: CodexQuotaDisplay.Reading) -> CodexQuotaForecast? {
+        guard let completed, reading.allowsForecast(from: completed.reading, anchor: completed.anchor) else { return nil }
+        return completed.value
+    }
+
+    func syncing(reading: CodexQuotaDisplay.Reading, revision: Int) -> Bool {
+        pending?.reading == reading && pending?.revision == revision
+    }
+
+    func hasCurrentEstimate(for reading: CodexQuotaDisplay.Reading, revision: Int, at now: Date) -> Bool {
+        guard let completed, completed.revision == revision, completed.reading == reading,
+              let validUntil = completed.value.estimate?.validUntil else { return false }
+        return now < validUntil
+    }
+
+    mutating func select(_ reading: CodexQuotaDisplay.Reading) {
+        if let completed, !reading.allowsForecast(from: completed.reading, anchor: completed.anchor) { self.completed = nil }
+        if let pending, !reading.sameCycle(as: pending.reading, anchor: pending.reading.window.resetsAt) { self.pending = nil }
+    }
+
+    mutating func receive(_ value: CodexQuotaForecast?, for reading: CodexQuotaDisplay.Reading, resetAnchor: Date?, revision: Int) {
+        if let value {
+            completed = (reading, resetAnchor, revision, value)
+            pending = nil
+        } else {
+            pending = (reading, revision)
+        }
+    }
+}
+
 extension CodexQuotaForecast {
     /// A fitted estimate can be withheld by validation. Show that decision separately
     /// from a genuinely missing calibration or an in-flight first load.
-    func calibrationLabel(at date: Date, computing: Bool) -> String {
+    func calibrationLabel(at date: Date, computing: Bool, syncing: Bool = false) -> String {
+        if syncing { return "正在同步请求记录" }
+        if computing { return "正在计算估余" }
         if let estimate {
             if date >= estimate.validUntil { return "等待新读数" }
             return estimate.workWeight < 0.6 ? "回测偏差较大" : "等待更清晰的变化"
         }
         switch waitingReason {
-        case .insufficientSteps: return "等有效消耗区间"
-        case .awaitingConfirmedWork: return "等已确认请求"
-        case .unmatchedWork: return "等相近用量样本"
+        case .insufficientSteps: return "正在积累额度样本"
+        case .awaitingConfirmedWork: return "暂无已记账的新请求"
+        case .smallChange: return "新增用量尚小"
+        case .unmatchedWork: return "缺少相似请求样本"
         case .unstableCalibration: return "消耗率波动较大"
         case .unreliableValidation: return "回测偏差较大"
         case .staleMeasurement: return "等待新读数"
-        case nil: return computing ? "正在核对" : "等校准样本"
+        case nil: return "额度样本不足"
         }
     }
 }

@@ -56,6 +56,7 @@ struct CodexQuotaWorkTests {
 
     @Test func internalReviewMismatchedThreadsAndMissingIdentityStayOutOfTheMeter() throws {
         var review = starting(review: true)
+        #expect(!review.mayContributeWork && CodexQuotaOwner().mayContributeWork)
         _ = try observe(&review, at: -120)
         #expect(review.usage(response("internal", 500, 100, model: "gpt-5"), at: now).isEmpty)
         var owner = starting()
@@ -70,6 +71,7 @@ struct CodexQuotaWorkTests {
         #expect(owner.usage(response("no-cross", 80, 20), at: now).isEmpty)
         var legacy = CodexQuotaOwner()
         legacy.header(["id": "mine", "creator_account_id": "account-A", "model_provider": "openai"])
+        #expect(!legacy.mayContributeWork)
         _ = try observe(&legacy, at: -1)
         #expect(legacy.usage(response("anonymous", 80, 20), at: now).isEmpty)
     }
@@ -82,6 +84,8 @@ struct CodexQuotaWorkTests {
             for row in rows { ledger.add(row) }
         }
         #expect(ledger.history(account: account, adding: [], allowProvisional: true, now: now).isEmpty)
+        #expect(ledger.evidence(account: account, adding: [], allowProvisional: true, now: now) == nil)
+        #expect(ledger.evidence(account: "other", adding: [], allowProvisional: true, now: now)?.isEmpty == true)
     }
 
     @Test func indexedAndLiveWorkAgreeAcrossBurstsArchiveDuplicatesAndRootChanges() async throws {
@@ -144,19 +148,34 @@ struct CodexQuotaWorkTests {
         #expect(work(load([a, b], mode: .previous)) == overlay)
         #expect(work(load([b, a])).map(\.tokens) == [1000])
         #expect(await reader.read([src.path], root: b.path).isEmpty)
-        var huge = Data()
+        var huge = try receipt("inside-skipped-prefix", count: 7, at: t.addingTimeInterval(65))
         for _ in 0..<400 { huge.append(filler) }
         huge.append(try receipt("final", count: 11, at: t.addingTimeInterval(70)))
         try fd.write(contentsOf: huge)
         let clipped = try #require(await reader.read([src.path], root: a.path).first)
         #expect(clipped.requiredPrefix > cached.offset && !clipped.covered(by: cached, through: clipped.requiredPrefix))
+        let physical = BoostTail.Root(path: a.path, client: .codex)
+        let expected = 6500 + 17 + 21
+        let underlying = refreshed.quotaLog.work
+        let bridge = try #require(await reader.work(updates: [clipped], root: physical, cache: refreshed.cache, account: account))
+        let pending = underlying.evidence(account: account, adding: bridge, allowProvisional: true, now: now)
+        #expect(pending?.reduce(0) { $0 + $1.tokens } == expected)
+        #expect(await reader.work(updates: [clipped], root: physical, cache: [:], account: account) == nil)
+        #expect(await reader.work(updates: [clipped], root: physical, cache: [:], account: "another-account")?.isEmpty == true)
+        var corrupt = try #require(physical.cachedFile(clipped.path, in: refreshed.cache))
+        corrupt.appendWitness = Data("wrong-prefix".utf8)
+        #expect(await reader.work(updates: [clipped], root: physical, cache: [clipped.path: corrupt], account: account) == nil)
         let caughtUp = load([a, b])
         let newest = try #require(caughtUp.cache.values.first { $0.offset == big.count + burst.count + huge.count })
         #expect(clipped.covered(by: newest, through: clipped.requiredPrefix))
         var oldSchema = newest
         oldSchema.quotaSchemaCurrent = false
         #expect(!clipped.covered(by: oldSchema, through: clipped.requiredPrefix))
-        #expect(work(caughtUp).reduce(0) { $0 + $1.tokens } == 6521)
+        #expect(work(caughtUp) == pending)
+        #expect(work(caughtUp).reduce(0) { $0 + $1.tokens } == expected)
+        let gap = try #require(CodexQuotaTail.MissingWork(clipped, at: now))
+        #expect(!gap.resolved(by: cached, scanStarted: now))
+        #expect(gap.resolved(by: newest, scanStarted: now.addingTimeInterval(-10)))
         print("quota_work file_bytes=\(big.count) burst_requests=128 appended=\(burst.count) read=\(read) ms=\(elapsed)")
     }
 }
