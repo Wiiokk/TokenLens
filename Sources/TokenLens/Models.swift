@@ -269,6 +269,9 @@ struct CostState: Sendable {
     let usage: [String: [Int]]
     /// Number of responses parsed from the same file before this line.
     var eventIndex = 0
+    /// model -> web searches, and Claude Code's own cost for that model (USD).
+    var searches: [String: Int] = [:]
+    var costUSD: [String: Double] = [:]
 }
 
 /// A failed API call that Claude Code retried or gave up on.
@@ -549,7 +552,12 @@ enum Fmt {
     static func money(_ v: Double, digits: Int? = nil) -> String {
         let s = currency.symbol
         if v != 0 && abs(v) < 0.01 { return "<" + s + "0.01" }
-        let d = digits ?? (abs(v) >= 10_000 ? 0 : 2)
+        // Keep amounts to ~8 characters so they fit tiles and table cells at any size.
+        if digits == nil, abs(v) >= 1_000_000 {
+            let (n, u) = compactParts(v)
+            return s + n + u
+        }
+        let d = digits ?? (abs(v) >= 1_000 ? 0 : 2)
         return s + v.formatted(.number.precision(.fractionLength(d)))
     }
 

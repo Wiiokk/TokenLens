@@ -225,8 +225,28 @@ struct PlanWindow: Sendable {
     var cost = 0.0
     var tokens = 0
     var requests = 0
-    /// Share of the limit, calibrated on the usage at the last hit of this limit; nil without one.
+    /// Share of the limit; nil until a limit hit or a manual calibration gives the limit's size.
     var share: Double?
+    var source: CapSource = .none
+}
+
+/// Where a window's limit size comes from.
+enum CapSource: Sendable {
+    case none, hit, manual
+    var label: String {
+        switch self {
+        case .none: "未校准"
+        case .hit: "按上次触顶估算"
+        case .manual: "按手动校准估算"
+        }
+    }
+}
+
+/// Manual calibration: API-equivalent USD the user's plan allows per window.
+struct PlanCaps: Sendable {
+    var sessionUSD = 0.0
+    var weekUSD = 0.0
+    var at: Date?
 }
 
 /// Where the Claude subscription stands. Anthropic does not publish token caps, so shares are estimates
@@ -266,8 +286,8 @@ final class UsageStore {
     private(set) var eventCount = 0
     private(set) var reconciliation = Reconciliation()
     private(set) var plan = PlanStatus()
-    /// Token Lens's own cost for the sessions in `reconciliation`, all time, in the display currency.
-    private(set) var reconciledCost = 0.0
+    /// Claude Code's reported tokens priced with our price table, in the display currency.
+    private(set) var repricedCost = 0.0
     /// Bumps when the visible data set changes shape (range or filter switch, first load) to replay chart growth.
     private(set) var revision = 0
 
@@ -300,11 +320,16 @@ final class UsageStore {
         Task {
             await reload()
             await settings.refreshRateIfStale()
-            await settings.refreshDeepSeekBalance()
+            // The DeepSeek balance is fetched only when its card is shown: reading the key from the Keychain
+            // can raise a password prompt (once per build) and must not block launch.
         }
         scheduleTimer()
         startWatching()
         startTicker()
+        // Background reloads are throttled; catch up the moment the window comes forward.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.requestReload() }
+        }
     }
 
     /// Time moves even when no file does: refresh the live rate, the hourly "today" chart and the day rollover.
@@ -382,10 +407,12 @@ final class UsageStore {
         timer?.tolerance = Double(interval) * 0.2
     }
 
-    /// File events arrive every couple of seconds while an agent is writing; reload at most every 5 s.
+    /// File events arrive every couple of seconds while an agent is writing; reload at most every 5 s,
+    /// or every 30 s while Token Lens is in the background (the menu bar figure doesn't need more).
     func requestReload() {
         if isLoading { reloadPending = true; return }
-        let wait = 5 - Date().timeIntervalSince(lastReload)
+        let gap: TimeInterval = NSApp?.isActive == true ? 5 : 30
+        let wait = gap - Date().timeIntervalSince(lastReload)
         guard wait > 0 else { Task { await reload() }; return }
         guard !reloadScheduled else { return }
         reloadScheduled = true
@@ -459,13 +486,41 @@ final class UsageStore {
         settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey)
     }
 
+    /// Turns percentages read off Claude's usage page into limit sizes, from the current windows' usage.
+    func calibrate(sessionPercent: Double?, weekPercent: Double?) {
+        let book = settings.priceBook
+        func usd(_ display: Double) -> Double { book.display == .usd ? display : display / max(book.usdToCny, 0.0001) }
+        if let p = sessionPercent, p > 0, let w = plan.session { settings.planCapSessionUSD = usd(w.cost) / (p / 100) }
+        if let p = weekPercent, p > 0, let w = plan.week { settings.planCapWeekUSD = usd(w.cost) / (p / 100) }
+        settings.planCalibratedAt = .now
+    }
+
+    func clearCalibration() {
+        settings.planCapSessionUSD = 0
+        settings.planCapWeekUSD = 0
+        settings.planCalibratedAt = nil
+    }
+
     private func recost() {
         let book = settings.priceBook
         costs = events.map { book.cost($0) }
         savings = events.map { book.savings($0) }
-        let ids = reconciliation.sessionIds
-        reconciledCost = zip(events, costs).reduce(0) { sum, pair in
-            pair.0.client == .claudeCode && ids.contains(pair.0.sessionId) ? sum + (pair.1 ?? 0) : sum
+        // Price Claude Code's own token totals with our table; cache writes split by TTL as logged for that model.
+        var oneHourShare: [String: Double] = [:]
+        var writes: [String: (all: Int, hour: Int)] = [:]
+        for e in events where e.client == .claudeCode && e.cacheWrite > 0 {
+            writes[e.model, default: (0, 0)].all += e.cacheWrite
+            writes[e.model, default: (0, 0)].hour += e.write1h
+        }
+        for (m, w) in writes { oneHourShare[m] = Double(w.hour) / Double(max(1, w.all)) }
+        repricedCost = reconciliation.models.reduce(0) { sum, item in
+            let (model, t) = item
+            let hour = Int(Double(t.tokens[3]) * (oneHourShare[model] ?? 1))
+            var e = UsageEvent(date: .now, sessionId: "", project: "", model: model, vendor: .anthropic, client: .claudeCode,
+                               input: t.tokens[0], output: t.tokens[1], write5m: t.tokens[3] - hour, write1h: hour,
+                               cacheRead: t.tokens[2], fast: false)
+            e.searches = t.searches
+            return sum + (book.cost(e) ?? book.convert(t.reportedUSD, from: .usd))
         }
     }
 
@@ -480,7 +535,9 @@ final class UsageStore {
         let input = (events, costs, savings, metas, range, vendorFilter, modelOrder, modelRank, settings.priceBook)
         let extras = (compactions, errors)
         let planInput = (limitHits, settings.planOverride == .auto ? detectedPlan : settings.planOverride,
-                         settings.planOverride == .auto, settings.planPriceUSD)
+                         settings.planOverride == .auto, settings.planPriceUSD,
+                         PlanCaps(sessionUSD: settings.planCapSessionUSD, weekUSD: settings.planCapWeekUSD,
+                                  at: settings.planCalibratedAt))
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             let now = Date()
@@ -498,7 +555,7 @@ final class UsageStore {
                                                        vendor: vendor, now: now),
                                plan: UsageStore.planStatus(events: events, costs: costs, hits: planInput.0,
                                                            plan: planInput.1, detected: planInput.2,
-                                                           priceUSD: planInput.3, book: book, now: now))
+                                                           priceUSD: planInput.3, caps: planInput.4, book: book, now: now))
         }.value
         guard generation == buildGeneration else { return }
         let apply = {
@@ -607,7 +664,8 @@ final class UsageStore {
 
     /// Five-hour session and weekly windows for Claude Code traffic on the subscription.
     nonisolated static func planStatus(events: [UsageEvent], costs: [Double?], hits: [LimitHit], plan: ClaudePlan,
-                                       detected: Bool, priceUSD: Double, book: PriceBook, now: Date) -> PlanStatus {
+                                       detected: Bool, priceUSD: Double, caps: PlanCaps = PlanCaps(),
+                                       book: PriceBook, now: Date) -> PlanStatus {
         var status = PlanStatus(plan: plan, detected: detected)
         guard plan != .api, plan != .auto else { return status }
         status.monthlyPrice = book.convert(priceUSD > 0 ? priceUSD : plan.monthlyUSD, from: .usd)
@@ -640,9 +698,16 @@ final class UsageStore {
         if let s = start, now < s.addingTimeInterval(5 * hour) {
             let u = usage(from: s, to: now)
             var w = PlanWindow(start: s, end: s.addingTimeInterval(5 * hour), cost: u.0, tokens: u.1, requests: u.2)
-            if let hit = hits.last(where: { $0.type == "five_hour" }) {
+            let hit = hits.last(where: { $0.type == "five_hour" })
+            if let hit, hit.resetsAt > now {
+                w.share = 1
+                w.source = .hit
+            } else if caps.sessionUSD > 0, hit == nil || (caps.at ?? .distantPast) > hit!.date {
+                w.share = u.0 / book.convert(caps.sessionUSD, from: .usd)
+                w.source = .manual
+            } else if let hit {
                 let cap = usage(from: hit.resetsAt.addingTimeInterval(-5 * hour), to: hit.date).0
-                if cap > 0 { w.share = hit.resetsAt > now ? 1 : u.0 / cap }
+                if cap > 0 { w.share = u.0 / cap; w.source = .hit }
             }
             status.session = w
         }
@@ -655,14 +720,27 @@ final class UsageStore {
             let s = reset.addingTimeInterval(-week)
             let u = usage(from: s, to: now)
             var w = PlanWindow(start: s, end: reset, cost: u.0, tokens: u.1, requests: u.2)
-            let cap = usage(from: hit.resetsAt.addingTimeInterval(-week), to: hit.date).0
-            if cap > 0 { w.share = hit.resetsAt > now ? 1 : u.0 / cap }
+            if hit.resetsAt > now {
+                w.share = 1
+                w.source = .hit
+            } else if caps.weekUSD > 0, (caps.at ?? .distantPast) > hit.date {
+                w.share = u.0 / book.convert(caps.weekUSD, from: .usd)
+                w.source = .manual
+            } else {
+                let cap = usage(from: hit.resetsAt.addingTimeInterval(-week), to: hit.date).0
+                if cap > 0 { w.share = u.0 / cap; w.source = .hit }
+            }
             status.week = w
             status.weekResetKnown = true
         } else {
             let s = now.addingTimeInterval(-week)
             let u = usage(from: s, to: now)
-            status.week = PlanWindow(start: s, end: nil, cost: u.0, tokens: u.1, requests: u.2)
+            var w = PlanWindow(start: s, end: nil, cost: u.0, tokens: u.1, requests: u.2)
+            if caps.weekUSD > 0 {
+                w.share = u.0 / book.convert(caps.weekUSD, from: .usd)
+                w.source = .manual
+            }
+            status.week = w
         }
         return status
     }

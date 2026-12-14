@@ -8,45 +8,68 @@ struct OverviewPage: View {
 
     var body: some View {
         let s = store.snapshot
-        ScrollView {
-            VStack(spacing: 10) {
-                if store.hasLoaded && store.eventCount == 0 {
-                    NoDataCard().reveal(0)
-                } else {
-                    LiveStrip(goToBudget: { page = .budget }).reveal(0)
+        // The right-hand column narrows with the window and moves under the left one when there's no room.
+        GeometryReader { geo in
+            let width = geo.size.width - 28
+            let wide = width >= 720
+            let side = min(360, max(260, width * 0.34))
+            ScrollView {
+                VStack(spacing: 10) {
+                    if store.hasLoaded && store.eventCount == 0 {
+                        NoDataCard().reveal(0)
+                    } else {
+                        LiveStrip(goToBudget: { page = .budget }).reveal(0)
 
-                    if store.plan.active { PlanCard(status: store.plan).reveal(1) }
+                        if store.plan.active { PlanCard(status: store.plan, compact: width < 620).reveal(1) }
 
-                    HStack(alignment: .top, spacing: 10) {
-                        HeroCard(snapshot: s)
-                        ReadoutCard(snapshot: s).frame(width: 360)
+                        pair(wide: wide, side: side) {
+                            HeroCard(snapshot: s)
+                        } right: {
+                            ReadoutCard(snapshot: s)
+                        }
+                        .reveal(store.plan.active ? 2 : 1)
+
+                        pair(wide: wide, side: side) {
+                            OverviewTrendCard(snapshot: s)
+                        } right: {
+                            ModelMixCard(snapshot: s) { page = .models }
+                        }
+                        .reveal(2)
+
+                        pair(wide: wide, side: side) {
+                            RequestTailCard(feed: Array(s.feed.prefix(9))) { page = .requests }
+                        } right: {
+                            ContextCard(snapshot: s)
+                        }
+                        .reveal(3)
+
+                        pair(wide: wide, side: side) {
+                            CompactionCard(rows: s.compactions)
+                        } right: {
+                            ErrorCard(snapshot: s)
+                        }
+                        .reveal(4)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .reveal(store.plan.active ? 2 : 1)
-
-                    HStack(alignment: .top, spacing: 10) {
-                        OverviewTrendCard(snapshot: s)
-                        ModelMixCard(snapshot: s) { page = .models }.frame(width: 360)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .reveal(2)
-
-                    HStack(alignment: .top, spacing: 10) {
-                        RequestTailCard(feed: Array(s.feed.prefix(9))) { page = .requests }
-                        ContextCard(snapshot: s).frame(width: 360)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .reveal(3)
-
-                    HStack(alignment: .top, spacing: 10) {
-                        CompactionCard(rows: s.compactions)
-                        ErrorCard(snapshot: s).frame(width: 360)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .reveal(4)
                 }
+                .padding(14)
             }
-            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func pair<L: View, R: View>(wide: Bool, side: CGFloat, @ViewBuilder left: () -> L,
+                                        @ViewBuilder right: () -> R) -> some View {
+        if wide {
+            HStack(alignment: .top, spacing: 10) {
+                left().frame(minWidth: 0, maxWidth: .infinity)
+                right().frame(width: side)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            VStack(spacing: 10) {
+                left()
+                right()
+            }
         }
     }
 }
@@ -59,11 +82,21 @@ struct LiveStrip: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        let p = store.pulse
         GlassCard(padding: 10) {
-            HStack(spacing: 0) {
-                // Only this text re-renders every second.
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            // Drop the least important parts first when the window is narrow.
+            ViewThatFits(in: .horizontal) {
+                strip(sparkline: true, hour: true)
+                strip(sparkline: false, hour: true)
+                strip(sparkline: false, hour: false)
+            }
+        }
+    }
+
+    private func strip(sparkline: Bool, hour: Bool) -> some View {
+        let p = store.pulse
+        return HStack(spacing: 0) {
+                // Only this text re-renders, every 10 s (per-second redraws recomposite the window's blur).
+                TimelineView(.periodic(from: .now, by: 10)) { ctx in
                     let age = p.last.map { ctx.date.timeIntervalSince($0.date) } ?? .infinity
                     HStack(spacing: 8) {
                         StatusDot(active: age < 120)
@@ -75,15 +108,19 @@ struct LiveStrip: View {
                         }
                     }
                 }
-                .frame(width: 210, alignment: .leading)
+                .frame(width: sparkline ? 210 : 170, alignment: .leading)
 
                 segmentDivider
                 segment("速率（15 分钟均值）", Fmt.tokens(p.ratePerMinute) + "/min") {
-                    Sparkline(values: p.perMinute).frame(width: 72, height: 22).help("近 60 分钟每分钟 Token")
+                    if sparkline {
+                        Sparkline(values: p.perMinute).frame(width: 72, height: 22).help("近 60 分钟每分钟 Token")
+                    }
                 }
                 segmentDivider
-                segment("近 1 小时", "\(p.requestsLastHour) 次请求") { EmptyView() }
-                segmentDivider
+                if hour {
+                    segment("近 1 小时", "\(p.requestsLastHour) 次请求") { EmptyView() }
+                    segmentDivider
+                }
                 segment("今日", Fmt.tokens(store.today.total) + " · " + Fmt.money(store.today.cost)) { EmptyView() }
                 segmentDivider
                 Button(action: goToBudget) {
@@ -97,7 +134,6 @@ struct LiveStrip: View {
                 }
                 .buttonStyle(.plain)
                 .help("预算")
-            }
         }
     }
 
@@ -124,7 +160,8 @@ struct LiveStrip: View {
     static func ago(_ seconds: TimeInterval) -> String {
         if !seconds.isFinite { return "—" }
         let s = Int(seconds)
-        if s < 60 { return "\(s) 秒前" }
+        if s < 10 { return "刚刚" }
+        if s < 60 { return "\(s / 10 * 10) 秒前" }
         if s < 3600 { return "\(s / 60) 分钟前" }
         if s < 86400 { return "\(s / 3600) 小时前" }
         return "\(s / 86400) 天前"
@@ -155,12 +192,12 @@ struct HeroCard: View {
                             .font(.mono(18, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
-                    HStack(spacing: 8) {
-                        Text(Fmt.exact(t.total) + " tok").font(.mono(10.5)).foregroundStyle(.secondary)
-                        DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
-                        Text("≈ " + Fmt.money(t.cost)).font(.mono(10.5, weight: .medium))
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { exact; delta; cost }
+                        HStack(spacing: 8) { delta; cost }
+                        cost
                     }
-                    HStack(spacing: 12) {
+                    FlowLayout(spacing: 12) {
                         ForEach(snapshot.vendors, id: \.vendor) { row in
                             HStack(spacing: 4) {
                                 Swatch(color: row.vendor.color, size: 7)
@@ -209,6 +246,18 @@ struct HeroCard: View {
 
     private var vendors: [Vendor] { snapshot.vendors.map(\.vendor) }
 
+    private var exact: some View {
+        Text(Fmt.exact(snapshot.totals.total) + " tok").font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+    }
+
+    private var delta: some View {
+        DeltaChip(current: Double(snapshot.totals.total), previous: snapshot.previous.map { Double($0.total) }).fixedSize()
+    }
+
+    private var cost: some View {
+        Text("≈ " + Fmt.money(snapshot.totals.cost)).font(.mono(10.5, weight: .medium)).lineLimit(1).fixedSize()
+    }
+
     private func mini(_ label: String, _ value: String) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
             Text(label).font(.mono(9, weight: .medium)).kerning(1).foregroundStyle(.tertiary)
@@ -220,43 +269,36 @@ struct HeroCard: View {
 /// The Claude subscription: the 5-hour and weekly limit windows, and what the usage would cost on the API.
 struct PlanCard: View {
     let status: PlanStatus
+    var compact = false
     @Environment(\.openSettings) private var openSettings
+    @ViewState private var calibrating = false
 
     var body: some View {
         GlassCard(padding: 14, spacing: 10) {
             CardHeader(title: "Claude 套餐", subtitle: subtitle, symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
-                Button("设置…") {
-                    UserDefaults.standard.set(SettingsTab.general.rawValue, forKey: "settingsTab")
-                    openSettings()
+                HStack(spacing: 6) {
+                    Button("校准…") { calibrating = true }
+                        .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: status) }
+                    Button("设置…") {
+                        UserDefaults.standard.set(SettingsTab.general.rawValue, forKey: "settingsTab")
+                        openSettings()
+                    }
                 }
                 .buttonStyle(.glass).controlSize(.small)
             }
-            HStack(alignment: .top, spacing: 18) {
-                window(title: "5 小时窗口", w: status.session,
-                       empty: "当前没有进行中的窗口，下一条消息会开启新的 5 小时窗口", resetKnown: true)
-                Divider()
-                window(title: "本周", w: status.week,
-                       empty: "本周还没有用量", resetKnown: status.weekResetKnown)
-                Divider()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("本月价值").font(.mono(11, weight: .semibold))
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(status.multiple >= 1 ? String(format: "%.1f×", status.multiple) : "—")
-                            .font(.mono(24, weight: .semibold)).monospacedDigit()
-                        Text("订阅费").font(.mono(11)).foregroundStyle(.secondary)
-                    }
-                    Text("API 等价 " + Fmt.money(status.monthValue) + " ÷ 月费 " + Fmt.money(status.monthlyPrice, digits: 0))
-                        .font(.mono(10.5)).foregroundStyle(.secondary)
-                    if let hit = status.lastHit {
-                        Text("上次触顶 \(Fmt.stamp(hit.date)) · \(hit.label)")
-                            .font(.mono(10.5)).foregroundStyle(Palette.warning)
-                    }
-                }
-                .frame(minWidth: 180, alignment: .leading)
+            let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                                 : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
+            layout {
+                window(title: "5 小时窗口", w: status.session, resetKnown: true,
+                       idle: "没有进行中的窗口，下一条消息开启新的 5 小时")
+                if !compact { Divider() }
+                window(title: "本周", w: status.week, resetKnown: status.weekResetKnown, idle: "本周还没有用量")
+                if !compact { Divider() }
+                valueColumn
             }
             .fixedSize(horizontal: false, vertical: true)
-            Text("限额占比按上次触顶时的 API 等价用量估算；claude.ai 网页端与 App 的对话也计入同一限额，这里看不到。")
-                .font(.mono(10)).foregroundStyle(.tertiary)
+            Text("Anthropic 不公布限额的 token 数，占比按 API 等价用量推算。点「校准」填入 Claude 自己显示的百分比最准（Claude Code 里输入 /usage，或 claude.ai › 设置 › 用量）。网页端与 App 的对话也计入限额，这里看不到。")
+                .font(.mono(10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -264,45 +306,110 @@ struct PlanCard: View {
         status.plan.label + (status.detected ? "（自动检测）" : "") + " · 月费 " + Fmt.money(status.monthlyPrice, digits: 0)
     }
 
-    @ViewBuilder
-    private func window(title: String, w: PlanWindow?, empty: String, resetKnown: Bool) -> some View {
+    /// Same layout for every column: title and reset, big figure with its basis, meter, one line of detail.
+    private func column<Meter: View>(title: String, trailing: String?, big: String, basis: String,
+                                     @ViewBuilder meter: () -> Meter, left: String, right: String?) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(title).font(.mono(11, weight: .semibold))
-                Spacer()
-                if let w, let end = w.end, resetKnown {
-                    Text("重置 " + Self.resetText(end)).font(.mono(10.5)).foregroundStyle(.secondary)
-                } else if w != nil {
-                    Text("近 7 天 · 重置时间未知").font(.mono(10.5)).foregroundStyle(.secondary)
+                Text(title).font(.mono(11, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 6)
+                if let trailing {
+                    Text(trailing).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
-            if let w {
-                let share = w.share
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? Fmt.money(w.cost))
-                        .font(.mono(24, weight: .semibold)).monospacedDigit()
-                    Text(share == nil ? "API 等价" : "限额（估算）").font(.mono(11)).foregroundStyle(.secondary)
-                }
-                if let share {
-                    MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
-                } else if let end = w.end {
-                    // No calibration yet: show how far through the window we are instead.
-                    MeterBar(fraction: max(0, min(1, Date().timeIntervalSince(w.start) / end.timeIntervalSince(w.start))),
-                             color: Palette.accent.opacity(0.6))
-                }
-                Text("\(Fmt.tokens(w.tokens)) tok · \(w.requests) 次" + (share != nil ? " · " + Fmt.money(w.cost) : "")
-                     + (w.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? ""))
-                    .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
-            } else {
-                Text(empty).font(.mono(11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(big).font(.mono(26, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                Text(basis).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
+            meter().frame(height: 6)
+            HStack(spacing: 6) {
+                Text(left).lineLimit(1).minimumScaleFactor(0.75)
+                Spacer(minLength: 4)
+                if let right { Text(right).lineLimit(1).fixedSize() }
+            }
+            .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func window(title: String, w: PlanWindow?, resetKnown: Bool, idle: String) -> some View {
+        let share = w?.share
+        let reset: String? = if let end = w?.end, resetKnown { "重置 " + Self.resetText(end) } else if w != nil { "近 7 天" } else { nil }
+        let basis = w == nil ? "未开始" : (share == nil ? "未校准 · 点「校准」" : w!.source.label)
+        let detail = w.map { Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" } ?? idle
+        let remaining = w?.end.map { "剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) }
+        return column(title: title, trailing: reset, big: share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? "—%",
+                      basis: basis, meter: {
+            if let share {
+                MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
+            } else {
+                MeterBar(fraction: 0, color: Palette.accent)
+            }
+        }, left: detail, right: remaining)
+    }
+
+    private var valueColumn: some View {
+        column(title: "本月价值", trailing: status.lastHit.map { "触顶 " + Fmt.stamp($0.date) },
+               big: status.monthlyPrice > 0 ? String(format: status.multiple >= 1 ? "%.1f×" : "%.2f×", status.multiple) : "—",
+               basis: "订阅费",
+               meter: { MeterBar(fraction: min(1, status.multiple / 30), color: Palette.series(4)) },
+               left: "API 等价 " + Fmt.money(status.monthValue), right: "月费 " + Fmt.money(status.monthlyPrice, digits: 0))
+            .frame(maxWidth: compact ? .infinity : 240)
     }
 
     static func resetText(_ d: Date) -> String {
         Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
             : d.formatted(.dateTime.month(.defaultDigits).day().weekday(.abbreviated).hour().minute())
+    }
+}
+
+/// Enter the percentages Claude shows; the current windows' usage then gives the size of each limit.
+struct CalibrationPopover: View {
+    let status: PlanStatus
+    @Environment(UsageStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var session = ""
+    @ViewState private var week = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("按 Claude 显示的用量校准").font(.mono(12.5, weight: .semibold))
+            Text("在 Claude Code 里输入 /usage，或打开 claude.ai › 设置 › 用量，把当前的百分比填进来。")
+                .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("当前会话（5 小时）").font(.mono(11))
+                    field($session, enabled: status.session != nil)
+                }
+                GridRow {
+                    Text("本周（所有模型）").font(.mono(11))
+                    field($week, enabled: status.week != nil)
+                }
+            }
+            if status.session == nil {
+                Text("现在没有进行中的 5 小时窗口，发一条消息后再校准。").font(.mono(10)).foregroundStyle(.tertiary)
+            }
+            HStack {
+                Button("清除校准") { store.clearCalibration(); dismiss() }
+                Spacer()
+                Button("保存") {
+                    store.calibrate(sessionPercent: Double(session), weekPercent: Double(week))
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(Double(session) == nil && Double(week) == nil)
+            }
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
+    private func field(_ text: Binding<String>, enabled: Bool) -> some View {
+        HStack(spacing: 4) {
+            TextField("例如 42", text: text).frame(width: 70).multilineTextAlignment(.trailing)
+            Text("%").foregroundStyle(.secondary)
+        }
+        .disabled(!enabled)
     }
 }
 

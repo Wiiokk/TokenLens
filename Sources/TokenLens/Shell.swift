@@ -134,8 +134,8 @@ struct RootView: View {
             Button {
                 Task { await store.reload() }
             } label: {
+                // No spinner: reloads run every few seconds while an agent writes, and a looping animation keeps the GPU busy.
                 Label("刷新", systemImage: "arrow.clockwise")
-                    .symbolEffect(.rotate, options: .repeat(.continuous), isActive: store.isLoading)
             }
             .keyboardShortcut("r")
             .help("刷新（⌘R）")
@@ -189,7 +189,6 @@ struct SidebarToday: View {
                 AppIconView().frame(width: 18, height: 18)
                 Text("今天").font(.mono(11.5, weight: .semibold))
                 Spacer()
-                if store.isLoading { ProgressView().controlSize(.mini) }
             }
             Text(Fmt.tokens(t.total))
                 .font(.mono(20, weight: .semibold))
@@ -203,7 +202,8 @@ struct SidebarToday: View {
             .foregroundStyle(.secondary)
         }
         .padding(11)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
     }
 }
 

@@ -39,15 +39,27 @@ struct ClaudeState: Sendable {
     var pendingSummary: (date: Date, chars: Int)?
 }
 
-/// Claude Code's own cost figure next to ours, for the reconciliation card.
+/// Checks against Claude Code's own running totals (`cost-state`), one per conversation file.
+/// Continued sessions copy the history into a new file, so copies with identical totals count once.
 struct Reconciliation: Sendable {
+    /// One model's reported totals across the checked conversations.
+    struct ModelTotal: Sendable {
+        var tokens = [0, 0, 0, 0] // input, output, cacheRead, cacheWrite
+        var searches = 0
+        var reportedUSD = 0.0
+    }
+
     var sessions = 0
     var reportedUSD = 0.0
+    var reportedTokens = 0
+    /// Tokens of the responses written to the same files after each conversation started.
+    var loggedTokens = 0
+    var models: [String: ModelTotal] = [:]
     var hiddenTokens = 0
     var compactions = 0
     var estimated = 0
-    /// Sessions Claude Code reported a total for, so our side of the comparison covers the same ones.
-    var sessionIds: Set<String> = []
+    /// Share of Claude Code's tokens that appear as logged responses; the rest is rebuilt as hidden usage.
+    var coverage: Double { reportedTokens > 0 ? Double(loggedTokens) / Double(reportedTokens) : 0 }
 }
 
 struct SourceStatus: Sendable, Identifiable {
@@ -363,15 +375,22 @@ enum ClaudeParser {
             case .cost:
                 guard let at = st.lastTimestamp, let mu = obj["modelUsage"] as? [String: Any] else { continue }
                 var usage: [String: [Int]] = [:]
+                var searches: [String: Int] = [:]
+                var costs: [String: Double] = [:]
                 for (model, raw) in mu {
                     guard let u = raw as? [String: Any] else { continue }
                     usage[model] = [u["inputTokens"] as? Int ?? 0, u["outputTokens"] as? Int ?? 0,
                                     u["cacheReadInputTokens"] as? Int ?? 0, u["cacheCreationInputTokens"] as? Int ?? 0]
+                    searches[model] = u["webSearchRequests"] as? Int ?? 0
+                    costs[model] = u["costUSD"] as? Double ?? 0
                 }
                 let start = (obj["startTime"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? at
-                out.costStates.append(CostState(sessionId: sid, at: at, startTime: start,
-                                                totalUSD: obj["totalCostUSD"] as? Double ?? 0, usage: usage,
-                                                eventIndex: out.events.count))
+                var cs = CostState(sessionId: sid, at: at, startTime: start,
+                                   totalUSD: obj["totalCostUSD"] as? Double ?? 0, usage: usage,
+                                   eventIndex: out.events.count)
+                cs.searches = searches
+                cs.costUSD = costs
+                out.costStates.append(cs)
 
             case .compact:
                 guard let when, let meta = obj["compactMetadata"] as? [String: Any] else { continue }
@@ -487,7 +506,7 @@ enum HiddenUsage {
         var hidden: [(key: String, event: UsageEvent)] = []
         var rec = Reconciliation()
         var counted = Set<String>()
-        var reported: [String: Double] = [:]
+        var checked = Set<String>()
 
         for (path, file) in files where !path.contains("/subagents/") {
             // Side agents (web fetch etc.) log to <session>/subagents/*.jsonl and count toward the parent's totals.
@@ -499,8 +518,26 @@ enum HiddenUsage {
             var prev: [String: [Int]] = [:]
             var prevIndex = 0
             var prevAt = file.costStates.first?.startTime ?? .distantPast
+            if let last = file.costStates.last {
+                // Copies of a conversation carry the same totals; check each conversation once.
+                let fingerprint = "\(last.startTime.timeIntervalSince1970)|\(last.usage.values.map { $0.reduce(0, +) }.reduce(0, +))"
+                if checked.insert(fingerprint).inserted {
+                    rec.sessions += 1
+                    rec.reportedUSD += last.totalUSD
+                    for (model, v) in last.usage {
+                        var m = rec.models[model] ?? Reconciliation.ModelTotal()
+                        for i in 0..<4 { m.tokens[i] += v[i] }
+                        m.searches += last.searches[model] ?? 0
+                        m.reportedUSD += last.costUSD[model] ?? 0
+                        rec.models[model] = m
+                        rec.reportedTokens += v.reduce(0, +)
+                    }
+                    // Replayed history keeps its original timestamps, before this conversation's start.
+                    let own = file.events[..<last.eventIndex].map(\.event) + side.filter { $0.date <= last.at }
+                    rec.loggedTokens += own.filter { $0.date >= last.startTime.addingTimeInterval(-1) }.reduce(0) { $0 + $1.total }
+                }
+            }
             for cs in file.costStates {
-                reported[cs.sessionId] = cs.totalUSD
                 let reset = cs.usage.contains { model, v in zip(v, prev[model] ?? [0, 0, 0, 0]).contains { $0 < $1 } }
                 if reset { prev = [:] }
                 let main = file.events[min(prevIndex, cs.eventIndex)..<cs.eventIndex].map(\.event)
@@ -546,9 +583,6 @@ enum HiddenUsage {
                 hidden.append(("est|\(c.id)", estimate(c, project: project, model: model)))
             }
         }
-        rec.sessions = reported.count
-        rec.sessionIds = Set(reported.keys)
-        rec.reportedUSD = reported.values.reduce(0, +)
         rec.compactions = Set(files.values.flatMap { $0.compactions.map(\.id) }).count
         rec.estimated = Set(hidden.filter { $0.event.kind == .compactionEstimate }.map(\.key)).count
         // A compaction estimated in one file but reconciled in another (a continued session) is not an estimate.

@@ -269,7 +269,7 @@ struct SourceCard: View {
     private func value(_ s: String) -> some View { Text(s).font(.mono(11.5).monospacedDigit()) }
 }
 
-/// Claude Code's own running cost next to ours for the same sessions; a big gap means usage we can't see.
+/// Two checks against Claude Code's own running totals: do our logs see its tokens, and do our prices give its cost.
 struct ReconcileCard: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -277,38 +277,45 @@ struct ReconcileCard: View {
     var body: some View {
         let r = store.reconciliation
         let reported = settings.priceBook.convert(r.reportedUSD, from: .usd)
-        let ours = store.reconciledCost
+        let ours = store.repricedCost
         let diff = reported > 0 ? (ours - reported) / reported : 0
         GlassCard {
-            CardHeader(title: "Claude Code 对账", subtitle: "与 Claude Code 自报的累计费用比较", symbol: "checklist")
+            CardHeader(title: "Claude Code 对账", subtitle: "与 Claude Code 自己记录的累计用量核对", symbol: "checklist")
             if r.sessions == 0 {
-                Text("记录里还没有 Claude Code 的累计费用（cost-state）。").font(.mono(11.5)).foregroundStyle(.secondary)
+                Text("记录里还没有 Claude Code 的累计用量（cost-state）。").font(.mono(11.5)).foregroundStyle(.secondary)
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
-                    row("Claude Code 自报", Fmt.money(reported))
-                    row("Token Lens 估算", Fmt.money(ours))
+                    row("核对会话", "\(r.sessions) 个")
+                    row("自报 token", Fmt.tokens(r.reportedTokens))
                     GridRow {
-                        label("差异")
-                        Text((diff >= 0 ? "+" : "") + Fmt.percent(diff))
-                            .font(.mono(11.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(abs(diff) < 0.05 ? Color(hex: 0x0ca30c) : Palette.warning)
+                        label("响应记录覆盖")
+                        verdict(Fmt.percent(min(r.coverage, 1), digits: 2), ok: r.coverage > 0.97)
                     }
+                    row("补回压缩与后台", Fmt.tokens(r.hiddenTokens) + " · \(r.compactions) 次压缩" + (r.estimated > 0 ? "（\(r.estimated) 次估算）" : ""))
                     Divider().gridCellColumns(2)
-                    row("覆盖会话", "\(r.sessions)")
-                    row("补回的隐藏用量", Fmt.tokens(r.hiddenTokens) + " tok")
-                    row("会话压缩", "\(r.compactions) 次" + (r.estimated > 0 ? "（\(r.estimated) 次估算）" : ""))
+                    row("Claude Code 自报费用", Fmt.money(reported))
+                    row("按 Token Lens 价格表", Fmt.money(ours))
+                    GridRow {
+                        label("价格差异")
+                        verdict((diff >= 0 ? "+" : "") + Fmt.percent(diff, digits: 2), ok: abs(diff) < 0.01)
+                    }
                 }
-                Text("只比较带累计费用的会话（全部时间）；差异主要来自价格表与 Claude Code 内置价格的不同。")
+                Text("token：响应记录加上补回的压缩与后台用量，与 Claude Code 自己的累计一致。费用：用同一批 token 按价格表重新计价，与 Claude Code 内置价格比较。续接或分叉的会话会复制历史，只算一次。")
                     .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func row(_ l: String, _ v: String) -> some View {
-        GridRow { label(l); Text(v).font(.mono(11.5).monospacedDigit()) }
+    private func verdict(_ text: String, ok: Bool) -> some View {
+        Text(text).font(.mono(11.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(ok ? Color(hex: 0x0ca30c) : Palette.warning)
     }
 
-    private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary) }
+    private func row(_ l: String, _ v: String) -> some View {
+        GridRow { label(l); Text(v).font(.mono(11.5).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8) }
+    }
+
+    private func label(_ s: String) -> some View { Text(s).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1) }
 }
 
 struct DeepSeekCard: View {
@@ -357,6 +364,12 @@ struct DeepSeekCard: View {
                 }
                 .buttonStyle(.glass).controlSize(.small)
             }
+        }
+        .task {
+            guard settings.hasDeepSeekKey, settings.deepSeekBalance == nil, !loading else { return }
+            loading = true
+            await settings.refreshDeepSeekBalance()
+            loading = false
         }
     }
 }

@@ -57,6 +57,10 @@ final class AppSettings {
     var planOverride: ClaudePlan { didSet { save("planOverride", planOverride.rawValue) } }
     /// What the user actually pays per month in USD; 0 uses the plan's list price.
     var planPriceUSD: Double { didSet { save("planPriceUSD", planPriceUSD) } }
+    /// Limits derived from a percentage the user read off Claude's own usage page: API-equivalent USD per window.
+    var planCapSessionUSD: Double { didSet { save("planCapSessionUSD", planCapSessionUSD) } }
+    var planCapWeekUSD: Double { didSet { save("planCapWeekUSD", planCapWeekUSD) } }
+    var planCalibratedAt: Date? { didSet { save("planCalibratedAt", planCalibratedAt) } }
     var harnessPath: String { didSet { save("harnessPath", harnessPath) } }
 
     var rules: [PriceRule] { didSet { saveRules() } }
@@ -98,6 +102,9 @@ final class AppSettings {
         harnessEnabled = d.object(forKey: "harnessEnabled") as? Bool ?? true
         planOverride = ClaudePlan(rawValue: d.string(forKey: "planOverride") ?? "") ?? .auto
         planPriceUSD = d.object(forKey: "planPriceUSD") as? Double ?? 0
+        planCapSessionUSD = d.object(forKey: "planCapSessionUSD") as? Double ?? 0
+        planCapWeekUSD = d.object(forKey: "planCapWeekUSD") as? Double ?? 0
+        planCalibratedAt = d.object(forKey: "planCalibratedAt") as? Date
         harnessPath = d.string(forKey: "harnessPath") ?? Self.home + "/.dsh"
         if let data = d.data(forKey: "rules"), let saved = try? JSONDecoder().decode([PriceRule].self, from: data) {
             rules = Pricing.migrate(saved)
@@ -184,7 +191,10 @@ final class AppSettings {
     // MARK: DeepSeek balance
 
     /// Stored, so views update the moment a key is saved or removed (a Keychain read is not observable).
-    private(set) var hasDeepSeekKey = Keychain.read("deepseek-api-key") != nil
+    /// Checked without reading the secret, so launching (or the --dump self-test) never triggers a Keychain prompt.
+    private(set) var hasDeepSeekKey = Keychain.exists("deepseek-api-key")
+    /// Read once when the balance is first needed; ad-hoc signed builds are asked for access once per build.
+    @ObservationIgnored private var cachedKey: String?
 
     /// Saves or (empty input) removes the key; returns a message for the settings form.
     @discardableResult
@@ -195,17 +205,21 @@ final class AppSettings {
         if trimmed.isEmpty {
             Keychain.delete("deepseek-api-key")
             hasDeepSeekKey = false
+            cachedKey = nil
             return "已清除"
         }
         guard trimmed.hasPrefix("sk-") else { return "格式不对：DeepSeek 的 API Key 以 sk- 开头" }
         let status = Keychain.write("deepseek-api-key", trimmed)
-        hasDeepSeekKey = Keychain.read("deepseek-api-key") == trimmed
+        hasDeepSeekKey = Keychain.exists("deepseek-api-key")
+        cachedKey = hasDeepSeekKey ? trimmed : nil
         if hasDeepSeekKey { return "已保存到钥匙串" }
         return "保存失败：" + Keychain.message(status)
     }
 
     func refreshDeepSeekBalance() async {
-        guard let key = Keychain.read("deepseek-api-key") else { return }
+        guard hasDeepSeekKey else { return }
+        if cachedKey == nil { cachedKey = Keychain.read("deepseek-api-key") }
+        guard let key = cachedKey else { return }
         var request = URLRequest(url: URL(string: "https://api.deepseek.com/user/balance")!)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -277,6 +291,15 @@ enum Keychain {
             status = SecItemAdd(add as CFDictionary, nil)
         }
         return status
+    }
+
+    /// Attributes only: no secret is decrypted, so macOS doesn't ask for the keychain password.
+    static func exists(_ account: String) -> Bool {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account, kSecReturnAttributes as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var item: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
     }
 
     static func message(_ status: OSStatus) -> String {

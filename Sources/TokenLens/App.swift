@@ -9,11 +9,35 @@ struct Entry {
             MainActor.assumeIsolated { IconRenderer.render(to: URL(fileURLWithPath: args[i + 1])) }
             return
         }
+        if let i = args.firstIndex(of: "--render-panel"), i + 1 < args.count {
+            MainActor.assumeIsolated { renderPanel(to: URL(fileURLWithPath: args[i + 1])) }
+            return
+        }
         if args.contains("--dump") {
             MainActor.assumeIsolated { dump() }
             return
         }
         TokenLensApp.main()
+    }
+
+    /// Renders the menu bar popover to a PNG with live data, for checking its layout without clicking the menu bar.
+    @MainActor static func renderPanel(to url: URL) {
+        let settings = AppSettings()
+        let store = UsageStore(settings: settings)
+        let deadline = Date().addingTimeInterval(30)
+        while !store.hasLoaded && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        for scheme in [ColorScheme.dark, .light] {
+            let view = MenuBarPanel().environment(store).environment(settings)
+                .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { continue }
+            let out = url.deletingPathExtension().appendingPathExtension(scheme == .dark ? "dark.png" : "light.png")
+            try? png.write(to: out)
+            print("wrote \(out.path)")
+        }
     }
 
     /// Prints this month's totals per model, for checking the parsers without the UI.
@@ -40,7 +64,19 @@ struct Entry {
         print("month total=\(snap.totals.total) cost=\(Fmt.money(snap.totals.cost)) saved=\(Fmt.money(snap.totals.saved)) unpriced=\(snap.totals.unpriced) avgCtx=\(snap.totals.avgPrompt) p95=\(snap.p95Prompt) feed=\(snap.feed.count) build=\(Int(Date().timeIntervalSince(start) * 1000))ms")
         let t = snap.totals
         print("hidden=\(t.hiddenTokens) hiddenCost=\(Fmt.money(t.hiddenCost)) compactions=\(t.compactions) estimated=\(t.estimatedTokens) thinking=\(t.thinking) webCalls=\(t.webCalls) avgLatency=\(String(format: "%.1f", t.avgLatency))s speed=\(Int(t.outputSpeed))tok/s errors=\(result.errors.count)")
-        print("reconciliation: \(result.reconciliation.sessions) sessions, reported $\(result.reconciliation.reportedUSD)")
+        let r = result.reconciliation
+        print("reconciliation: \(r.sessions) conversations, reported $\(String(format: "%.2f", r.reportedUSD)) tokens \(r.reportedTokens) coverage \(String(format: "%.4f", r.coverage))")
+        var repriced = 0.0
+        for (m, t) in r.models {
+            var e = UsageEvent(date: .now, sessionId: "", project: "", model: m, vendor: .anthropic, client: .claudeCode,
+                               input: t.tokens[0], output: t.tokens[1], write5m: 0, write1h: t.tokens[3],
+                               cacheRead: t.tokens[2], fast: false)
+            e.searches = t.searches
+            let ours = (book.cost(e) ?? 0) / book.usdToCny
+            repriced += ours
+            print("  \(m) reported=$\(String(format: "%.2f", t.reportedUSD)) repriced=$\(String(format: "%.2f", ours))")
+        }
+        print("  repriced total $\(String(format: "%.2f", repriced))")
         let plan = UsageStore.planStatus(events: result.events, costs: result.events.map { book.cost($0) }, hits: result.limitHits,
                                          plan: result.plan, detected: true, priceUSD: 0, book: book, now: .now)
         print("plan=\(plan.plan) hits=\(result.limitHits.map { "\($0.type)@\($0.date) reset \($0.resetsAt)" }) monthValue=\(Fmt.money(plan.monthValue)) x\(String(format: "%.1f", plan.multiple))")
@@ -110,116 +146,238 @@ struct PageCommands: Commands {
     }
 }
 
+/// The menu bar popover: a compact console. Everything is read-only information; actions live in one menu.
 struct MenuBarPanel: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            todayBlock
+            vendorBar
+            if store.plan.active { planBlock }
+            liveBlock
+            weekBlock
+            monthBlock
+        }
+        .padding(14)
+        .frame(width: 340)
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        let age = store.pulse.last.map { Date().timeIntervalSince($0.date) } ?? .infinity
+        return HStack(spacing: 7) {
+            AppIconView().frame(width: 18, height: 18)
+            Text("Token Lens").font(.mono(12.5, weight: .semibold))
+            StatusDot(active: age < 120)
+            Text(age < 120 ? "LIVE" : "IDLE").font(.mono(9, weight: .bold)).kerning(1.2)
+                .foregroundStyle(age < 120 ? Color(hex: 0x0ca30c) : .secondary)
+            Spacer()
+            if let u = store.lastUpdated {
+                Text(u.formatted(date: .omitted, time: .shortened)).font(.mono(10)).foregroundStyle(.tertiary)
+            }
+            Menu {
+                Button("打开 Token Lens") { open() }.keyboardShortcut("o")
+                Button("立即刷新") { Task { await store.reload() } }.keyboardShortcut("r")
+                Button("设置…") { NSApp.activate(); openSettings() }.keyboardShortcut(",")
+                Divider()
+                Button("退出 Token Lens") { NSApp.terminate(nil) }.keyboardShortcut("q")
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.system(size: 14))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("打开、刷新、设置、退出")
+        }
+    }
+
+    // MARK: Today
+
+    private var todayBlock: some View {
         let t = store.today
         let (number, unit) = Fmt.compactParts(Double(t.total))
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                AppIconView().frame(width: 20, height: 20)
-                Text("今天").font(.mono(13, weight: .semibold))
-                Spacer()
-                if let u = store.lastUpdated {
-                    Text("更新于 " + u.formatted(date: .omitted, time: .shortened)).font(.mono(10.5)).foregroundStyle(.secondary)
+        let yesterday = store.lastWeek.dropLast().last?.totals.total
+        return HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("TODAY").font(.mono(9, weight: .bold)).kerning(1.4).foregroundStyle(Palette.accent)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(number).font(.mono(34, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    Text(unit.isEmpty ? "tok" : unit).font(.mono(15, weight: .medium)).foregroundStyle(.secondary)
+                }
+                // A whole day vs part of today reads as a drop every morning; show yesterday's total instead.
+                if let y = yesterday, y > 0 {
+                    Text("昨天 " + Fmt.tokens(y) + " · " + Fmt.money(store.lastWeek.dropLast().last?.cost ?? 0))
+                        .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(number).font(.mono(36, weight: .semibold))
-                    .contentTransition(.numericText(value: Double(t.total)))
-                Text(unit.isEmpty ? "tokens" : unit).font(.mono(16, weight: .medium)).foregroundStyle(.secondary)
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("≈ " + Fmt.money(t.cost)).font(.mono(13, weight: .semibold).monospacedDigit())
-                    Text("\(t.requests) 次 · 命中 " + Fmt.percent(t.hitRate, digits: 0)).font(.mono(10.5)).foregroundStyle(.secondary)
-                }
+            Spacer(minLength: 8)
+            Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 3) {
+                stat("费用", Fmt.money(t.cost))
+                stat("请求", "\(t.requests) 次")
+                stat("命中", Fmt.percent(t.hitRate, digits: 0))
+                stat("节省", Fmt.money(t.saved))
             }
-
-            if store.plan.active {
-                let p = store.plan
-                HStack(spacing: 10) {
-                    if let w = p.session, let end = w.end {
-                        Label("5h 剩 " + Fmt.shortDuration(max(0, end.timeIntervalSinceNow)) + (w.share.map { " · " + Fmt.percent(min($0, 9.99), digits: 0) } ?? ""),
-                              systemImage: "timer")
-                    } else {
-                        Label("5h 窗口未开始", systemImage: "timer")
-                    }
-                    Spacer()
-                    if let w = p.week {
-                        Text("本周 " + (w.share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? Fmt.money(w.cost)))
-                    }
-                }
-                .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
-            }
-
-            if settings.monthlyBudget > 0 {
-                let frac = store.month.spent / settings.monthlyBudget
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("本月预算").font(.mono(10.5)).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Fmt.money(store.month.spent)) / \(Fmt.money(settings.monthlyBudget, digits: 0))")
-                            .font(.mono(10.5).monospacedDigit())
-                    }
-                    MeterBar(fraction: frac, color: frac >= 1 ? Palette.critical : (frac >= 0.8 ? Palette.warning : Palette.accent))
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("近 7 天").font(.mono(10.5)).foregroundStyle(.secondary)
-                Chart(store.lastWeek) { b in
-                    ForEach(Vendor.allCases) { v in
-                        if let tokens = b.tokensByVendor[v], tokens > 0 {
-                            BarMark(x: .value("日", b.date, unit: .day), y: .value("Token", tokens), width: .ratio(0.55))
-                                .foregroundStyle(by: .value("来源", v.label))
-                                .cornerRadius(2)
-                        }
-                    }
-                }
-                .chartForegroundStyleScale(domain: Vendor.allCases.map(\.label), range: Vendor.allCases.map(\.color))
-                .chartLegend(.hidden)
-                .chartYAxis(.hidden)
-                .chartXAxis {
-                    AxisMarks(values: .stride(by: .day)) { _ in
-                        AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
-                    }
-                }
-                .frame(height: 64)
-                LegendRow(items: store.presentVendors.map { ($0.label, $0.color) })
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    openWindow(id: "dashboard")
-                    NSApp.activate()
-                } label: {
-                    Label("打开 Token Lens", systemImage: "macwindow").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-
-                Button {
-                    Task { await store.reload() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .symbolEffect(.rotate, options: .repeat(.continuous), isActive: store.isLoading)
-                }
-                .buttonStyle(.glass)
-                .help("刷新")
-
-                SettingsLink { Image(systemName: "gearshape") }
-                    .buttonStyle(.glass)
-                    .help("设置")
-
-                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                    .buttonStyle(.glass)
-                    .help("退出")
-            }
-            .controlSize(.large)
         }
-        .padding(16)
-        .frame(width: 310)
+    }
+
+    private func stat(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).font(.mono(10)).foregroundStyle(.tertiary)
+            Text(value).font(.mono(11.5, weight: .semibold)).monospacedDigit().lineLimit(1)
+        }
+    }
+
+    /// Today's tokens split by vendor as one bar, with a legend underneath.
+    private var vendorBar: some View {
+        let today = store.lastWeek.last
+        let parts = Vendor.allCases.compactMap { v -> (Vendor, Int)? in
+            let n = today?.tokensByVendor[v] ?? 0
+            return n > 0 ? (v, n) : nil
+        }
+        let total = max(1, parts.reduce(0) { $0 + $1.1 })
+        return VStack(alignment: .leading, spacing: 5) {
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    ForEach(parts, id: \.0) { v, n in
+                        RoundedRectangle(cornerRadius: 2).fill(v.color)
+                            .frame(width: max(3, (geo.size.width - CGFloat(parts.count - 1) * 2) * Double(n) / Double(total)))
+                    }
+                    if parts.isEmpty { RoundedRectangle(cornerRadius: 2).fill(Color.primary.opacity(0.08)) }
+                }
+            }
+            .frame(height: 6)
+            HStack(spacing: 10) {
+                ForEach(parts, id: \.0) { v, n in
+                    HStack(spacing: 4) {
+                        Swatch(color: v.color, size: 6)
+                        Text(v.label).foregroundStyle(.secondary)
+                        Text(Fmt.tokens(n)).fontWeight(.medium)
+                        Text(Fmt.money(today?.costByVendor[v] ?? 0)).foregroundStyle(.tertiary)
+                    }
+                    .lineLimit(1)
+                }
+            }
+            .font(.mono(10).monospacedDigit())
+        }
+    }
+
+    // MARK: Plan
+
+    private var planBlock: some View {
+        let p = store.plan
+        return VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("CLAUDE " + p.plan.label.uppercased(), trailing: p.multiple >= 1 ? String(format: "本月 %.1f× 订阅费", p.multiple) : nil)
+            HStack(spacing: 12) {
+                gauge("5 小时", p.session, idle: "未开始")
+                gauge("本周", p.week, idle: "无用量")
+            }
+        }
+    }
+
+    private func gauge(_ title: String, _ w: PlanWindow?, idle: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.mono(10)).foregroundStyle(.secondary)
+                Spacer()
+                Text(w?.share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? (w == nil ? idle : "—%"))
+                    .font(.mono(15, weight: .semibold)).monospacedDigit()
+            }
+            let share = w?.share ?? 0
+            MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
+            Text(w.map { Fmt.money($0.cost) + ($0.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? "") } ?? " ")
+                .font(.mono(9.5).monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Live
+
+    private var liveBlock: some View {
+        let p = store.pulse
+        let age = p.last.map { Date().timeIntervalSince($0.date) } ?? .infinity
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("速率").font(.mono(10)).foregroundStyle(.tertiary)
+                Text(Fmt.tokens(p.ratePerMinute) + "/min").font(.mono(12, weight: .semibold)).monospacedDigit()
+            }
+            Sparkline(values: p.perMinute).frame(height: 24)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(p.last?.model ?? "暂无请求").font(.mono(10.5, weight: .medium)).lineLimit(1)
+                Text((p.last == nil ? "" : LiveStrip.ago(age) + " · ") + "\(p.requestsLastHour) 次/时")
+                    .font(.mono(10)).foregroundStyle(.tertiary).lineLimit(1)
+            }
+            .fixedSize()
+        }
+        .padding(9)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    // MARK: Week & month
+
+    private var weekBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("近 7 天", trailing: Fmt.tokens(store.lastWeek.reduce(0) { $0 + $1.tokens }) + " · "
+                         + Fmt.money(store.lastWeek.reduce(0) { $0 + $1.cost }))
+            Chart(store.lastWeek) { b in
+                ForEach(Vendor.allCases) { v in
+                    if let tokens = b.tokensByVendor[v], tokens > 0 {
+                        BarMark(x: .value("日", b.date, unit: .day), y: .value("Token", tokens), width: .ratio(0.55))
+                            .foregroundStyle(by: .value("来源", v.label))
+                            .cornerRadius(2)
+                    }
+                }
+            }
+            .chartForegroundStyleScale(domain: Vendor.allCases.map(\.label), range: Vendor.allCases.map(\.color))
+            .chartLegend(.hidden)
+            .chartYAxis(.hidden)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day)) { _ in
+                    AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true).font(.mono(9))
+                }
+            }
+            .frame(height: 58)
+        }
+    }
+
+    private var monthBlock: some View {
+        let m = store.month
+        let budget = settings.monthlyBudget
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("本月").font(.mono(10)).foregroundStyle(.tertiary)
+                Text(Fmt.money(m.spent)).font(.mono(12, weight: .semibold)).monospacedDigit()
+                if budget > 0 {
+                    Text("/ " + Fmt.money(budget, digits: 0)).font(.mono(10.5)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("月底预计 " + Fmt.money(m.forecast)).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if budget > 0 {
+                let f = m.spent / budget
+                MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
+            }
+            if store.plan.active {
+                Text("费用为 API 等价价格；订阅套餐按限额计，不按 token 收费。").font(.mono(9.5)).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func sectionTitle(_ title: String, trailing: String?) -> some View {
+        HStack {
+            Text(title).font(.mono(9.5, weight: .bold)).kerning(1.1).foregroundStyle(.secondary)
+            Spacer()
+            if let trailing { Text(trailing).font(.mono(10).monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1) }
+        }
+    }
+
+    private func open() {
+        openWindow(id: "dashboard")
+        NSApp.activate()
     }
 }

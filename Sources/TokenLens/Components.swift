@@ -191,9 +191,10 @@ struct ReadoutRow: View {
     var body: some View {
         HStack(spacing: 6) {
             if let color { Swatch(color: color, size: 7) } else { Color.clear.frame(width: 7, height: 7) }
-            Text(key).font(.mono(11)).foregroundStyle(.secondary)
+            Text(key).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
             DottedLeader()
             Text(value).font(.mono(12, weight: .semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(2)
             if let note {
                 Text(note).font(.mono(10)).foregroundStyle(.tertiary).frame(width: 74, alignment: .trailing).lineLimit(1)
             }
@@ -408,6 +409,7 @@ struct SummaryStrip: View {
                         Text(item.label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1)
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
                             Text(item.value).font(.mono(13, weight: .semibold)).monospacedDigit().lineLimit(1)
+                                .minimumScaleFactor(0.7)
                             if let note = item.note {
                                 Text(note).font(.mono(10)).foregroundStyle(.tertiary).lineLimit(1)
                             }
@@ -593,5 +595,48 @@ enum IconRenderer {
                 try? png.write(to: dir.appending(path: "icon_\(name).png"))
             }
         }
+    }
+}
+
+/// Lays items out left to right and wraps to a new line when the row is full (legends, tag lists).
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 10
+    var lineSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map { $0.width }.max() ?? 0
+        let height = rows.reduce(0) { $0 + $1.height } + lineSpacing * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: min(width, proposal.width ?? width), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for i in row.items {
+                let size = subviews[i].sizeThatFits(.unspecified)
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: .unspecified)
+                x += size.width + spacing
+            }
+            y += row.height + lineSpacing
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [(items: [Int], width: CGFloat, height: CGFloat)] {
+        var rows: [(items: [Int], width: CGFloat, height: CGFloat)] = []
+        var current: (items: [Int], width: CGFloat, height: CGFloat) = ([], 0, 0)
+        for i in subviews.indices {
+            let size = subviews[i].sizeThatFits(.unspecified)
+            let needed = current.items.isEmpty ? size.width : current.width + spacing + size.width
+            if needed > width, !current.items.isEmpty {
+                rows.append(current)
+                current = ([i], size.width, size.height)
+            } else {
+                current = (current.items + [i], needed, max(current.height, size.height))
+            }
+        }
+        if !current.items.isEmpty { rows.append(current) }
+        return rows
     }
 }

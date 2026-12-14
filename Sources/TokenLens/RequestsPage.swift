@@ -67,7 +67,7 @@ struct RequestsPage: View {
 
     static func money(_ cost: Double?) -> String {
         guard let cost else { return "未定价" }
-        return Fmt.money(cost, digits: cost < 1 ? 4 : 2)
+        return Fmt.money(cost, digits: cost < 0.1 ? 4 : (cost < 10 ? 3 : 2))
     }
 
     private var filtered: [FeedItem] {
