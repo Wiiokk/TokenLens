@@ -14,7 +14,7 @@ struct TrendsPage: View {
         let s = store.snapshot
         ScrollView {
             LazyVStack(spacing: 10) {
-                SummaryStrip(items: summary(s))
+                SummaryStrip(items: summary(s)).pageArrival(.heading)
 
                 GlassCard(spacing: 12) {
                     HStack {
@@ -53,6 +53,7 @@ struct TrendsPage: View {
                         StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 190)
                     }
                 }
+                .pageArrival()
 
                 HStack(spacing: 10) {
                     CumulativeCard(title: "累计 Token", color: Palette.accent, snapshot: s, value: { Double($0.tokens) },

@@ -72,6 +72,7 @@ struct BudgetPage: View {
                     .frame(width: 300)
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                .pageArrival()
 
                 GlassCard {
                     CardHeader(title: "累计花费", subtitle: budget > 0 ? "蓝线为已计金额，灰线为预算均匀消耗节奏" : "蓝线为已计金额",
@@ -160,7 +161,7 @@ struct SourcesPage: View {
         let flagged = store.snapshot.models.filter { $0.totals.unpriced > 0 || estimateNote($0) != nil }
         ScrollView {
             VStack(spacing: 12) {
-                ScanStatusCard()
+                ScanStatusCard().pageArrival(.heading)
                 if store.executionGeneration >= 0 {
                     ExecutionCoverageCard(snapshot: store.execution)
                 }

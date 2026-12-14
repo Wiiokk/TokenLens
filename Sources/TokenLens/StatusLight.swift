@@ -24,6 +24,11 @@ struct StatusDot: View {
         return (0..<liveWindow).contains(date.timeIntervalSince(last))
     }
 
+    static func refreshDates(last: Date?, presentedAt: Date) -> [Date] {
+        guard let last else { return [presentedAt] }
+        return [presentedAt] + [last, last.addingTimeInterval(liveWindow)].filter { $0 > presentedAt }
+    }
+
     var body: some View {
         let tint = boosted ? BoostStyle.amber.opacity(active ? 1 : 0.7)
                            : (active ? Color(hex: 0x0CA30C) : Palette.other)

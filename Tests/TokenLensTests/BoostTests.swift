@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import TokenLens
 
@@ -299,12 +300,53 @@ struct BoostTests {
         let series = CumulativeSeries([first, Bucket(date: start.addingTimeInterval(3600)), last])
         #expect(series.points.map(\.total) == [70, 70, 210])
         #expect(series.points.map(\.added) == [70, 0, 140])
+        #expect(series.points.map(\.totalRequests) == [1, 1, 2])
+        #expect(series.points.map(\.requests) == [1, 0, 1])
+        #expect(series.maximum(for: .cumulative) == 210 && series.maximum(for: .interval) == 140)
+        #expect(series.points[1].tokens(for: .cumulative) == 70 && series.points[1].tokens(for: .interval) == 0)
+        #expect(series.adjacent(to: nil, forward: false) == 2 && series.adjacent(to: nil, forward: true) == 0)
+        #expect(series.adjacent(to: 0, forward: false) == 0 && series.adjacent(to: 2, forward: true) == 2)
+        #expect(series.adjacent(to: 1, forward: true) == 2 && series.adjacent(to: 1, forward: false) == 0)
         #expect(series.points.last?.accumulated.unpriced == 1)
         #expect(series.index(at: 0, width: 300) == 0 && series.index(at: 99, width: 300) == 0)
         #expect(series.index(at: 100, width: 300) == 1 && series.index(at: 300, width: 300) == 2)
         #expect(series.index(at: -1, width: 300) == nil && series.index(at: 1, width: 0) == nil)
         #expect(CumulativeSeries([]).index(at: 0, width: 200) == nil)
+        #expect(CumulativeSeries([]).adjacent(to: nil, forward: true) == nil)
+        #expect(CumulativeSeries([]).maximum(for: .interval) == 0)
         let days = (0..<11).map { Bucket(date: start.addingTimeInterval(Double($0) * 86400)) }
         #expect(CumulativeSeries(days).axisTicks == [0.5, 3.5, 6.5, 10.5])
+    }
+
+    @MainActor @Test func intervalViewDrawsSeparateBarsForActiveHours() throws {
+        let buckets = (0..<8).map { index in
+            var bucket = Bucket(date: start.addingTimeInterval(Double(index) * 3_600))
+            if index % 2 == 1 {
+                bucket.add(row("hour-\(index)"), cost: .complete(0.1), saved: 0, light: true)
+            }
+            return bucket
+        }
+        let series = CumulativeSeries(buckets)
+        func greenRuns(_ mode: UsageChartMode) throws -> Int {
+            let chart = CumulativeChart(series: series, mode: mode, hourly: true,
+                                        tone: Color(red: 0, green: 0.84, blue: 0.1))
+                .frame(width: 320, height: 128)
+                .background(.white)
+                .environment(\.colorScheme, .light)
+            let renderer = ImageRenderer(content: chart)
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            var runs = 0, inside = false
+            for x in 0..<bitmap.pixelsWide {
+                let rgb = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+                let green = rgb.map { $0.greenComponent > 0.6 && $0.redComponent < 0.2 } ?? false
+                if green && !inside { runs += 1 }
+                inside = green
+            }
+            return runs
+        }
+        let bars = try greenRuns(.interval)
+        let line = try greenRuns(.cumulative)
+        #expect(bars == 4)
+        #expect(line < 4)
     }
 }

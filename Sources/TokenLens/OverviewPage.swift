@@ -163,6 +163,8 @@ struct LiveReading {
 
 struct RateDirectionMark: View {
     let direction: Pulse.RateDirection
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
 
     private var display: (symbol: String, color: Color, label: String) {
         switch direction {
@@ -172,13 +174,40 @@ struct RateDirectionMark: View {
         }
     }
 
+    static func bounce(for direction: Pulse.RateDirection) -> some Keyframes<CGFloat> {
+        KeyframeTrack(\CGFloat.self) {
+            MoveKeyframe(CGFloat.zero)
+            if direction == .steady {
+                MoveKeyframe(CGFloat.zero)
+            } else {
+                CubicKeyframe(CGFloat(direction == .rising ? -3 : 3), duration: 0.11, endVelocity: 0)
+                SpringKeyframe(0, duration: 0.34, spring: .bouncy(duration: 0.32, extraBounce: 0.13))
+                MoveKeyframe(0)
+            }
+        }
+    }
+
     var body: some View {
-        Image(systemName: display.symbol)
+        let glyph = Image(systemName: display.symbol)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(display.color)
-            .frame(width: 12)
-            .accessibilityLabel(display.label)
-            .help(display.label)
+            .contentTransition(.identity)
+        Group {
+            if disabled || reduced || ProcessInfo.processInfo.isLowPowerModeEnabled {
+                glyph
+            } else {
+                // Only the direction is a trigger. A new rate with the same trend stays still.
+                glyph.keyframeAnimator(initialValue: CGFloat.zero, trigger: direction) { image, travel in
+                    image.offset(y: direction == .steady ? 0 : min(3, max(-3, travel)))
+                } keyframes: { _ in
+                    Self.bounce(for: direction)
+                }
+            }
+        }
+        .frame(width: 14, height: 18)
+        .clipped()
+        .accessibilityLabel(display.label)
+        .help(display.label)
     }
 }
 
@@ -202,7 +231,7 @@ struct LiveStrip: View {
                     // Keep the status lamp, menu hit regions and pinned header at a constant height.
                     ZStack(alignment: .leading) {
                         if on {
-                            BoostStrip().transition(.identity)
+                            BoostStrip().environment(\.motionDisabled, true).transition(.identity)
                         } else {
                             ViewThatFits(in: .horizontal) {
                                 metrics(chartWidth: 76, showToday: true)
@@ -216,7 +245,6 @@ struct LiveStrip: View {
             }.frame(height: 34)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .environment(\.motionDisabled, true)
         .background {
             // File monitoring is independent of the strip’s appearance.
             if on { BoostVisibility(monitor: store.boost) }
@@ -227,7 +255,7 @@ struct LiveStrip: View {
                 .opacity(on ? 1 : 0)
                 .allowsHitTesting(false)
         }
-        .transaction { $0.animation = nil; $0.disablesAnimations = true }
+        .transaction { $0.animation = nil }
     }
 
     private func status(width statusWidth: CGFloat) -> some View {
@@ -313,7 +341,8 @@ struct LiveStrip: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.mono(9.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 HStack(spacing: 3) {
-                    RollingNumber(value, value: raw, counting: counting).font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
+                    RollingNumber(value, value: raw, counting: counting).environment(\.motionDisabled, true)
+                        .font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
                     if let direction { RateDirectionMark(direction: direction) }
                 }
             }
@@ -395,29 +424,34 @@ struct HeroCard: View {
     let snapshot: Snapshot
     let openChange: (ChangeInsight) -> Void
     @Environment(UsageStore.self) private var store
+    @ViewState private var chartMode: UsageChartMode = .cumulative
 
     var body: some View {
         let t = snapshot.totals
         let tone = store.boost.enabled ? BoostStyle.accent : (store.vendorFilter?.color ?? Palette.accent)
         GlassCard(padding: 14, spacing: 7) {
             HStack {
-                Label("累计用量", systemImage: "chart.line.uptrend.xyaxis")
+                Label("区间用量", systemImage: "chart.xyaxis.line")
                     .font(.mono(12.5, weight: .semibold))
                 Spacer()
                 Text(snapshot.rangeTitle + " · " + (store.scope.label))
                     .font(.mono(10)).foregroundStyle(.secondary)
             }
             HeroNumbers(snapshot: snapshot)
-            HStack(spacing: 8) {
-                Text(snapshot.unit == .hour ? "逐小时累计" : "逐日累计")
-                Label("新增", systemImage: "chart.bar.fill").foregroundStyle(tone)
-                if snapshot.previous != nil {
-                    DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    chartPicker
+                    comparison
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 5) {
+                    chartPicker
+                    comparison
                 }
-            }.font(.mono(10)).foregroundStyle(.secondary)
+            }
             Group {
                 if t.total > 0 {
-                    CumulativeChart(series: CumulativeSeries(snapshot.buckets), hourly: snapshot.unit == .hour, tone: tone)
+                    CumulativeChart(series: CumulativeSeries(snapshot.buckets), mode: chartMode,
+                                    hourly: snapshot.unit == .hour, tone: tone)
                         .id(store.scope)
                 } else {
                     Text("当前筛选暂无 Token 用量").font(.mono(11)).foregroundStyle(.secondary)
@@ -442,6 +476,22 @@ struct HeroCard: View {
         }
     }
 
+    private var chartPicker: some View {
+        Picker("用量图视图", selection: $chartMode) {
+            Text("累计走势").tag(UsageChartMode.cumulative)
+            Text(snapshot.unit == .hour ? "每小时用量" : "每日用量").tag(UsageChartMode.interval)
+        }
+        .pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize()
+        .accessibilityLabel("用量图视图")
+        .interactionMotion(value: chartMode)
+    }
+
+    @ViewBuilder private var comparison: some View {
+        if let previous = snapshot.previous {
+            DeltaChip(current: Double(snapshot.totals.total), previous: Double(previous.total))
+                .font(.mono(10))
+        }
+    }
 }
 
 /// Enter the percentages Claude shows; the current windows' usage then gives the size of each limit.

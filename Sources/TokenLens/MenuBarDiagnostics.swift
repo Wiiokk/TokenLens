@@ -3,6 +3,27 @@ import SwiftUI
 /// Synthetic layout cases for limits that the currently signed-in account may not expose.
 /// Does not create a store, scan logs, change preferences, or contact a service.
 enum MenuBarDiagnostics {
+    /// A native host also captures the segmented control, menu and scrolling section.
+    /// ImageRenderer substitutes placeholders for these AppKit-backed views.
+    @MainActor static func capture(_ content: some View, scheme: ColorScheme) -> Data? {
+        _ = NSApplication.shared
+        let host = NSHostingController(rootView: content)
+        let size = host.sizeThatFits(in: CGSize(width: 380, height: 600))
+        let panel = NSPanel(contentRect: CGRect(origin: CGPoint(x: -16_000, y: -16_000), size: size),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        panel.contentViewController = host
+        panel.setContentSize(size)
+        panel.orderBack(nil)
+        defer { panel.orderOut(nil) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let view = host.view
+        view.layoutSubtreeIfNeeded()
+        guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: image)
+        return image.representation(using: .png, properties: [:])
+    }
+
     @MainActor static func renderQuotaFixtures(to directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let now = Date(timeIntervalSince1970: 1_800_000_000)

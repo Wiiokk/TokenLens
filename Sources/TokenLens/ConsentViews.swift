@@ -90,31 +90,37 @@ extension UsageStore {
 struct ConsentList: View {
     let sessions: [AgentSignal]
     let openSession: (ConsentSession) -> Void
+    var scrollsInternally = true
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label("运行中的会话", systemImage: "terminal").font(.mono(10, weight: .semibold)).foregroundStyle(.secondary)
             if sessions.isEmpty { Text("当前没有已接入的活跃会话").font(.caption).foregroundStyle(.secondary) }
-            else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(sessions) { agent in
-                            HStack(spacing: 6) {
-                                Button { openSession(agent.destination) } label: {
-                                    sessionRow(agent)
-                                }
-                                .buttonStyle(.plain)
-                                .onKeyPress(.return) {
-                                    openSession(agent.destination)
-                                    return .handled
-                                }
-                                .accessibilityHint("打开此会话的记录")
-                                if agent.client == .codex {
-                                    CodexThreadButton(destination: agent.destination, compact: true)
-                                }
-                            }
-                        }
+            else if scrollsInternally {
+                ScrollView { rows }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: CGFloat(min(4, sessions.count)) * 38)
+            } else { rows }
+        }
+    }
+
+    private var rows: some View {
+        LazyVStack(alignment: .leading, spacing: 6) {
+            ForEach(sessions) { agent in
+                HStack(spacing: 6) {
+                    Button { openSession(agent.destination) } label: {
+                        sessionRow(agent)
                     }
-                }.frame(height: CGFloat(min(4, sessions.count)) * 38)
+                    .buttonStyle(.plain)
+                    .onKeyPress(.return) {
+                        openSession(agent.destination)
+                        return .handled
+                    }
+                    .accessibilityHint("打开此会话的记录")
+                    if agent.client == .codex {
+                        CodexThreadButton(destination: agent.destination, compact: true)
+                    }
+                }
             }
         }
     }

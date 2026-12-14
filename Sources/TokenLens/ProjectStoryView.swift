@@ -106,7 +106,7 @@ struct ProjectStoryView: View {
                 }.chartXScale(domain: interval.start...interval.end)
                     .chartXSelection(value: $picked).frame(height: 112)
                     .onChange(of: picked) { _, new in if let new { selectedDay = cal.startOfDay(for: new) } }
-            } else { ProgressView().frame(height: 112) }
+            } else { ProgressView().frame(maxWidth: .infinity).frame(height: 112) }
             HStack {
                 Text("项目里程碑").font(.headline)
                 Spacer()

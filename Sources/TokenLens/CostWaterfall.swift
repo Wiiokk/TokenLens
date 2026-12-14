@@ -210,7 +210,6 @@ private struct CostProjectDetail: View {
                 Text("\(current+1)/\(pages)").font(.caption.monospacedDigit())
                 Button { page = current+1 } label: { Image(systemName: "chevron.right") }.disabled(current+1 >= pages).accessibilityLabel("下一页")
             }
-            if ready != filter { ProgressView().controlSize(.small) }
             List(Array(rows.dropFirst(current*50).prefix(50))) { row in
                 Button { selected = row.record } label: {
                     HStack {
@@ -221,6 +220,9 @@ private struct CostProjectDetail: View {
                         Text(charge(row.record)).monospacedDigit()
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
+            }
+            .overlay {
+                if ready != filter { ProgressView().controlSize(.small) }
             }
             let missing = step.projects.reduce(0) { $0 + (side.charges[$1]?.coverage.unpriced ?? 0) }
             Text("所选项目本期金额待核 " + String(missing) + " 条").font(.caption).foregroundStyle(.secondary)

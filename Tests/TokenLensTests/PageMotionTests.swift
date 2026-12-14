@@ -26,6 +26,34 @@ struct PageMotionTests {
         #expect(LiveStrip.ago(.infinity, precise: true) == "—")
     }
 
+    @MainActor @Test func navigationCentersIntrinsicPlaceholdersAndPreservesPageAlignment() throws {
+        for size in [CGSize(width: 752, height: 560), CGSize(width: 1104, height: 720)] {
+            // GeometryReader proposes the full split-view detail and anchors a smaller child at the top left.
+            // Use a solid marker because ImageRenderer does not draw AppKit's progress indicator.
+            let renderer = ImageRenderer(content: GeometryReader { _ in
+                NavigationSurface(selection: Page.requests) {
+                    Color.white.frame(width: 12, height: 12)
+                }
+            })
+            renderer.proposedSize = ProposedViewSize(size)
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            #expect(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.alphaComponent == 1)
+            #expect(bitmap.colorAt(x: 4, y: 4)?.alphaComponent == 0)
+
+            let rows = ImageRenderer(content: GeometryReader { _ in
+                NavigationSurface(selection: Page.requests) {
+                    // A native table with a wide intrinsic minimum must keep its first column visible.
+                    Color.white.frame(width: 12, height: 12)
+                        .frame(width: 1400, height: 850, alignment: .topLeading)
+                }
+            })
+            rows.proposedSize = ProposedViewSize(size)
+            let rowBitmap = NSBitmapImageRep(cgImage: try #require(rows.cgImage))
+            #expect(rowBitmap.colorAt(x: 4, y: 4)?.alphaComponent == 1)
+            #expect(rowBitmap.colorAt(x: rowBitmap.pixelsWide / 2, y: rowBitmap.pixelsHigh / 2)?.alphaComponent == 0)
+        }
+    }
+
     @Test func everyArrivalHasAnIdleAndAccessibleFallback() {
         for region in ArrivalRegion.allCases where region != .fixed {
             #expect(region.animation(active: true, reduced: false, disabled: false) != nil)

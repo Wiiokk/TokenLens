@@ -165,9 +165,12 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack {
             content().transition(.identity)
         }
+        // Adopt the available detail or card bounds even when the incoming
+        // destination consists only of an intrinsically sized progress indicator.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .transaction(value: selection) { $0.animation = nil }
     }
 }
@@ -179,14 +182,14 @@ enum ArrivalRegion: CaseIterable {
 
     var offset: CGFloat {
         switch self {
-        case .page: 16
-        case .heading: 10
+        case .page: 10
+        case .heading: 7
         case .fixed: 0
-        case .footer: 14
+        case .footer: 6
         }
     }
 
-    var opacity: Double { self == .fixed ? 1 : 0.72 }
+    var opacity: Double { self == .fixed ? 1 : 0.84 }
     var duration: Double {
         switch self {
         case .heading: 0.26
@@ -197,7 +200,7 @@ enum ArrivalRegion: CaseIterable {
 
     func animation(active: Bool, reduced: Bool, disabled: Bool) -> Animation? {
         guard self != .fixed, active, !reduced, !disabled else { return nil }
-        return .timingCurve(0.2, 0.74, 0.23, 1, duration: duration)
+        return .smooth(duration: duration)
     }
 }
 

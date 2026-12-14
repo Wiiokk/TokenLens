@@ -115,6 +115,7 @@ private struct ExecutionWorkspace: View {
                             .interactionMotion(value: section)
                     }
                 }.fixedSize(horizontal: false, vertical: true)
+                .pageArrival(.heading)
                 let waits = waitResult?.query == waitQuery ? waitResult?.rows ?? [] : []
                 if !waits.isEmpty && section == .turns { ConsentScoreCard(spans: waits) }
                 if snapshot.turns.isEmpty && snapshot.activities.isEmpty {

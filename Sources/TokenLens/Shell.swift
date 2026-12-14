@@ -159,7 +159,6 @@ struct RootView: View {
                         detail.clipped()
                     }
                 }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
@@ -226,19 +225,19 @@ struct RootView: View {
         case .requests:
             if store.recordsGeneration < 0 { ProgressView("正在整理请求…") }
             else { RequestsPage(query: $requestQuery, result: $requestResult, recentRequestID: $recentRequestID, browser: $requestBrowser) }
-        case .trends: TrendsPage().pageArrival()
+        case .trends: TrendsPage()
         case .flow:
             if store.flowsGeneration < 0 { ProgressView("正在整理用量流向…") }
             else { FlowPage() }
         case .execution:
             if store.executionGeneration < 0 { ProgressView("正在整理执行记录…") }
-            else { ExecutionPage().pageArrival() }
+            else { ExecutionPage() }
         case .models: ModelsPage()
         case .projects: ProjectsPage()
         case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
-        case .activity: ActivityPage().pageArrival()
-        case .budget: BudgetPage().pageArrival()
-        case .sources: SourcesPage().pageArrival()
+        case .activity: ActivityPage()
+        case .budget: BudgetPage()
+        case .sources: SourcesPage()
         }
     }
 

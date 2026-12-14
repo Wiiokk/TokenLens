@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import TokenLens
 
@@ -6,6 +7,25 @@ struct RateDirectionTests {
         var pulse = Pulse()
         pulse.perMinute = bins
         return pulse.rateDirection
+    }
+
+    @Test @MainActor func arrowMovesWithTheTrendAndSettlesInsideItsCell() {
+        for direction in [Pulse.RateDirection.rising, .falling, .steady] {
+            let timeline = KeyframeTimeline(initialValue: CGFloat.zero) { RateDirectionMark.bounce(for: direction) }
+            let samples = (0...100).map { timeline.value(progress: Double($0) / 100) }
+            #expect(samples.first == 0)
+            #expect(abs(timeline.value(time: timeline.duration)) < 0.02)
+            #expect(timeline.value(time: timeline.duration + 0.001) == 0)
+            #expect(samples.allSatisfy { abs($0) <= 3.01 })
+            if direction == .steady {
+                #expect(timeline.duration == 0)
+            } else {
+                let sign: CGFloat = direction == .rising ? -1 : 1
+                #expect(timeline.value(time: 0.11) * sign > 2.9)
+                #expect(samples.contains { $0 * sign < -0.10 })
+                #expect(timeline.duration < 0.5)
+            }
+        }
     }
 
     @Test func confirmsSuccessiveChangesOfTheRollingRate() {

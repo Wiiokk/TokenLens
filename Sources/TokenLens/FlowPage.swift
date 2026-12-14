@@ -103,7 +103,7 @@ struct FlowPage: View {
                     recordsSection(filtered.index)
                 } else {
                     ProgressView("正在筛选关联记录…").controlSize(.small).padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity)
                 }
             }.padding(16)
             .pageArrival(.fixed)
