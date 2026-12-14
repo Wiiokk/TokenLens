@@ -65,7 +65,7 @@ struct SessionTimelineView: View {
             HStack {
                 Text("\(timeline.totals.requests) 次请求 · 后台/压缩 " + Fmt.tokens(timeline.totals.hiddenTokens) + " tok")
                 Spacer()
-                Text("合计 " + Fmt.tokens(timeline.totals.total) + " tok · API 等价 " + Fmt.money(timeline.totals.cost))
+                Text("合计 " + Fmt.tokens(timeline.totals.total) + " tok · API 等价 " + Fmt.coveredMoney(timeline.totals))
             }.font(.mono(10)).foregroundStyle(.secondary)
             if timeline.totals.estimatedTokens > 0 {
                 Text("后台/压缩中有 " + Fmt.tokens(timeline.totals.estimatedTokens) + " tok 为估算")

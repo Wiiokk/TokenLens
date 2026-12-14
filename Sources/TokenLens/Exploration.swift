@@ -236,7 +236,7 @@ struct ReportPresentation {
         }
     }
     var money: String? {
-        privacy.amounts ? report.currency.symbol + String(format: "%.2f", report.totals.cost) : nil
+        privacy.amounts ? Fmt.coveredMoney(report.totals, digits: 2, currency: report.currency) : nil
     }
     static func safeName(_ text: String) -> String {
         let name = text.contains("/") || text.contains("\\") ? (text.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent : text

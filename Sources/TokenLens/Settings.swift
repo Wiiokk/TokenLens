@@ -43,8 +43,22 @@ final class AppSettings {
 
     var homeProvider: HomeProvider { didSet { save("homeProvider", homeProvider.rawValue) } }
 
-    var currency: Currency { didSet { save("currency", currency.rawValue) } }
-    var usdToCny: Double { didSet { save("usdToCny", usdToCny) } }
+    var currency: Currency {
+        didSet {
+            guard oldValue != currency else { return }
+            priceBook.display = currency
+            pricingRevision += 1
+            save("currency", currency.rawValue)
+        }
+    }
+    var usdToCny: Double {
+        didSet {
+            guard oldValue != usdToCny else { return }
+            priceBook.usdToCny = usdToCny
+            pricingRevision += 1
+            save("usdToCny", usdToCny)
+        }
+    }
     var autoUpdateRate: Bool { didSet { save("autoUpdateRate", autoUpdateRate) } }
     var rateUpdatedAt: Date? { didSet { save("rateUpdatedAt", rateUpdatedAt) } }
     var units: UnitStyle { didSet { save("units", units.rawValue) } }
@@ -69,7 +83,26 @@ final class AppSettings {
     var planBillingDay: Int { didSet { save("planBillingDay", planBillingDay) } }
     var harnessPath: String { didSet { save("harnessPath", harnessPath) } }
 
-    var rules: [PriceRule] { didSet { saveRules() } }
+    private(set) var priceBook = PriceBook(rules: [], usdToCny: 1, display: .usd)
+    @ObservationIgnored private(set) var pricingRevision = 0
+    var rules: [PriceRule] {
+        didSet {
+            guard oldValue != rules else { return }
+            rebuildPriceBook()
+            saveRules()
+        }
+    }
+    var autoUpdatePrices: Bool { didSet { defaults.set(autoUpdatePrices, forKey: "autoUpdatePrices") } }
+    private(set) var onlinePrices: [PriceRule] = []
+    private(set) var onlinePricesUpdatedAt: Date?
+    private(set) var onlinePricesLoading = false
+    private(set) var onlinePricesError: String?
+    @ObservationIgnored private var lastPriceAttempt: Date?
+
+    private struct PriceCache: Codable {
+        let checkedAt: Date
+        let rules: [PriceRule]
+    }
 
     var monthlyBudget: Double { didSet { save("monthlyBudget", monthlyBudget) } }
     var budgetAlert: Double { didSet { save("budgetAlert", budgetAlert) } }
@@ -118,9 +151,24 @@ final class AppSettings {
         planBillingDay = d.object(forKey: "planBillingDay") as? Int ?? 0
         harnessPath = d.string(forKey: "harnessPath") ?? Self.home + "/.dsh"
         if let data = d.data(forKey: "rules"), let saved = try? JSONDecoder().decode([PriceRule].self, from: data) {
-            rules = Pricing.migrate(saved)
+            // After the first migration an absent built-in can represent a deliberate deletion.
+            if d.integer(forKey: "priceRulesVersion") < 1 {
+                let updated = Pricing.migrate(saved, addMissingTerra: false)
+                rules = updated
+                if let migrated = try? JSONEncoder().encode(updated) { d.set(migrated, forKey: "rules") }
+            } else {
+                rules = saved
+            }
         } else {
             rules = Pricing.defaults
+        }
+        d.set(1, forKey: "priceRulesVersion")
+        autoUpdatePrices = d.bool(forKey: "autoUpdatePrices")
+        if let data = d.data(forKey: "officialOpenAIPricing"),
+           let cache = try? JSONDecoder().decode(PriceCache.self, from: data),
+           Self.validOfficialRules(cache.rules) {
+            onlinePrices = cache.rules
+            onlinePricesUpdatedAt = cache.checkedAt
         }
         monthlyBudget = d.object(forKey: "monthlyBudget") as? Double ?? 0
         budgetAlert = d.object(forKey: "budgetAlert") as? Double ?? 0.8
@@ -133,12 +181,70 @@ final class AppSettings {
         glassPanels = d.object(forKey: "glassPanels") as? Bool ?? false
         gridBackdrop = d.object(forKey: "gridBackdrop") as? Bool ?? true
         menuBarMode = MenuBarMode(rawValue: d.string(forKey: "menuBarMode") ?? "") ?? .tokens
+        rebuildPriceBook()
         syncFormatting()
     }
 
-    var priceBook: PriceBook { PriceBook(rules: rules, usdToCny: usdToCny, display: currency) }
+    private func rebuildPriceBook() {
+        priceBook = PriceBook(rules: rules, usdToCny: usdToCny, display: currency, online: onlinePrices)
+        pricingRevision += 1
+    }
 
-    var hasCustomRules: Bool { rules != Pricing.defaults }
+    func refreshOnlinePricesIfStale() async {
+        guard autoUpdatePrices else { return }
+        let now = Date()
+        if let checked = onlinePricesUpdatedAt, now.timeIntervalSince(checked) < 86_400 { return }
+        if let attempt = lastPriceAttempt, now.timeIntervalSince(attempt) < 3_600 { return }
+        await refreshOnlinePrices()
+    }
+
+    func refreshOnlinePrices(fetch: () async throws -> [PriceRule] = { try await OnlinePricing.fetch() }) async {
+        guard !onlinePricesLoading else { return }
+        onlinePricesLoading = true
+        onlinePricesError = nil
+        lastPriceAttempt = .now
+        defer { onlinePricesLoading = false }
+        do {
+            var prices = try await fetch()
+            guard Self.validOfficialRules(prices) else { throw CocoaError(.fileReadCorruptFile) }
+            // Row identity stays stable across identical downloads.
+            let oldIDs = Dictionary(uniqueKeysWithValues: onlinePrices.map { ($0.key, $0.id) })
+            for index in prices.indices {
+                if let existing = oldIDs[prices[index].key] { prices[index].id = existing }
+            }
+            prices.sort { $0.key < $1.key }
+            let now = Date()
+            let data = try JSONEncoder().encode(PriceCache(checkedAt: now, rules: prices))
+            defaults.set(data, forKey: "officialOpenAIPricing")
+            onlinePricesUpdatedAt = now
+            if onlinePrices != prices {
+                onlinePrices = prices
+                rebuildPriceBook()
+                onChange?()
+            }
+        } catch {
+            onlinePricesError = error.localizedDescription
+        }
+    }
+
+    private static func validOfficialRules(_ rules: [PriceRule]) -> Bool {
+        guard !rules.isEmpty, rules.count <= 2000, Set(rules.map(\.key)).count == rules.count else { return false }
+        return rules.allSatisfy { rule in
+            if let threshold = rule.longThreshold {
+                guard threshold > 0, rule.longInput != nil, rule.longOutput != nil,
+                      rule.longCacheRead != nil || rule.longCacheReadUnavailable == true else { return false }
+            }
+            let rates: [Double?] = [rule.input, rule.output, rule.cacheRead, rule.cacheWrite,
+                                    rule.longInput, rule.longOutput, rule.longCacheRead, rule.longCacheWrite,
+                                    rule.cacheWrite12h, rule.longCacheWrite12h]
+            return !rule.key.isEmpty && rule.vendor == .openai && rule.match == .exact && rule.currency == .usd
+                && rates.compactMap { $0 }.allSatisfy { $0.isFinite && $0 >= 0 }
+        }
+    }
+
+    var hasCustomRules: Bool {
+        rules.count != Pricing.defaults.count || !zip(rules, Pricing.defaults).allSatisfy { $0.hasSameTerms(as: $1) }
+    }
 
     func resetRules() { rules = Pricing.defaults }
 

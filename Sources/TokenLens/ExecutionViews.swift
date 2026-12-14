@@ -40,8 +40,7 @@ private enum ExecutionFormat {
     static func tokens(_ totals: Totals) -> String { totals.requests > 0 ? Fmt.tokens(totals.total) : "—" }
     static func money(_ totals: Totals) -> String {
         guard totals.requests > 0 else { return "—" }
-        if totals.requests > 0 && totals.unpriced >= totals.requests { return "未定价" }
-        return Fmt.money(totals.cost) + (totals.unpriced > 0 ? "*" : "")
+        return Fmt.coveredMoney(totals)
     }
     static func time(_ date: Date) -> String { date.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) }
     static func share(_ numerator: Int, _ denominator: Int) -> String {
@@ -151,7 +150,7 @@ private struct ExecutionTurnsCard: View {
                     pagination
                 }
                 if turns.contains(where: { $0.totals.unpriced > 0 }) {
-                    Text("* 金额仅含已定价响应；全部缺少价格时显示“未定价”。").font(.mono(9)).foregroundStyle(Palette.warning)
+                    Text("“已计”金额只包含有价格的响应。").font(.mono(9)).foregroundStyle(Palette.warning)
                 }
                 ForEach(Array(turns.dropFirst(page * pageSize).prefix(pageSize))) { turn in
                     turnRow(turn)

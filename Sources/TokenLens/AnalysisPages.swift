@@ -27,15 +27,27 @@ struct TrendsPage: View {
                             .pickerStyle(.menu).labelsHidden().fixedSize()
                         }
                     }
-                    StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 250)
+                    if metric == .cost && s.totals.amount.entirelyUnpriced {
+                        EmptyHint(text: "当前范围的记录均未定价").frame(height: 250)
+                    } else {
+                        StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 250)
+                    }
                 }
                 .reveal(1)
 
                 HStack(spacing: 10) {
                     CumulativeCard(title: "累计 Token", tag: "Σ tokens", snapshot: s, value: { Double($0.tokens) },
                                    format: Fmt.compact, axisFormat: Fmt.compact)
-                    CumulativeCard(title: "累计费用", tag: "Σ cost", snapshot: s, value: { $0.cost },
-                                   format: { Fmt.money($0) }, axisFormat: { Fmt.money($0, digits: 0) })
+                    if s.totals.amount.entirelyUnpriced {
+                        GlassCard {
+                            CardHeader(title: "累计费用", symbol: "sum", tag: "Σ cost")
+                            EmptyHint(text: "当前范围的记录均未定价").frame(height: 140)
+                        }
+                    } else {
+                        CumulativeCard(title: s.totals.unpriced > 0 ? "累计已计费用" : "累计费用", tag: "Σ cost",
+                                       snapshot: s, value: { $0.cost },
+                                       format: { Fmt.money($0) }, axisFormat: { Fmt.money($0, digits: 0) })
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .reveal(2)
@@ -43,7 +55,7 @@ struct TrendsPage: View {
                 GlassCard(spacing: 8) {
                     CardHeader(title: s.unit == .hour ? "每小时明细" : "每日明细", subtitle: "只列出有用量的时段",
                                symbol: "tablecells", tag: "detail")
-                    BucketTable(buckets: s.buckets.filter { $0.requests > 0 }.reversed(), unit: s.unit)
+                    BucketTable(buckets: s.buckets.filter { $0.totals.pricedRecords + $0.totals.unpriced > 0 }.reversed(), unit: s.unit)
                         .frame(height: 300)
                 }
                 .reveal(3)
@@ -53,7 +65,8 @@ struct TrendsPage: View {
     }
 
     private var subtitle: String {
-        (store.snapshot.unit == .hour ? "按小时" : "按天") + " · " + metric.label + " · " + stack.label
+        let label = metric == .cost && store.snapshot.totals.unpriced > 0 ? "已计费用" : metric.label
+        return (store.snapshot.unit == .hour ? "按小时" : "按天") + " · " + label + " · " + stack.label
     }
 
     private func summary(_ s: Snapshot) -> [SummaryStrip.Item] {
@@ -68,10 +81,10 @@ struct TrendsPage: View {
         return [
             .init(label: s.range.longLabel + "总量", value: Fmt.tokens(t.total), note: "\(t.requests) 次"),
             .init(label: s.unit == .hour ? "活跃小时均值" : "活跃日均", value: Fmt.tokens(t.total / active),
-                  note: Fmt.money(t.cost / Double(active))),
+                  note: Fmt.unitCost(t, per: active, unit: "")),
             .init(label: "峰值", value: peak.map { Fmt.tokens($0.tokens) } ?? "—",
                   note: peak.map { $0.date.formatted(s.unit == .hour ? .dateTime.hour() : .dateTime.month(.defaultDigits).day()) }),
-            .init(label: "费用", value: Fmt.money(t.cost), note: Fmt.money(t.blendedRate) + "/M"),
+            .init(label: "费用", value: Fmt.coveredMoney(t), note: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
             .init(label: "较上一周期", value: delta),
         ]
     }
@@ -158,7 +171,7 @@ struct BucketTable: View {
             TableColumn("输出") { (b: Bucket) in Text(Fmt.tokens(b.totals.output)).monospacedDigit() }.width(min: 50, ideal: 70)
             TableColumn("总 Token") { (b: Bucket) in Text(Fmt.tokens(b.tokens)).monospacedDigit().fontWeight(.semibold) }
                 .width(min: 56, ideal: 80)
-            TableColumn("费用") { (b: Bucket) in Text(Fmt.money(b.cost)).monospacedDigit() }.width(min: 56, ideal: 84)
+            TableColumn("费用") { (b: Bucket) in Text(Fmt.coveredMoney(b.totals)).monospacedDigit() }.width(min: 56, ideal: 84)
         }
         .font(.mono(11))
         .scrollContentBackground(.hidden)
@@ -194,12 +207,12 @@ struct ModelsPage: View {
                         }
                     }
                     GlassCard(spacing: 8) {
-                        CardHeader(title: "费用占比", subtitle: "按费用排序", symbol: "yensign.circle", tag: "cost")
+                        CardHeader(title: "费用占比", subtitle: s.totals.unpriced == 0 ? "按费用排序" : "按已计金额排序", symbol: "yensign.circle", tag: "cost") { OpenPriceSettingsButton() }
                         if byCost.isEmpty { EmptyHint() } else {
                             RankedBarList(rows: byCost.prefix(8).map { m in
                                 RankedRow(id: m.id, name: m.name, detail: m.vendor.label, color: m.color,
-                                          fraction: m.cost / peakCost, value: m.priced ? Fmt.money(m.cost) : "未定价",
-                                          share: m.cost / totalCost)
+                                          fraction: m.cost / peakCost, value: Fmt.coveredMoney(m.totals),
+                                          share: m.totals.pricedRecords > 0 ? m.cost / totalCost : nil)
                             }, nameWidth: 150)
                         }
                     }
@@ -220,14 +233,14 @@ struct ModelsPage: View {
     private func summary(_ s: Snapshot) -> [SummaryStrip.Item] {
         let t = s.totals
         let top = s.models.first
-        let unpriced = s.models.filter { !$0.priced }.count
+        let unpriced = s.models.filter { $0.totals.unpriced > 0 }.count
         return [
             .init(label: "模型", value: "\(s.models.count)", note: s.vendors.map(\.vendor.label).joined(separator: " · ")),
             .init(label: "主力模型", value: top?.name ?? "—",
                   note: top.map { Fmt.percent(Double($0.tokens) / Double(max(1, t.total)), digits: 0) }),
-            .init(label: "综合单价", value: Fmt.money(t.blendedRate) + "/M"),
-            .init(label: "缓存节省", value: Fmt.money(t.saved)),
-            .init(label: "未定价", value: "\(unpriced)", note: unpriced > 0 ? "在设置中添加" : "全部有官方价"),
+            .init(label: "综合单价", value: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
+            .init(label: "缓存节省", value: Fmt.coveredMoney(t, value: t.saved)),
+            .init(label: "缺价模型", value: "\(unpriced)", note: unpriced > 0 ? "查看价格设置" : (s.models.isEmpty ? nil : "当前记录均已计价")),
         ]
     }
 }
@@ -277,20 +290,20 @@ struct ModelTable: View {
                     .width(min: 50, ideal: 66).customizationID("ctx")
                 TableColumn("请求", value: \ModelRow.requests) { (m: ModelRow) in Text("\(m.requests)") }
                     .width(min: 36, ideal: 48).customizationID("req")
-                TableColumn("每次", value: \ModelRow.perRequest) { (m: ModelRow) in Text(Fmt.money(m.perRequest)) }
+                TableColumn("每次", value: \ModelRow.perRequest) { (m: ModelRow) in Text(Fmt.unitCost(m.totals, per: m.requests, unit: "")) }
                     .width(min: 46, ideal: 56).customizationID("perReq")
-                TableColumn("单价/M", value: \ModelRow.blended) { (m: ModelRow) in Text(Fmt.money(m.blended)) }
+                TableColumn("单价/M", value: \ModelRow.blended) { (m: ModelRow) in Text(Fmt.unitCost(m.totals, per: m.tokens, scale: 1_000_000, unit: "")) }
                     .width(min: 46, ideal: 58).customizationID("blended").defaultVisibility(.hidden)
                 TableColumn("隐藏用量", value: \ModelRow.hidden) { (m: ModelRow) in
                     Text(m.hidden > 0 ? Fmt.tokens(m.hidden) : "—").foregroundStyle(.secondary)
                 }
                 .width(min: 46, ideal: 60).customizationID("hidden").defaultVisibility(.hidden)
                 TableColumn("费用", value: \ModelRow.cost) { (m: ModelRow) in
-                    Text(m.priced ? Fmt.money(m.cost) : "未定价").fontWeight(.semibold)
+                    Text(Fmt.coveredMoney(m.totals)).fontWeight(.semibold)
                 }
                 .width(min: 56, ideal: 76).customizationID("cost")
                 TableColumn("计价说明") { (m: ModelRow) in
-                    Text(m.priceNote ?? (m.priced ? "官方单价" : "在设置中添加价格")).foregroundStyle(.tertiary)
+                    Text(m.priceNote ?? (m.totals.unpriced > 0 ? "查看价格设置" : "已计价")).foregroundStyle(.tertiary)
                 }
                 .width(min: 50, ideal: 96).customizationID("note").defaultVisibility(.hidden)
             }
@@ -326,7 +339,7 @@ struct ProjectsPage: View {
                                       detail: "\(p.sessions) 个会话" + (p.branches.isEmpty ? "" : " · " + p.branches.prefix(3).joined(separator: ", ")),
                                       color: p.vendors.count == 1 ? p.vendors[0].color : Palette.accent,
                                       fraction: Double(p.tokens) / peak, value: Fmt.tokens(p.tokens),
-                                      secondary: Fmt.money(p.cost), share: Double(p.tokens) / Double(total))
+                                      secondary: Fmt.coveredMoney(p.totals), share: Double(p.tokens) / Double(total))
                         }, nameWidth: 230)
                     }
                     Text("色块表示来源：单一来源用该来源的颜色，多个来源用蓝色。")
@@ -382,7 +395,7 @@ struct ProjectTable: View {
                 .width(min: 40, ideal: 56).customizationID("req")
             TableColumn("总 Token", value: \ProjectRow.tokens) { (p: ProjectRow) in Text(Fmt.tokens(p.tokens)).fontWeight(.semibold) }
                 .width(min: 56, ideal: 80).customizationID("tokens")
-            TableColumn("费用", value: \ProjectRow.cost) { (p: ProjectRow) in Text(Fmt.money(p.cost)) }
+            TableColumn("费用", value: \ProjectRow.cost) { (p: ProjectRow) in Text(Fmt.coveredMoney(p.totals)) }
                 .width(min: 56, ideal: 84).customizationID("cost")
             TableColumn("最近活跃", value: \ProjectRow.lastActive) { (p: ProjectRow) in
                 Text(Fmt.stamp(p.lastActive)).foregroundStyle(.secondary)

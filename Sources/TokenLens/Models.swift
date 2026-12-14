@@ -337,7 +337,7 @@ struct ApiError: Sendable {
     }
 }
 
-struct SessionMeta: Sendable {
+struct SessionMeta: Sendable, Hashable {
     var title: String?
     var firstPrompt: String?
     var file: String?
@@ -345,14 +345,39 @@ struct SessionMeta: Sendable {
 
 // MARK: - Aggregates
 
+struct PricedAmount: Sendable, Equatable {
+    var value = 0.0
+    var pricedRecords = 0
+    var unpriced = 0
+    var entirelyUnpriced: Bool { unpriced > 0 && pricedRecords == 0 }
+
+    mutating func add(_ cost: Double?) {
+        if let cost {
+            value += cost
+            pricedRecords += 1
+        } else {
+            unpriced += 1
+        }
+    }
+
+    mutating func merge(_ other: Self) {
+        value += other.value
+        pricedRecords += other.pricedRecords
+        unpriced += other.unpriced
+    }
+}
+
 struct Totals: Sendable, Equatable {
     var input = 0
     var output = 0
     var cacheWrite = 0
     var cacheRead = 0
     var requests = 0
-    var cost = 0.0
-    var unpriced = 0
+    /// Includes background records. A known zero-dollar charge still has a price.
+    var amount = PricedAmount()
+    var cost: Double { amount.value }
+    var pricedRecords: Int { amount.pricedRecords }
+    var unpriced: Int { amount.unpriced }
     /// What the cache reads would have cost at the uncached input price, minus what they did cost.
     var saved = 0.0
     var promptSum = 0
@@ -389,7 +414,7 @@ struct Totals: Sendable, Equatable {
         cacheWrite += e.cacheWrite
         cacheRead += e.cacheRead
         requests += 1
-        if let c { cost += c } else { unpriced += 1 }
+        amount.add(c)
         saved += s
         thinking += e.thinking
         webCalls += e.webCalls
@@ -603,8 +628,8 @@ enum Fmt {
 
     static func exact(_ v: Int) -> String { v.formatted() }
 
-    static func money(_ v: Double, digits: Int? = nil) -> String {
-        let s = currency.symbol
+    static func money(_ v: Double, digits: Int? = nil, currency: Currency? = nil) -> String {
+        let s = (currency ?? Self.currency).symbol
         if v != 0 && abs(v) < 0.01 { return "<" + s + "0.01" }
         // Keep amounts to ~8 characters so they fit tiles and table cells at any size.
         if digits == nil, abs(v) >= 1_000_000 {
@@ -613,6 +638,24 @@ enum Fmt {
         }
         let d = digits ?? (abs(v) >= 1_000 ? 0 : 2)
         return s + v.formatted(.number.precision(.fractionLength(d)))
+    }
+
+    static func coveredMoney(_ totals: Totals, value: Double? = nil, digits: Int? = nil,
+                             approximate: Bool = false, currency: Currency? = nil) -> String {
+        coveredMoney(totals.amount, value: value, digits: digits, approximate: approximate, currency: currency)
+    }
+
+    static func coveredMoney(_ amount: PricedAmount, value: Double? = nil, digits: Int? = nil,
+                             approximate: Bool = false, currency: Currency? = nil) -> String {
+        if amount.entirelyUnpriced { return "未定价" }
+        let formatted = money(value ?? amount.value, digits: digits, currency: currency)
+        if amount.unpriced > 0 { return "已计 " + formatted }
+        return approximate ? "≈ " + formatted : formatted
+    }
+
+    static func unitCost(_ totals: Totals, per count: Int, scale: Double = 1, unit: String) -> String {
+        guard totals.unpriced == 0, count > 0 else { return "—" }
+        return money(totals.cost / Double(count) * scale) + unit
     }
 
     /// "11/1" for a one-day range, "10/3–11/1" otherwise (the interval's end is exclusive).

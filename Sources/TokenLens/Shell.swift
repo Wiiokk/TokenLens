@@ -274,7 +274,7 @@ struct SidebarSummary: View {
                 .font(.mono(20, weight: .semibold))
                 .contentTransition(.numericText(value: Double(t.total)))
             HStack {
-                Text("≈ " + Fmt.money(t.cost)).contentTransition(.numericText(value: t.cost))
+                Text(Fmt.coveredMoney(t, approximate: true)).contentTransition(.numericText(value: t.cost))
                 Spacer()
                 Text("\(t.requests) 次")
             }
@@ -372,7 +372,7 @@ struct StackedTrendChart: View {
         case (.tokens, .vendor):
             return Double(b.tokensByVendor[vendor(key)] ?? 0)
         case (.cost, .vendor):
-            return b.costByVendor[vendor(key)] ?? 0
+            return b.costByVendor[vendor(key)]?.value ?? 0
         case (.tokens, .model), (.cost, .model):
             let top = Set(snapshot.models.prefix(7).map(\.model))
             let perModel: [String: Double] = metric == .cost
@@ -504,8 +504,8 @@ struct StackedTrendChart: View {
                 }
                 Divider()
             }
-            TooltipRow(color: nil, label: "合计", value: metric.format(scalar(b)))
-            if metric != .cost { TooltipRow(color: nil, label: "费用", value: Fmt.money(b.cost)) }
+            TooltipRow(color: nil, label: "合计", value: metric == .cost ? Fmt.coveredMoney(b.totals) : metric.format(scalar(b)))
+            if metric != .cost { TooltipRow(color: nil, label: "费用", value: Fmt.coveredMoney(b.totals)) }
             if metric != .requests { TooltipRow(color: nil, label: "请求", value: "\(b.requests)") }
         }
     }

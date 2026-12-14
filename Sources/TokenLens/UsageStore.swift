@@ -3,7 +3,7 @@ import SwiftUI
 struct Bucket: Identifiable, Sendable {
     let date: Date
     var totals = Totals()
-    var costByVendor: [Vendor: Double] = [:]
+    var costByVendor: [Vendor: PricedAmount] = [:]
     var tokensByVendor: [Vendor: Int] = [:]
     var costByModel: [String: Double] = [:]
     var tokensByModel: [String: Int] = [:]
@@ -41,7 +41,6 @@ struct ModelRow: Identifiable, Sendable {
     let colorIndex: Int
     let totals: Totals
     let priceNote: String?
-    let priced: Bool
     var id: String { model }
     var color: Color { Palette.series(colorIndex) }
     var tokens: Int { totals.total }
@@ -163,7 +162,8 @@ struct ContextBin: Identifiable, Sendable {
 
 struct BudgetPoint: Identifiable, Sendable {
     let date: Date
-    let spent: Double
+    let amount: PricedAmount
+    var spent: Double { amount.value }
     var id: Date { date }
 }
 
@@ -195,12 +195,17 @@ struct Snapshot: Sendable {
 }
 
 struct MonthBudget: Sendable {
-    var spent = 0.0
-    var forecast = 0.0
+    var amount = PricedAmount()
+    var spent: Double { amount.value }
+    var forecast: Double?
     var daysElapsed = 1
     var daysInMonth = 30
     var points: [BudgetPoint] = []
     var monthKey = ""
+    func remaining(budget: Double) -> Double? {
+        guard budget > 0, amount.unpriced == 0 else { return nil }
+        return max(0, budget - spent)
+    }
 }
 
 /// Rolling last hour, for the live strip.
@@ -327,6 +332,7 @@ final class UsageStore {
     @ObservationIgnored private var events: [UsageEvent] = []
     @ObservationIgnored private var costs: [Double?] = []
     @ObservationIgnored private var savings: [Double] = []
+    @ObservationIgnored private var costedPricingRevision: Int?
     @ObservationIgnored private var metas: [String: SessionMeta] = [:]
     @ObservationIgnored private var compactions: [Compaction] = []
     @ObservationIgnored private var errors: [ApiError] = []
@@ -380,6 +386,7 @@ final class UsageStore {
         }
         Task {
             await reload()
+            await settings.refreshOnlinePricesIfStale()
             await settings.refreshRateIfStale()
             // The DeepSeek balance is fetched only when its card is shown: reading the key from the Keychain
             // can raise a password prompt (once per build) and must not block launch.
@@ -394,6 +401,7 @@ final class UsageStore {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.requestReload()
+                await self?.settings.refreshOnlinePricesIfStale()
                 await self?.account.refresh()
             }
         }
@@ -404,6 +412,7 @@ final class UsageStore {
         ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.hasLoaded, !self.isLoading else { return }
+                await self.settings.refreshOnlinePricesIfStale()
                 await self.account.refresh()
                 let cal = Calendar.current
                 let hourChanged = !cal.isDate(self.lastBuild, equalTo: .now, toGranularity: .hour)
@@ -467,13 +476,17 @@ final class UsageStore {
             vendorFilter = selectedHomeProvider.vendor
             revision += 1
         }
-        if demo { recost(); rebuild(animated: false); return }
+        if demo {
+            if costedPricingRevision != settings.pricingRevision { recost() }
+            rebuild(animated: false)
+            return
+        }
         scheduleTimer()
         if loadConfig != lastConfig && hasLoaded {
             startWatching()
             requestReload()
         } else {
-            recost()
+            if costedPricingRevision != settings.pricingRevision { recost() }
             rebuild(animated: false)
         }
     }
@@ -605,6 +618,7 @@ final class UsageStore {
 
     private func recost() {
         let book = settings.priceBook
+        costedPricingRevision = settings.pricingRevision
         costs = events.map { book.cost($0) }
         savings = events.map { book.savings($0) }
         // Price Claude Code's own token totals with our table; cache writes split by TTL as logged for that model.
@@ -1034,19 +1048,17 @@ final class UsageStore {
         f.dateFormat = "yyyy-MM"
         b.monthKey = f.string(from: now)
 
-        var perDay = [Double](repeating: 0, count: b.daysInMonth)
-        for (e, c) in zip(events, costs) where e.date >= monthInterval.start && e.date < monthInterval.end {
-            perDay[cal.component(.day, from: e.date) - 1] += c ?? 0
+        var perDay = [PricedAmount](repeating: PricedAmount(), count: b.daysInMonth)
+        for (i, e) in events.enumerated() where e.date >= monthInterval.start && e.date <= now {
+            perDay[cal.component(.day, from: e.date) - 1].add(costs.indices.contains(i) ? costs[i] : nil)
         }
-        var running = 0.0
         for day in 0..<b.daysElapsed {
-            running += perDay[day]
-            b.points.append(BudgetPoint(date: cal.date(byAdding: .day, value: day, to: monthInterval.start)!, spent: running))
+            b.amount.merge(perDay[day])
+            b.points.append(BudgetPoint(date: cal.date(byAdding: .day, value: day, to: monthInterval.start)!, amount: b.amount))
         }
-        b.spent = running
         // Pace on the elapsed fraction of the month, including today's partial day.
         let elapsed = max(now.timeIntervalSince(monthInterval.start), 3600) / monthInterval.duration
-        b.forecast = running / elapsed
+        b.forecast = b.amount.unpriced == 0 ? b.spent / elapsed : nil
         return b
     }
 
@@ -1109,7 +1121,7 @@ final class UsageStore {
             let key = cal.dateInterval(of: s.unit, for: e.date)!.start
             if let b = bucketIndex[key] {
                 s.buckets[b].totals.add(e, cost: c, saved: sv)
-                s.buckets[b].costByVendor[e.vendor, default: 0] += c ?? 0
+                s.buckets[b].costByVendor[e.vendor, default: PricedAmount()].add(c)
                 s.buckets[b].tokensByVendor[e.vendor, default: 0] += e.total
                 if !light {
                     s.buckets[b].costByModel[e.model, default: 0] += c ?? 0
@@ -1172,8 +1184,7 @@ final class UsageStore {
             return ModelRow(model: model, name: Pricing.displayName(model),
                             vendor: Vendor.detect(model: model, hint: rule?.vendor),
                             colorIndex: modelOrder[model] ?? 99, totals: totals,
-                            priceNote: rule.map { $0.note.isEmpty ? nil : $0.note } ?? nil,
-                            priced: rule != nil)
+                            priceNote: rule.flatMap { $0.note.isEmpty ? nil : $0.note })
         }
         .sorted { $0.totals.total > $1.totals.total }
 

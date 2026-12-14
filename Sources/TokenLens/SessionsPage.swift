@@ -77,9 +77,9 @@ struct SessionsPage: View {
                       return n > 0 ? "\(c.short) \(n)" : nil
                   }.joined(separator: " · ")),
             .init(label: "平均请求", value: "\(rows.reduce(0) { $0 + $1.requests } / n)", note: "次/会话"),
-            .init(label: "平均费用", value: Fmt.money(rows.reduce(0) { $0 + $1.cost } / Double(n)), note: "/会话"),
+            .init(label: "平均费用", value: rows.isEmpty || rows.contains { $0.totals.unpriced > 0 } ? "—" : Fmt.money(rows.reduce(0) { $0 + $1.cost } / Double(n)), note: "/会话"),
             .init(label: "最长会话", value: longest.map { Fmt.shortDuration($0.duration) } ?? "—"),
-            .init(label: "最大会话", value: biggest.map { Fmt.tokens($0.tokens) } ?? "—", note: biggest.map { Fmt.money($0.cost) }),
+            .init(label: "最大会话", value: biggest.map { Fmt.tokens($0.tokens) } ?? "—", note: biggest.map { Fmt.coveredMoney($0.totals) }),
         ]
     }
 }
@@ -118,7 +118,7 @@ struct SessionTable: View {
                     .width(min: 50, ideal: 64).customizationID("ctx")
                 TableColumn("Token", value: \SessionRow.tokens) { (s: SessionRow) in Text(Fmt.tokens(s.tokens)).fontWeight(.semibold) }
                     .width(min: 50, ideal: 64).customizationID("tokens")
-                TableColumn("费用", value: \SessionRow.cost) { (s: SessionRow) in Text(Fmt.money(s.cost)) }
+                TableColumn("费用", value: \SessionRow.cost) { (s: SessionRow) in Text(Fmt.coveredMoney(s.totals)) }
                     .width(min: 50, ideal: 72).customizationID("cost")
             }
         } rows: {
@@ -173,7 +173,7 @@ struct SessionInspector: View {
 
                 HStack(spacing: 10) {
                     inspectorStat("Token", Fmt.tokens(timeline.totals.total))
-                    inspectorStat("API 等价", Fmt.money(timeline.totals.cost))
+                    inspectorStat("API 等价", Fmt.coveredMoney(timeline.totals))
                     inspectorStat("请求", "\(timeline.totals.requests)")
                     inspectorStat("命中率", Fmt.percent(timeline.totals.hitRate))
                 }

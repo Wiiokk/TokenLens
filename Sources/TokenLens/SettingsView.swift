@@ -4,7 +4,7 @@ import SwiftUI
 enum SettingsTab: String { case general, sources, prices, appearance }
 
 struct SettingsView: View {
-    @AppStorage("settingsTab") private var tab: SettingsTab = .general
+    @AppStorage("settingsTab", store: AppPreferences.defaults) private var tab: SettingsTab = .general
 
     var body: some View {
         TabView(selection: $tab) {
@@ -14,6 +14,18 @@ struct SettingsView: View {
             Tab("外观", systemImage: "paintpalette", value: .appearance) { AppearanceSettings() }
         }
         .frame(width: 720, height: 520)
+    }
+}
+
+struct OpenPriceSettingsButton: View {
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button {
+            AppPreferences.defaults.set(SettingsTab.prices.rawValue, forKey: "settingsTab")
+            openSettings()
+        } label: { Label("查价与规则…", systemImage: "tag") }
+        .controlSize(.small)
     }
 }
 
@@ -272,56 +284,82 @@ struct PriceSettings: View {
     @ViewState private var query = ""
     @ViewState private var confirmReset = false
 
+    @ViewState private var showOnline = true
+
     var body: some View {
         @Bindable var settings = settings
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker("厂商", selection: $vendor) {
-                    Text("全部").tag(Vendor?.none)
-                    ForEach(Vendor.allCases) { Text($0.label).tag(Vendor?.some($0)) }
+                Picker("价格来源", selection: $showOnline) {
+                    Text("OpenAI 官方报价").tag(true)
+                    Text("本地规则").tag(false)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
+                Spacer()
+                TextField("搜索模型 ID", text: $query)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 220)
+            }
+            if showOnline {
+                HStack {
+                    Button {
+                        Task { await settings.refreshOnlinePrices() }
+                    } label: {
+                        Label(settings.onlinePricesLoading ? "正在查价…" : "在线查价", systemImage: "arrow.clockwise")
+                    }.disabled(settings.onlinePricesLoading)
+                    Toggle("每日自动检查", isOn: $settings.autoUpdatePrices)
+                        .toggleStyle(.switch).controlSize(.small)
+                        .onChange(of: settings.autoUpdatePrices) { _, enabled in
+                            if enabled { Task { await settings.refreshOnlinePricesIfStale() } }
+                        }
+                    Spacer()
+                    Link("官方价格表 ↗", destination: OnlinePricing.sourceURL.deletingPathExtension())
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 320)
-                TextField("搜索模型 ID", text: $query).textFieldStyle(.roundedBorder)
-                Menu {
-                    ForEach(Vendor.allCases) { v in
-                        Button("新增 \(v.label) 规则") { add(v) }
-                    }
-                } label: { Label("新增", systemImage: "plus") }
-                .fixedSize()
-                Button("恢复默认") { confirmReset = true }
-                    .disabled(!settings.hasCustomRules)
-            }
-            HStack(spacing: 0) {
-                header("模型 ID（前缀匹配）", width: nil)
-                header("货币", width: 64)
-                header("输入", width: 64)
-                header("缓存读", width: 64)
-                header("输出", width: 64)
-                header("", width: 26)
-            }
-            .padding(.horizontal, 10)
-            List {
-                ForEach($settings.rules) { $rule in
-                    if visible(rule) {
-                        PriceRuleRow(rule: $rule) {
-                            settings.rules.removeAll { $0.id == rule.id }
+                if let error = settings.onlinePricesError {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let updated = settings.onlinePricesUpdatedAt {
+                    Text("上次成功更新 " + updated.formatted(date: .abbreviated, time: .shortened)
+                         + " · " + String(settings.onlinePrices.count) + " 个型号")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                OnlinePriceList(query: query)
+                Text("美元 / 百万 Token。破折号表示官方未列价。更新后按当前标准 API 价格重算，本地自定义规则优先。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                HStack {
+                    Picker("厂商", selection: $vendor) {
+                        Text("全部").tag(Vendor?.none)
+                        ForEach(Vendor.allCases) { Text($0.label).tag(Vendor?.some($0)) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 320)
+                    Spacer()
+                    Menu {
+                        ForEach(Vendor.allCases) { v in Button("新增 " + v.label + " 规则") { add(v) } }
+                    } label: { Label("新增", systemImage: "plus") }.fixedSize()
+                    Button("恢复默认") { confirmReset = true }.disabled(!settings.hasCustomRules)
+                }
+                HStack(spacing: 0) {
+                    header("模型 ID", width: nil)
+                    header("货币", width: 64)
+                    header("输入", width: 64)
+                    header("缓存读", width: 64)
+                    header("输出", width: 64)
+                    header("", width: 26)
+                }.padding(.horizontal, 10)
+                List {
+                    ForEach($settings.rules) { $rule in
+                        if visible(rule) {
+                            PriceRuleRow(rule: $rule) { settings.rules.removeAll { $0.id == rule.id } }
                         }
                     }
-                }
+                }.listStyle(.inset).scrollContentBackground(.hidden)
+                Text("单价按每百万 Token 计算。OpenAI 长上下文门槛和价格按型号区分。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
-            Text("价格均为每百万 Token。Anthropic 缓存写入按输入价 1.25×（5 分钟）/ 2×（1 小时）；OpenAI 超过 272K 输入的请求按长上下文价；DeepSeek 为高峰价，闲时 5 折。默认值取自各家官网（2026-10-26）。")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(16)
+        }.padding(16)
         .confirmationDialog("恢复默认价格表？", isPresented: $confirmReset) {
             Button("恢复默认", role: .destructive) { settings.resetRules() }
         } message: {
-            Text("你修改或新增的价格规则都会被替换。")
+            Text("你修改或新增的本地价格规则都会被替换。")
         }
     }
 
@@ -340,6 +378,92 @@ struct PriceSettings: View {
                                         input: 0, output: 0, cacheRead: 0, note: "自定义"), at: 0)
         vendor = v
         query = ""
+    }
+}
+
+private struct OnlinePriceList: View {
+    @Environment(AppSettings.self) private var settings
+    let query: String
+    @ViewState private var writeDetails: UUID?
+
+    var body: some View {
+        let book = settings.priceBook
+        let rows = settings.onlinePrices.filter { query.isEmpty || $0.pattern.localizedCaseInsensitiveContains(query) }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("模型").frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(["输入", "缓存读", "输出"], id: \.self) { Text($0).frame(width: 64, alignment: .trailing) }
+            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10)
+            if rows.isEmpty {
+                ContentUnavailableView {
+                    Label(settings.onlinePrices.isEmpty ? "尚未获取官方报价" : "没有匹配的模型", systemImage: "tag")
+                } description: {
+                    Text(settings.onlinePrices.isEmpty ? "点击「在线查价」获取价格，成功后可离线查看。" : "试试完整的模型 ID 或更短的关键词。")
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(rows) { rule in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(rule.pattern).font(.mono(11.5, weight: .medium)).textSelection(.enabled)
+                            if rule.cacheWrite != nil || rule.cacheWrite12h != nil || rule.longCacheWrite != nil || rule.longCacheWrite12h != nil {
+                                Button {
+                                    writeDetails = rule.id
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("查看 " + rule.pattern + " 的缓存写入价")
+                                .help("查看缓存写入价")
+                                .popover(isPresented: Binding(get: { writeDetails == rule.id }, set: { if !$0 { writeDetails = nil } })) {
+                                    writePrices(rule)
+                                }
+                            }
+                            if !book.onlinePriceIsEffective(for: rule.pattern) {
+                                Text(book.rule(for: rule.pattern) == nil ? "未启用" : "本地规则优先")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            rate(rule.input)
+                            rate(rule.cacheReadUnavailable == true ? nil : rule.cacheRead)
+                            rate(rule.output)
+                        }
+                        if let threshold = rule.longThreshold, let input = rule.longInput,
+                           let read = rule.longCacheRead, let output = rule.longOutput {
+                            Text("超过 " + threshold.formatted() + " 输入 Token").font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .overlay(alignment: .trailing) {
+                                    HStack {
+                                        rate(input)
+                                        rate(rule.longCacheReadUnavailable == true ? nil : read)
+                                        rate(output)
+                                    }.foregroundStyle(.secondary)
+                                }
+                        }
+                    }.padding(.vertical, 2)
+                    .accessibilityElement(children: .contain)
+                }.listStyle(.inset).scrollContentBackground(.hidden)
+            }
+        }
+    }
+
+    private func rate(_ value: Double?) -> some View {
+        Text(value?.formatted(.number.precision(.fractionLength(0...8))) ?? "—")
+            .font(.mono(11)).monospacedDigit().frame(width: 64, alignment: .trailing)
+    }
+
+    private func writePrices(_ rule: PriceRule) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(rule.pattern).font(.headline)
+            Text("缓存写入 · 美元 / 百万 Token").font(.caption).foregroundStyle(.secondary)
+            Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 5) {
+                GridRow { Text(""); Text("30 分钟"); Text("12 小时") }.font(.caption)
+                GridRow { Text("标准"); rate(rule.cacheWrite); rate(rule.cacheWrite12h) }
+                if rule.longThreshold != nil {
+                    GridRow { Text("长上下文"); rate(rule.longCacheWrite); rate(rule.longCacheWrite12h) }
+                }
+            }
+            Text("日志仅含写入数量时，按 30 分钟估算。").font(.caption).foregroundStyle(.secondary)
+        }.padding(14)
     }
 }
 

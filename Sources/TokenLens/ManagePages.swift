@@ -18,17 +18,21 @@ struct BudgetPage: View {
                     GlassCard(padding: 18) {
                         CardHeader(title: "本月预算", subtitle: "所有来源合计，按 API 单价估算", symbol: "gauge.with.dots.needle.67percent")
                         HStack(spacing: 22) {
-                            BudgetRing(fraction: fraction, hasBudget: budget > 0).frame(width: 118, height: 118)
+                            BudgetRing(fraction: fraction, hasBudget: budget > 0, incomplete: m.amount.unpriced > 0).frame(width: 118, height: 118)
                             VStack(alignment: .leading, spacing: 10) {
-                                budgetStat("已用", Fmt.money(m.spent), emphasis: true)
-                                budgetStat("月底预计", Fmt.money(m.forecast))
-                                budgetStat(budget > 0 ? "剩余" : "预算", budget > 0 ? Fmt.money(max(0, budget - m.spent)) : "未设置")
-                                budgetStat("日均", Fmt.money(m.spent / Double(max(1, m.daysElapsed))))
+                                budgetStat("已用", Fmt.coveredMoney(m.amount), emphasis: true)
+                                budgetStat("月底预计", m.forecast.map { Fmt.money($0) } ?? "—")
+                                budgetStat(budget > 0 ? "剩余" : "预算", m.remaining(budget: budget).map { Fmt.money($0) } ?? (budget > 0 ? "—" : "未设置"))
+                                budgetStat("日均", m.amount.unpriced == 0 ? Fmt.money(m.spent / Double(max(1, m.daysElapsed))) : "—")
                             }
                             Spacer()
                         }
-                        if budget > 0 && m.forecast > budget {
-                            Label("按当前节奏，月底将超出预算 \(Fmt.money(m.forecast - budget))", systemImage: "exclamationmark.triangle.fill")
+                        if m.amount.unpriced > 0 {
+                            Text("本月有 \(m.amount.unpriced) 条记录缺少价格，补齐后可查看剩余额度与月底预计。")
+                                .font(.mono(10.5)).foregroundStyle(.secondary)
+                        }
+                        if budget > 0, let forecast = m.forecast, forecast > budget {
+                            Label("按当前节奏，月底将超出预算 \(Fmt.money(forecast - budget))", systemImage: "exclamationmark.triangle.fill")
                                 .font(.mono(11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .symbolRenderingMode(.multicolor)
@@ -62,7 +66,7 @@ struct BudgetPage: View {
                 .reveal(0)
 
                 GlassCard {
-                    CardHeader(title: "累计花费", subtitle: budget > 0 ? "蓝线为实际累计，灰线为预算均匀消耗节奏" : "设置预算后显示预算节奏线",
+                    CardHeader(title: "累计花费", subtitle: budget > 0 ? "蓝线为已计金额，灰线为预算均匀消耗节奏" : "蓝线为已计金额",
                                symbol: "chart.line.uptrend.xyaxis")
                     BudgetChart(month: m, budget: budget).drawOn(trigger: m.monthKey)
                         .frame(height: 230)
@@ -93,7 +97,7 @@ struct BudgetChart: View {
         let end = cal.date(byAdding: .day, value: month.daysInMonth - 1, to: start)!
         let selected = selection.flatMap { s in month.points.first { cal.isDate($0.date, inSameDayAs: s) } }
         Chart {
-            ForEach(month.points) { p in
+            ForEach(month.points.filter { !$0.amount.entirelyUnpriced }) { p in
                 AreaMark(x: .value("日期", p.date, unit: .day), y: .value("累计", p.spent))
                     .foregroundStyle(LinearGradient(colors: [Palette.accent.opacity(0.22), Palette.accent.opacity(0.02)],
                                                     startPoint: .top, endPoint: .bottom))
@@ -119,7 +123,7 @@ struct BudgetChart: View {
                     .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
                         TooltipSurface {
                             Text(selected.date.formatted(.dateTime.month().day())).font(.mono(11, weight: .semibold))
-                            TooltipRow(color: Palette.accent, label: "累计", value: Fmt.money(selected.spent))
+                            TooltipRow(color: Palette.accent, label: "累计", value: Fmt.coveredMoney(selected.amount))
                         }
                     }
             }
@@ -147,7 +151,7 @@ struct SourcesPage: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        let unpriced = store.snapshot.models.filter { !$0.priced || $0.priceNote?.contains("估算") == true }
+        let flagged = store.snapshot.models.filter { $0.totals.unpriced > 0 || estimateNote($0) != nil }
         ScrollView {
             VStack(spacing: 12) {
                 ScanStatusCard()
@@ -166,21 +170,23 @@ struct SourcesPage: View {
                 .reveal(1)
 
                 GlassCard {
-                    CardHeader(title: "计价覆盖", subtitle: "未定价或按同系列估算的模型", symbol: "tag") {
-                        SettingsLink { Text("编辑价格表…") }.buttonStyle(.glass).controlSize(.small)
+                    CardHeader(title: "计价覆盖", subtitle: "当前筛选内的价格缺口与估算项", symbol: "tag") {
+                        OpenPriceSettingsButton()
                     }
-                    if unpriced.isEmpty {
-                        Label("当前筛选内所有模型均已配置价格（API 等价估算）", systemImage: "checkmark.seal.fill")
+                    if store.snapshot.models.isEmpty {
+                        Text("当前筛选内暂无用量记录").font(.mono(12)).foregroundStyle(.secondary)
+                    } else if flagged.isEmpty {
+                        Label("当前筛选内所有记录均已计价", systemImage: "checkmark.seal.fill")
                             .font(.mono(12)).foregroundStyle(.secondary)
                             .symbolRenderingMode(.multicolor)
                     } else {
-                        ForEach(unpriced) { m in
+                        ForEach(flagged) { m in
                             HStack {
                                 Swatch(color: m.color)
                                 Text(m.name).font(.mono(12, weight: .medium))
                                 Text(m.model).font(.mono(10.5).monospaced()).foregroundStyle(.secondary)
                                 Spacer()
-                                Text(m.priced ? (m.priceNote ?? "") : "未定价，不计入费用")
+                                Text(m.totals.unpriced > 0 ? "缺价 \(m.totals.unpriced) 条" : (estimateNote(m) ?? ""))
                                     .font(.mono(11)).foregroundStyle(.secondary)
                             }
                         }
@@ -197,13 +203,19 @@ struct SourcesPage: View {
                         note("DeepSeek Harness：解压 ~/.dsh/sessions 下的 session.v4.jsonl.zstd，读取每条 assistant/message 的 usage；子代理计入父会话。联网搜索内部的模型调用不记录用量，只统计次数。")
                         note("DeepSeek：Harness 之外，通过 CC Switch 等工具在 Claude Code 或 Codex 中使用 DeepSeek 模型时也会自动识别。")
                         note("压缩与后台：Claude Code 不把会话压缩、后台调用写成响应记录。Token Lens 用记录里的累计用量（cost-state）减去已记录的响应，把差额补回；还没有下一条累计时，按压缩前上下文估算，并标为「估算」。")
-                        note("费用按各家 API 官方单价估算（OpenAI 超过 272K 输入用长上下文价，DeepSeek 区分高峰与闲时），订阅套餐不按此计费。")
+                        note("费用按各家 API 官方单价估算（OpenAI 按型号和上下文长度计价，DeepSeek 区分高峰与闲时），订阅套餐不按此计费。")
                     }
                 }
                 .reveal(3)
             }
             .padding(16)
         }
+    }
+
+    private func estimateNote(_ model: ModelRow) -> String? {
+        guard let note = model.priceNote, note.contains("估算") else { return nil }
+        if note.contains("缓存写") && model.totals.cacheWrite == 0 { return nil }
+        return note
     }
 
     private func note(_ text: String) -> some View {

@@ -164,11 +164,11 @@ struct LiveStrip: View {
                     segment("近 1 小时", "\(p.requestsLastHour) 次请求") { EmptyView() }
                     segmentDivider
                 }
-                segment("今日", Fmt.tokens(store.scopedToday.total) + " · " + Fmt.money(store.scopedToday.cost)) { EmptyView() }
+                segment("今日", Fmt.tokens(store.scopedToday.total) + " · " + Fmt.coveredMoney(store.scopedToday)) { EmptyView() }
                 segmentDivider
                 Button(action: goToBudget) {
                     segment("本月 API 等价", monthText) {
-                        if settings.monthlyBudget > 0 && store.vendorFilter == nil {
+                        if settings.monthlyBudget > 0 && store.vendorFilter == nil && !store.month.amount.entirelyUnpriced {
                             let f = store.month.spent / settings.monthlyBudget
                             MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
                                 .frame(width: 60)
@@ -181,7 +181,7 @@ struct LiveStrip: View {
     }
 
     private var monthText: String {
-        let spent = Fmt.money(store.scopedMonth.cost, digits: 0)
+        let spent = Fmt.coveredMoney(store.scopedMonth, digits: 0)
         return settings.monthlyBudget > 0 && store.vendorFilter == nil ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
     }
 
@@ -252,7 +252,7 @@ struct HeroCard: View {
                             }
                             .lineLimit(1)
                             .fixedSize()
-                            .help(row.vendor.label + " · " + Fmt.money(row.totals.cost) + " · \(row.totals.requests) 次请求")
+                            .help(row.vendor.label + " · " + Fmt.coveredMoney(row.totals) + " · \(row.totals.requests) 次请求")
                         }
                     }
                     .font(.mono(10.5).monospacedDigit())
@@ -314,7 +314,7 @@ struct HeroCard: View {
     }
 
     private var cost: some View {
-        Text("≈ " + Fmt.money(snapshot.totals.cost)).font(.mono(10.5, weight: .medium)).lineLimit(1).fixedSize()
+        Text(Fmt.coveredMoney(snapshot.totals, approximate: true)).font(.mono(10.5, weight: .medium)).lineLimit(1).fixedSize()
     }
 
     private func mini(_ label: String, _ value: String) -> some View {
@@ -535,10 +535,10 @@ struct ReadoutCard: View {
                            note: Fmt.percent(t.share(k), digits: t.share(k) < 0.001 ? 2 : 1), color: k.color)
             }
             Divider().opacity(0.4)
-            ReadoutRow(key: "API 等价", value: Fmt.money(t.cost), note: Fmt.money(t.blendedRate) + "/M")
-            ReadoutRow(key: "缓存节省", value: Fmt.money(t.saved), note: "按未缓存价")
+            ReadoutRow(key: "API 等价", value: Fmt.coveredMoney(t), note: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M"))
+            ReadoutRow(key: "缓存节省", value: Fmt.coveredMoney(t, value: t.saved), note: "按未缓存价")
             ReadoutRow(key: "命中率", value: Fmt.percent(t.hitRate), note: "读取÷输入侧")
-            ReadoutRow(key: "请求", value: Fmt.exact(t.requests), note: Fmt.money(t.requests > 0 ? t.cost / Double(t.requests) : 0) + "/次")
+            ReadoutRow(key: "请求", value: Fmt.exact(t.requests), note: Fmt.unitCost(t, per: t.requests, unit: "/次"))
             ReadoutRow(key: "平均上下文", value: Fmt.tokens(t.avgPrompt), note: "p95 " + Fmt.tokens(snapshot.p95Prompt))
             ReadoutRow(key: "思考", value: Fmt.tokens(t.thinking), note: "占输出 " + Fmt.percent(t.thinkingShare, digits: 0))
             ReadoutRow(key: "平均耗时", value: t.latencyCount > 0 ? String(format: "%.1fs", t.avgLatency) : "—",
@@ -631,7 +631,7 @@ struct ModelMixCard: View {
                             TagLabel(text: m.vendor.label)
                             Spacer()
                             Text(Fmt.tokens(m.tokens)).font(.mono(11.5, weight: .semibold)).monospacedDigit()
-                            Text(m.priced ? Fmt.money(m.cost) : "未定价")
+                            Text(Fmt.coveredMoney(m.totals))
                                 .font(.mono(10.5)).foregroundStyle(.secondary)
                                 .frame(width: 70, alignment: .trailing)
                         }
@@ -815,6 +815,7 @@ struct KindTag: View {
 struct BudgetRing: View {
     let fraction: Double
     let hasBudget: Bool
+    var incomplete = false
 
     var body: some View {
         let color = fraction >= 1 ? Palette.critical : (fraction >= 0.8 ? Palette.warning : Palette.accent)
@@ -825,7 +826,9 @@ struct BudgetRing: View {
                 .stroke(color, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 0) {
-                if hasBudget {
+                if incomplete && hasBudget {
+                    Text("缺少价格").font(.mono(10)).foregroundStyle(.secondary)
+                } else if hasBudget {
                     Text(Fmt.percent(fraction, digits: 0)).font(.mono(13, weight: .semibold))
                     if fraction >= 0.8 {
                         Image(systemName: fraction >= 1 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")

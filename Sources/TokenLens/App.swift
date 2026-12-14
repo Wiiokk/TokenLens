@@ -192,6 +192,7 @@ struct TokenLensApp: App {
 
         Settings {
             SettingsView()
+                .defaultAppStorage(AppPreferences.defaults)
                 .environment(store)
                 .environment(settings)
                 .preferredColorScheme(settings.theme.scheme)
@@ -283,7 +284,7 @@ struct MenuBarPanel: View {
     private var todayBlock: some View {
         let t = store.today
         let (number, unit) = Fmt.compactParts(Double(t.total))
-        let yesterday = store.lastWeek.dropLast().last?.totals.total
+        let yesterday = store.lastWeek.dropLast().last?.totals
         return HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("TODAY · 全部来源").font(.mono(9, weight: .bold)).kerning(1.4).foregroundStyle(Palette.accent)
@@ -292,17 +293,17 @@ struct MenuBarPanel: View {
                     Text(unit.isEmpty ? "tok" : unit).font(.mono(15, weight: .medium)).foregroundStyle(.secondary)
                 }
                 // A whole day vs part of today reads as a drop every morning; show yesterday's total instead.
-                if let y = yesterday, y > 0 {
-                    Text("昨天 " + Fmt.tokens(y) + " · " + Fmt.money(store.lastWeek.dropLast().last?.cost ?? 0))
+                if let y = yesterday, y.total > 0 {
+                    Text("昨天 " + Fmt.tokens(y.total) + " · " + Fmt.coveredMoney(y))
                         .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
             Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 3) {
-                stat("费用", Fmt.money(t.cost))
+                stat("费用", Fmt.coveredMoney(t))
                 stat("请求", "\(t.requests) 次")
                 stat("命中", Fmt.percent(t.hitRate, digits: 0))
-                stat("节省", Fmt.money(t.saved))
+                stat("节省", Fmt.coveredMoney(t, value: t.saved))
             }
         }
     }
@@ -340,7 +341,9 @@ struct MenuBarPanel: View {
                         Text(v.label).foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         Text(Fmt.tokens(n)).fontWeight(.medium)
-                        Text(Fmt.money(today?.costByVendor[v] ?? 0)).foregroundStyle(.secondary)
+                        if let amount = today?.costByVendor[v] {
+                            Text(Fmt.coveredMoney(amount)).foregroundStyle(.secondary)
+                        }
                     }
                     .lineLimit(1)
                 }
@@ -430,9 +433,10 @@ struct MenuBarPanel: View {
         let start = store.lastWeek.first?.date ?? Calendar.current.startOfDay(for: .now)
         let last = store.lastWeek.last?.date ?? start
         let end = Calendar.current.date(byAdding: .day, value: 1, to: last) ?? last.addingTimeInterval(86400)
+        let weekAmount = store.lastWeek.reduce(into: PricedAmount()) { $0.merge($1.totals.amount) }
         return VStack(alignment: .leading, spacing: 6) {
             sectionTitle("近 7 天", trailing: Fmt.tokens(store.lastWeek.reduce(0) { $0 + $1.tokens }) + " · "
-                         + Fmt.money(store.lastWeek.reduce(0) { $0 + $1.cost }))
+                         + Fmt.coveredMoney(weekAmount))
             Chart(store.lastWeek) { b in
                 ForEach(Vendor.allCases) { v in
                     if let tokens = b.tokensByVendor[v], tokens > 0 {
@@ -461,14 +465,18 @@ struct MenuBarPanel: View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("本月").font(.mono(10)).foregroundStyle(.secondary)
-                Text(Fmt.money(m.spent)).font(.mono(12, weight: .semibold)).monospacedDigit()
+                Text(Fmt.coveredMoney(m.amount)).font(.mono(12, weight: .semibold)).monospacedDigit()
                 if budget > 0 {
                     Text("/ " + Fmt.money(budget, digits: 0)).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("月底预计 " + Fmt.money(m.forecast)).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
+                if let forecast = m.forecast {
+                    Text("月底预计 " + Fmt.money(forecast)).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
+                } else if m.amount.unpriced > 0 {
+                    Text("\(m.amount.unpriced) 条缺价").font(.mono(10)).foregroundStyle(.secondary)
+                }
             }
-            if budget > 0 {
+            if budget > 0 && !m.amount.entirelyUnpriced {
                 let f = m.spent / budget
                 MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
             }

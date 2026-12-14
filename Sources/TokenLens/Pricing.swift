@@ -21,16 +21,58 @@ struct PriceRule: Codable, Identifiable, Hashable, Sendable {
     var longOutput: Double? = nil
     var longCacheRead: Double? = nil
     var longCacheWrite: Double? = nil
+    /// A dash in the official table leaves this component unpriced. Optional for saved legacy rules.
+    var cacheReadUnavailable: Bool? = nil
+    var longCacheReadUnavailable: Bool? = nil
+    /// Published 12-hour retention rates, shown for reference when logs omit retention.
+    var cacheWrite12h: Double? = nil
+    var longCacheWrite12h: Double? = nil
     /// Multiplier outside peak hours (DeepSeek: 0.5). Listed prices are peak prices.
     var offPeakFactor: Double? = nil
     var note: String = ""
 
-    func matches(_ model: String) -> Bool {
-        switch match {
-        case .exact: model == pattern || model.hasPrefix(pattern + "-") || model.hasPrefix(pattern + "@")
-        case .contains: model.contains(pattern)
-        }
+    var key: String { pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    /// UUIDs identify editor rows, not differences between two price schedules.
+    func hasSameTerms(as other: PriceRule) -> Bool {
+        var copy = other
+        copy.id = id
+        return self == copy
     }
+
+    func cacheReadRate(long: Bool) -> Double? {
+        if long {
+            if longCacheReadUnavailable == true { return nil }
+            if let longCacheRead { return longCacheRead }
+        }
+        return cacheReadUnavailable == true ? nil : cacheRead
+    }
+
+    /// OpenAI snapshot IDs use a dated suffix. A named suffix such as "-mini"
+    /// identifies a different product and must have its own rate.
+    static func snapshotBase(_ model: String) -> String? {
+        for count in [10, 8] where model.utf8.count > count + 1 {
+            let suffix = model.suffix(count)
+            let prefix = model.dropLast(count)
+            guard prefix.last == "-" || prefix.last == "@" else { continue }
+            if count == 10 {
+                guard suffix[suffix.index(suffix.startIndex, offsetBy: 4)] == "-",
+                      suffix[suffix.index(suffix.startIndex, offsetBy: 7)] == "-" else { continue }
+            }
+            let digits = suffix.utf8.filter { (48...57).contains($0) }
+            guard digits.count == 8 else { continue }
+            let text = String(decoding: digits, as: UTF8.self)
+            let year = Int(text.prefix(4)) ?? 0
+            let month = Int(text.dropFirst(4).prefix(2)) ?? 0
+            let day = Int(text.suffix(2)) ?? 0
+            let leapYear = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+            let monthLengths = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+            guard year >= 2000, (1...12).contains(month), (1...monthLengths[month - 1]).contains(day) else { continue }
+            return String(prefix.dropLast())
+        }
+        return nil
+    }
+
 }
 
 enum CostCategory: String, CaseIterable, Identifiable, Sendable {
@@ -61,27 +103,88 @@ struct CostPart: Sendable {
     let amount: Double
 }
 
+/// Built once per price book. Normal model IDs need one dictionary lookup.
+private struct PriceRuleIndex: Sendable {
+    private var exact: [String: PriceRule] = [:]
+    private var legacyPrefixes: [(key: String, rule: PriceRule)] = []
+    private var containsRules: [(key: String, rule: PriceRule)] = []
+
+    init(_ rules: [PriceRule]) {
+        for rule in rules where !rule.key.isEmpty {
+            let key = rule.key
+            if rule.match == .contains {
+                containsRules.append((key, rule))
+            } else if exact[key] == nil {
+                exact[key] = rule
+                if rule.vendor != .openai { legacyPrefixes.append((key, rule)) }
+            }
+        }
+        legacyPrefixes.sort { $0.key.count > $1.key.count }
+    }
+
+    func lookup(_ id: String) -> PriceRule? {
+        if !exact.isEmpty {
+            if let rule = exact[id] { return rule }
+            if let base = PriceRule.snapshotBase(id), let rule = exact[base] { return rule }
+        }
+        for (key, rule) in legacyPrefixes where id.hasPrefix(key + "-") || id.hasPrefix(key + "@") { return rule }
+        return containsRules.first { id.contains($0.key) }?.rule
+    }
+}
+
 struct PriceBook: Sendable {
-    var rules: [PriceRule]
     var usdToCny: Double
     var display: Currency
+    private let local: PriceRuleIndex
+    private let manual: PriceRuleIndex
+    private let official: PriceRuleIndex
+    private let onlineIDs: Set<UUID>
+
+    init(rules: [PriceRule], usdToCny: Double, display: Currency, online: [PriceRule] = []) {
+        self.usdToCny = usdToCny
+        self.display = display
+        local = PriceRuleIndex(rules)
+        let customized = rules.filter { rule in
+            !Pricing.defaults.contains { rule.hasSameTerms(as: $0) }
+        }
+        manual = PriceRuleIndex(customized)
+        let retained = Set(rules.filter { $0.match == .exact }.map(\.key))
+        let removed = Set(Pricing.defaults.filter { $0.match == .exact }.map(\.key)).subtracting(retained)
+        let accepted = online.filter { rule in
+            !removed.contains(rule.key) && !removed.contains(PriceRule.snapshotBase(rule.key) ?? "")
+        }
+        official = PriceRuleIndex(accepted)
+        onlineIDs = Set(accepted.map(\.id))
+    }
 
     func rule(for model: String) -> PriceRule? {
         let id = model.lowercased()
-        let exact = rules.filter { $0.match == .exact && $0.matches(id) }
-            .max { $0.pattern.count < $1.pattern.count }
-        return exact ?? rules.first { $0.match == .contains && $0.matches(id) }
+        guard !onlineIDs.isEmpty, let quote = official.lookup(id) else { return local.lookup(id) }
+        return manual.lookup(id) ?? quote
     }
 
-    /// Cost in the display currency, or nil when no rule covers the model.
+    func onlinePriceIsEffective(for model: String) -> Bool {
+        rule(for: model).map { onlineIDs.contains($0.id) } ?? false
+    }
+
+    private func missingOfficialWriteRate(_ rule: PriceRule, event: UsageEvent) -> Bool {
+        guard event.cacheWrite > 0, onlineIDs.contains(rule.id) else { return false }
+        if let threshold = rule.longThreshold, event.promptSize > threshold {
+            return rule.longCacheWrite == nil
+        }
+        return rule.cacheWrite == nil
+    }
+
+    /// Cost in the display currency, or nil when a required rate is unavailable.
     func cost(_ e: UsageEvent) -> Double? {
-        guard let r = rule(for: e.model) else { return nil }
+        guard let r = rule(for: e.model), !missingOfficialWriteRate(r, event: e) else { return nil }
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
         let pin = long ? (r.longInput ?? r.input) : r.input
         let pout = long ? (r.longOutput ?? r.output) : r.output
-        let pread = long ? (r.longCacheRead ?? r.cacheRead) : r.cacheRead
+        let readRate = r.cacheReadRate(long: long)
+        guard e.cacheRead == 0 || readRate != nil else { return nil }
 
-        var amount = Double(e.input) * pin + Double(e.output) * pout + Double(e.cacheRead) * pread
+        var amount = Double(e.input) * pin + Double(e.output) * pout + Double(e.cacheRead) * (readRate ?? 0)
         if let w = long ? (r.longCacheWrite ?? r.cacheWrite) : r.cacheWrite {
             amount += Double(e.cacheWrite) * w
         } else if r.vendor == .anthropic {
@@ -115,11 +218,12 @@ struct PriceBook: Sendable {
     }
 
     func components(_ e: UsageEvent) -> [CostPart]? {
-        guard let r = rule(for: e.model) else { return nil }
+        guard let r = rule(for: e.model), !missingOfficialWriteRate(r, event: e) else { return nil }
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
         let pin = long ? (r.longInput ?? r.input) : r.input
         let pout = long ? (r.longOutput ?? r.output) : r.output
-        let pread = long ? (r.longCacheRead ?? r.cacheRead) : r.cacheRead
+        let readRate = r.cacheReadRate(long: long)
+        guard e.cacheRead == 0 || readRate != nil else { return nil }
         let write: Double = if let w = long ? (r.longCacheWrite ?? r.cacheWrite) : r.cacheWrite {
             Double(e.cacheWrite) * w
         } else if r.vendor == .anthropic {
@@ -130,7 +234,7 @@ struct PriceBook: Sendable {
         var factor = e.fast ? 2.0 : 1.0
         if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { factor *= f }
         let parts: [(CostCategory, Double)] = [
-            (.cacheRead, Double(e.cacheRead) * pread),
+            (.cacheRead, Double(e.cacheRead) * (readRate ?? 0)),
             (.cacheWrite, write),
             (.output, Double(e.output) * pout),
             (.input, Double(e.input) * pin),
@@ -146,10 +250,15 @@ struct PriceBook: Sendable {
     func conditions(_ e: UsageEvent) -> [String] {
         guard let r = rule(for: e.model) else { return ["未定价"] }
         var out: [String] = []
+        let long = r.longThreshold.map { e.promptSize > $0 } ?? false
+        if e.cacheRead > 0 && r.cacheReadRate(long: long) == nil { out.append("未定价：官方未列出此档缓存读取单价") }
+        if missingOfficialWriteRate(r, event: e) { out.append("未定价：官方未列出此档缓存写入单价") }
         if r.offPeakFactor != nil { out.append(Self.isDeepSeekPeak(e.date) ? "高峰价" : "闲时 5 折") }
         if e.fast { out.append("快速模式 ×2") }
         if let t = r.longThreshold, e.promptSize > t { out.append("长上下文价（>\(t / 1000)K）") }
-        if e.write1h > 0 { out.append("1 小时缓存写 ×2") }
+        if e.write1h > 0 && r.vendor == .anthropic && (long ? r.longCacheWrite ?? r.cacheWrite : r.cacheWrite) == nil {
+            out.append("1 小时缓存写 ×2")
+        }
         return out
     }
 
@@ -158,7 +267,7 @@ struct PriceBook: Sendable {
         guard e.cacheRead > 0, let r = rule(for: e.model) else { return 0 }
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
         let pin = long ? (r.longInput ?? r.input) : r.input
-        let pread = long ? (r.longCacheRead ?? r.cacheRead) : r.cacheRead
+        guard let pread = r.cacheReadRate(long: long) else { return 0 }
         var amount = Double(e.cacheRead) * max(0, pin - pread) / 1_000_000
         if e.fast { amount *= 2 }
         if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { amount *= f }
@@ -211,15 +320,16 @@ enum Pricing {
                                    note: "标准 API 等价；缓存写入按 30 分钟留存估算，未含区域溢价")
 
     /// Brings saved price tables up to date with fixes to the defaults the user never changed.
-    static func migrate(_ saved: [PriceRule]) -> [PriceRule] {
+    static func migrate(_ saved: [PriceRule], addMissingTerra: Bool = true) -> [PriceRule] {
+        let legacyHaiku = PriceRule(pattern: haiku55.pattern, vendor: .anthropic,
+                                    input: 0.1, output: 0.5, cacheRead: 0.01)
         var updated = saved.map { r in
-            guard r.pattern == haiku55.pattern, r.longThreshold == nil, r.input == haiku55.input,
-                  r.output == haiku55.output else { return r }
+            guard r.hasSameTerms(as: legacyHaiku) else { return r }
             var fixed = haiku55
             fixed.id = r.id
             return fixed
         }
-        if !updated.contains(where: { $0.pattern == terra61.pattern }) { updated.append(terra61) }
+        if addMissingTerra && !updated.contains(where: { $0.pattern == terra61.pattern }) { updated.append(terra61) }
         return updated
     }
 

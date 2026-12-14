@@ -19,6 +19,8 @@ struct CodexState: Sendable {
 struct FileParse: Sendable {
     var modified: Date
     var size: Int
+    /// Changes on full rereads and edits to an already-counted response.
+    var revision = 0
     var offset = 0
     var events: [(key: String, event: UsageEvent)] = []
     /// Codex running-total events, used only when the file has no per-response records.
@@ -28,6 +30,7 @@ struct FileParse: Sendable {
     var prompts: [String: String] = [:]
     var codex: CodexState?
     var execution = ExecutionLedger()
+    var executionFingerprint = ""
     var claude: ClaudeState?
     var harness: HarnessState?
     var compactions: [Compaction] = []
@@ -309,8 +312,16 @@ enum UsageLoader {
         var compactions: [Compaction] = []
         var errors: [ApiError] = []
         var limitHits: [LimitHit] = []
+        var revisions = Hasher()
         for path in cache.keys.sorted() {
             let file = cache[path]!
+            revisions.combine(path)
+            revisions.combine(file.revision)
+            revisions.combine(file.events.count)
+            revisions.combine(file.fallback.count)
+            revisions.combine(file.costStates.count)
+            revisions.combine(file.codex?.firstModel)
+            revisions.combine(file.executionFingerprint)
             execution.merge(file.execution)
             let client = owner[path] ?? .claudeCode
             var stat = perClient[client] ?? (0, 0, 0, nil)
@@ -379,7 +390,10 @@ enum UsageLoader {
             }
             sources.append(s)
         }
-        let signature = "\(events.count)|\(events.last?.date.timeIntervalSince1970 ?? 0)|\(metas.count)|\(cache.count)|\(compactions.count)|\(errors.count)|\(hidden.count)"
+        // Session indexes can be renamed independently of the transcript. Hash metadata once
+        // per session, so a warm scan does not hash every token record or content block.
+        revisions.combine(metas)
+        let signature = "\(events.count)|\(events.last?.date.timeIntervalSince1970 ?? 0)|\(revisions.finalize())|\(compactions.count)|\(errors.count)|\(hidden.count)"
         var seenHits = Set<String>()
         limitHits = limitHits.filter { seenHits.insert("\($0.type)|\($0.resetsAt.timeIntervalSince1970)").inserted }
             .sorted { $0.date < $1.date }
@@ -390,7 +404,7 @@ enum UsageLoader {
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
                           reconciliation: reconciliation,
-                          signature: signature + "|\(limitHits.count)|" + execution.fingerprint)
+                          signature: signature + "|\(limitHits.count)")
     }
 
     /// Reuses, extends or re-reads one file's parse.
@@ -401,13 +415,15 @@ enum UsageLoader {
 
         // A chat ledger is rewritten whole (an edited message changes earlier lines), so it is never read from an offset.
         if !compressed, kind != .chat, var p = old, size > p.size, p.offset > 0, p.offset <= size {
+            guard let chunk = readTail(url, from: p.offset) else { return old }
             p.modified = modified
             p.size = size
-            if let chunk = readTail(url, from: p.offset) { consume(chunk, into: &p, kind: kind) }
+            consume(chunk, into: &p, kind: kind)
             return p
         }
 
         var p = FileParse(modified: modified, size: size)
+        if let old { p.revision = old.revision + 1 }
         switch kind {
         case .codex: p.codex = CodexState()
         case .claudeCode: p.claude = ClaudeState()
@@ -432,7 +448,10 @@ enum UsageLoader {
         let complete = data[data.startIndex...lastNewline]
         switch kind {
         case .claudeCode: ClaudeParser.parse(complete, into: &p)
-        case .codex: CodexParser.parse(complete, into: &p)
+        case .codex:
+            CodexParser.parse(complete, into: &p)
+            // Reuse this digest across warm scans, which otherwise sort every execution record.
+            p.executionFingerprint = p.execution.fingerprint
         case .harness: HarnessParser.parse(complete, into: &p)
         case .chat: ChatLedger.parse(complete, into: &p)
         }
@@ -643,6 +662,7 @@ enum ClaudeParser {
                 let key = "cc|\(msg["id"] as? String ?? UUID().uuidString)|\(obj["requestId"] as? String ?? "")"
                 // Later content blocks of the same response: stretch its latency and extend its log.
                 if let last = out.events.indices.last, out.events[last].key == key {
+                    out.revision += 1
                     if let start = st.pendingRequest {
                         out.events[last].event.latencyMs = max(0, Int(when.timeIntervalSince(start) * 1000))
                     }
@@ -950,6 +970,7 @@ enum HarnessParser {
             let isStep = !isAssistant && line.has(stepMark)
             let isSearch = !isAssistant && !isStep && line.has(searchMark)
             if isSearch, !out.events.isEmpty {
+                out.revision += 1
                 // The web-search tool runs its own LLM calls; their usage is not logged, only the count.
                 out.events[out.events.count - 1].event.webCalls += 1
                 out.events[out.events.count - 1].event.searches += 1

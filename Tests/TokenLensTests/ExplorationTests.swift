@@ -149,7 +149,7 @@ struct ExplorationTests {
         var report = WeeklyReport()
         report.projects = [("/Users/private/SecretProject", 100)]
         report.sessions = [("Secret discussion", 100)]
-        report.totals.cost = 123.45
+        report.totals.amount.add(123.45)
         let safe = ReportPresentation(report: report, privacy: ReportPrivacy())
         #expect(!safe.projectLines.joined().contains("Secret"))
         #expect(!safe.sessionLines.joined().contains("Secret"))
