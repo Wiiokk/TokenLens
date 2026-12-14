@@ -62,13 +62,17 @@ struct DeepSeekIntegrationTests {
             var event = UsageEvent(date: when, sessionId: "a", project: "p", model: "deepseek-flash", vendor: .deepseek,
                                    client: client, input: 0, output: 0, write5m: 0, write1h: 0, cacheRead: 0, fast: false)
             event.searches = 2; event.webCalls = 2
+            var web = DeepSeekWebUsage()
+            if client == .harness { web.modelAttempts = 2 } else { web.modelSearches = 2 }
+            event.deepSeekWeb = web
             return event
         }
         for (record,expected) in [(event(cutoff.addingTimeInterval(-1), .claudeCode), 0.01),
-                                  (event(cutoff, .claudeCode), 0), (event(cutoff.addingTimeInterval(-1), .harness), 0)] {
+                                  (event(cutoff, .claudeCode), 0), (event(cutoff, .harness), 0)] {
             #expect(book.cost(record) == expected)
             #expect(book.components(record)?.reduce(0, { $0 + $1.amount }) == expected)
         }
+        #expect(book.cost(event(cutoff.addingTimeInterval(-1), .harness)) == nil)
         #expect(book.rule(for: "deepseek-v4-flash-vision-exp")?.input == 2)
         #expect(book.rule(for: "deepseek-v4-pro-0813")?.input == 9)
         #expect(book.rule(for: "deepseek-flash-new-unreleased") == nil)

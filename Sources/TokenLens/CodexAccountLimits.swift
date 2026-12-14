@@ -1,0 +1,160 @@
+import Darwin
+import Foundation
+
+/// An explicit refresh reads a single account through the user's installed Codex client.
+/// Keep the buckets together: the legacy projection may duplicate a bucket in the map.
+struct CodexAccountLimits: Sendable {
+    let root: String
+    let observedAt: Date
+    let accountKey: String?
+    let buckets: [ReportedQuota]
+
+    static func decode(_ result: [String: Any], root: String, at date: Date) throws -> Self {
+        let account = (result["accountId"] as? String).flatMap { $0.isEmpty ? nil : LedgerIndex.key($0) }
+        let legacy = result["rateLimits"] as? [String: Any]
+        var rows = result["rateLimitsByLimitId"] as? [String: Any] ?? [:]
+        if let legacy {
+            let key = legacy["limitId"] as? String ?? "codex"
+            if rows.isEmpty || (legacy["limitId"] is String && rows[key] == nil) { rows[key] = legacy }
+        }
+        guard !rows.isEmpty || result["rateLimitsByLimitId"] is [String: Any] else { throw LimitReadError.invalid }
+        let primary = legacy?["limitId"] as? String ?? "codex"
+        let sorted = rows.keys.sorted { ($0 == primary ? 0 : 1, $0) < ($1 == primary ? 0 : 1, $1) }
+        let buckets = sorted.compactMap { key -> ReportedQuota? in
+            guard let raw = rows[key] as? [String: Any], !key.isEmpty else { return nil }
+            // Translate only the transport spelling. Window validation also serves the JSONL reader.
+            var fields: [String: Any] = [:]
+            fields["plan_type"] = raw["planType"]
+            fields["account_id"] = result["accountId"]
+            for id in ["primary", "secondary"] where raw[id] != nil {
+                if let w = raw[id] as? [String: Any] {
+                    var mapped: [String: Any] = [:]
+                    mapped["used_percent"] = w["usedPercent"]
+                    mapped["window_minutes"] = w["windowDurationMins"]
+                    mapped["resets_at"] = w["resetsAt"]
+                    fields[id] = mapped
+                } else { fields[id] = NSNull() }
+            }
+            guard let snapshot = CodexQuota.parse(fields, at: date) else { return nil }
+            let name = (raw["limitName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = (name?.isEmpty == false ? name : nil) ?? Self.displayName(key)
+            return ReportedQuota(id: key, label: label, snapshot: snapshot, direct: true)
+        }
+        guard rows.isEmpty || !buckets.isEmpty else { throw LimitReadError.invalid }
+        return Self(root: root, observedAt: date, accountKey: account, buckets: buckets)
+    }
+
+    private static func displayName(_ key: String) -> String {
+        switch key {
+        case "codex": "Codex"
+        case "chatgpt": "ChatGPT 聊天"
+        case "shared": "共享"
+        default: key
+        }
+    }
+
+    static func read(root: String) throws -> Self {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw LimitReadError.directory
+        }
+        guard let binary = executable() else { throw LimitReadError.missing }
+        let args = ["app-server", "--stdio"]
+        let result = try request(binary: binary, arguments: args, root: root)
+        return try decode(result, root: root, at: .now)
+    }
+
+    private static func executable() -> URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let bundled = ["/Applications", home + "/Applications"].flatMap { base in
+            [base + "/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+             base + "/Codex.app/Contents/Resources/codex"]
+        }
+        let bins = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        let cli = (bins + ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin"]).filter { $0.hasPrefix("/") }.map { $0 + "/codex" }
+        return (bundled + cli).first(where: FileManager.default.isExecutableFile(atPath:)).map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Run off the main actor. Bound the lifetime and size of the JSONL exchange, even for an
+    /// incompatible CLI. No user prompts, workspace context or session commands are sent.
+    static func request(binary: URL, arguments: [String], root: String, timeout: TimeInterval = 15) throws -> [String: Any] {
+        let input = Pipe(), output = Pipe(), child = Process()
+        child.executableURL = binary
+        child.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["CODEX_HOME"] = root
+        child.environment = environment
+        child.currentDirectoryURL = URL(fileURLWithPath: "/")
+        child.standardInput = input
+        child.standardOutput = output
+        child.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        child.terminationHandler = { _ in exited.signal() }
+        try child.run()
+        let writer = input.fileHandleForWriting, reader = output.fileHandleForReading
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        defer {
+            try? writer.close()
+            try? reader.close()
+            // This one-shot helper owns no threads or turns. An unresponsive CLI must not
+            // remain alive after the user has received a timeout or an answer.
+            if exited.wait(timeout: .now() + .milliseconds(200)) == .timedOut && child.isRunning {
+                child.terminate()
+                if exited.wait(timeout: .now() + .milliseconds(300)) == .timedOut && child.isRunning {
+                    kill(child.processIdentifier, SIGKILL)
+                }
+            }
+            child.waitUntilExit()
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        var buffer = Data()
+        func send(_ object: [String: Any]) throws {
+            var line = try JSONSerialization.data(withJSONObject: object)
+            line.append(10)
+            try writer.write(contentsOf: line)
+        }
+        func response(_ id: Int) throws -> [String: Any] {
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                if let newline = buffer.firstIndex(of: 10) {
+                    let line = buffer.prefix(upTo: newline)
+                    let object = try JSONSerialization.jsonObject(with: line) as? [String: Any]
+                    buffer.removeSubrange(...newline)
+                    guard object?["id"] as? Int == id, object?["method"] == nil else { continue }
+                    if object?["error"] != nil { throw LimitReadError.server }
+                    guard let result = object?["result"] as? [String: Any] else { throw LimitReadError.invalid }
+                    return result
+                }
+                var fd = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                let remaining = max(1, Int32((deadline - ProcessInfo.processInfo.systemUptime) * 1000))
+                let ready = poll(&fd, 1, remaining)
+                if ready < 0 && errno == EINTR { continue }
+                guard ready > 0 else { throw LimitReadError.timeout }
+                var bytes = [UInt8](repeating: 0, count: 8192)
+                let count = Darwin.read(fd.fd, &bytes, bytes.count)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0, buffer.count + count <= 1_048_576 else { throw LimitReadError.invalid }
+                buffer.append(contentsOf: bytes.prefix(count))
+            }
+            throw LimitReadError.timeout
+        }
+        try send(["method": "initialize", "id": 0, "params": ["clientInfo": ["name": "token_lens", "title": "Token Lens", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.18.0"]]])
+        _ = try response(0)
+        try send(["method": "initialized", "params": [:] as [String: Any]])
+        try send(["method": "account/rateLimits/read", "id": 1])
+        return try response(1)
+    }
+}
+
+enum LimitReadError: LocalizedError {
+    case directory, missing, invalid, server, timeout
+
+    var errorDescription: String? {
+        switch self {
+        case .directory: "所选 Codex 目录不存在"
+        case .missing: "未找到 Codex 客户端"
+        case .invalid: "客户端返回的额度格式无法识别"
+        case .server: "未能读取账户额度，请检查 Codex 登录状态和网络"
+        case .timeout: "读取账户额度超时，可稍后重试"
+        }
+    }
+}

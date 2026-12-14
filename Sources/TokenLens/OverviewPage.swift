@@ -176,7 +176,9 @@ struct LiveStrip: View {
         GlassCard(padding: 9, spacing: 0) {
             GeometryReader { bounds in
                 HStack(spacing: 0) {
-                    status(width: bounds.size.width >= 880 ? 201 : 166)
+                    let statusWidth: CGFloat = bounds.size.width >= 880 ? 201 : 166
+                    if store.waitingAgents.isEmpty { status(width: statusWidth) }
+                    else { ConsentLiveButton(sessions: store.activeAgents, width: statusWidth) }
                     segmentDivider
                     // Keep the status lamp, menu hit regions and pinned header at a constant height.
                     ZStack(alignment: .leading) {

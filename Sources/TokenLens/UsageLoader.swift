@@ -265,7 +265,8 @@ struct LoadResult: Sendable {
 /// DeepSeek Harness (~/.dsh/sessions/**/session.v4.jsonl.zstd) transcripts and the synced Claude chat ledger.
 enum UsageLoader {
     static func load(config: LoadConfig, cache old: [String: FileParse], codexRoots: [String]? = nil,
-                     index: LedgerIndex? = nil, mode: LedgerIndex.Mode = .refresh) -> LoadResult {
+                     index: LedgerIndex? = nil, mode: LedgerIndex.Mode = .refresh,
+                     receiptStore: SearchReceiptStore = .standard) -> LoadResult {
         var cache: [String: FileParse] = [:]
         var owner: [String: Client] = [:]
 
@@ -393,6 +394,8 @@ enum UsageLoader {
         // Prefer the transcript's recorded date and model when the same step was also captured live.
         let capturePaths = Set(captures)
         let ordered = captures.isEmpty ? cache.keys.sorted() : cache.keys.filter { !capturePaths.contains($0) }.sorted() + captures
+        let receipts = Dictionary(grouping: (try? receiptStore.links())?.values.map { $0 } ?? [],
+                                  by: \.recordID)
         for path in ordered {
             let file = cache[path]!
             if let root = quotaSource[path] {
@@ -427,6 +430,21 @@ enum UsageLoader {
                 }
                 var event = raw
                 event.recordID = key
+                if let links = receipts[key] {
+                    var web = event.deepSeekWeb ?? DeepSeekWebUsage()
+                    for link in links {
+                        if link.receipt.operation == .search { web.directSearches += 1 } else { web.directFetches += 1 }
+                    }
+                    event.deepSeekWeb = web
+                    if web.unverified > 0 {
+                        let observed = max(web.modelAttempts, web.modelCalls) + web.directCalls
+                        event.webCalls = max(event.webCalls, observed)
+                    } else {
+                        event.webCalls += web.directCalls
+                    }
+                    revisions.combine(web.directSearches)
+                    revisions.combine(web.directFetches)
+                }
                 if client == .antigravity, let extra = captured[key] {
                     AntigravityParser.enrich(&event, from: extra)
                 }
@@ -966,6 +984,12 @@ enum ClaudeParser {
                 event.searches = max(old?.searches ?? 0, tools?["web_search_requests"] as? Int ?? 0)
                 let fetches = max((old?.webCalls ?? 0) - (old?.searches ?? 0), tools?["web_fetch_requests"] as? Int ?? 0)
                 event.webCalls = event.searches + fetches
+                if event.vendor == .deepseek && event.webCalls > 0 {
+                    var web = DeepSeekWebUsage()
+                    web.modelSearches = event.searches
+                    web.modelFetches = fetches
+                    event.deepSeekWeb = web
+                }
 
                 // The request clock belongs to its first block, even when another request
                 // has already started by the time a later block is written.
@@ -1137,18 +1161,27 @@ enum CodexParser {
 
         func usageEvent(_ u: [String: Any], date: Date, sid: String) -> UsageEvent? {
             let input = max(0, u["input_tokens"] as? Int ?? 0)
-            let cached = min(input, max(0, u["cached_input_tokens"] as? Int ?? 0))
-            let write = min(input - cached, max(0, u["cache_write_input_tokens"] as? Int ?? 0))
+            let details = u["input_tokens_details"] as? [String: Any]
+            let cached = min(input, max(0, (details?["cached_tokens"] ?? u["cached_input_tokens"]) as? Int ?? 0))
+            let writes = CacheWriteRetention(usage: u, capacity: input - cached)
             let output = max(0, u["output_tokens"] as? Int ?? 0)
-            guard input + output > 0 else { return nil }
+            guard input > 0 || output > 0, input <= Int.max / 4, output <= Int.max / 4 else { return nil }
             var e = UsageEvent(
                 date: date, sessionId: sid, project: UsageLoader.projectName(cwd: st.cwd), model: st.model,
                 vendor: Vendor.detect(model: st.model, hint: st.providerHint), client: .codex,
-                input: max(0, input - cached - write), output: output, write5m: write, write1h: 0,
+                input: input - cached - writes.total, output: output, write5m: 0, write1h: 0,
                 cacheRead: cached, fast: false
             )
             e.projectDirectory = st.cwd
-            e.thinking = min(output, max(0, u["reasoning_output_tokens"] as? Int ?? 0))
+            if writes.total > 0 { e.openAIWrites = writes }
+            let outputDetails = u["output_tokens_details"] as? [String: Any]
+            e.thinking = min(output, max(0, (outputDetails?["reasoning_tokens"] ?? u["reasoning_output_tokens"]) as? Int ?? 0))
+            let web = DeepSeekWebUsage(usage: u)
+            if e.vendor == .deepseek && web.hasEvidence {
+                e.deepSeekWeb = web
+                e.webCalls = web.modelCalls
+                e.searches = web.modelSearches
+            }
             return e
         }
 
@@ -1349,8 +1382,14 @@ enum HarnessParser {
                 st.stepStart = nil
             case "web/deepseek-search-llm-request":
                 guard let index = st.lastResponse, out.events.indices.contains(index) else { continue }
-                out.events[index].event.webCalls += 1
-                out.events[index].event.searches += 1
+                var web = out.events[index].event.deepSeekWeb ?? DeepSeekWebUsage()
+                web.modelAttempts += 1
+                out.events[index].event.deepSeekWeb = web
+                // A dispatch can correspond to the same tool invocation as a receipt.
+                out.events[index].event.webCalls = max(out.events[index].event.webCalls, web.modelAttempts)
+                if out.events[index].event.vendor == .deepseek {
+                    out.events[index].event.searches = max(out.events[index].event.searches, web.modelAttempts)
+                }
                 out.revision += 1
             case "model/selection":
                 if let m = data["model"] as? String, !m.isEmpty { st.model = m }
@@ -1386,6 +1425,18 @@ enum HarnessParser {
                     cacheRead: counts.read, fast: false
                 )
                 e.thinking = counts.thinking
+                var web = vendor == .deepseek ? DeepSeekWebUsage(usage: usage) : DeepSeekWebUsage()
+                if vendor == .deepseek, let blocks = message["content"] as? [[String: Any]] {
+                    web.unverified = blocks.filter { block in
+                        ["tool_use", "tool-call"].contains(block["type"] as? String) &&
+                            ["web_search", "web_fetch"].contains(block["name"] as? String)
+                    }.count
+                }
+                if web.hasEvidence {
+                    e.deepSeekWeb = web
+                    e.searches = web.modelSearches
+                    e.webCalls = max(web.modelCalls, web.unverified)
+                }
                 if let turn = data["turn"] as? Int { e.turnID = "\(st.physicalID ?? sid)#\(turn)" }
                 e.projectDirectory = st.cwd
                 if let start = st.stepStart, date > start { e.latencyMs = Int(exactly: (date.timeIntervalSince(start) * 1000).rounded(.down)) }

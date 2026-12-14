@@ -9,8 +9,8 @@ struct OnlineIntegrationTests {
 
     private func request(_ model: String, input: Int, cacheRead: Int, output: Int = 0, writes: Int = 0) -> UsageEvent {
         UsageEvent(date: .now, sessionId: "s", project: "p", model: model, vendor: .openai,
-                   client: .codex, input: input, output: output, write5m: writes, write1h: 0,
-                   cacheRead: cacheRead, fast: false)
+                   client: .codex, input: input, output: output, write5m: 0, write1h: 0,
+                   cacheRead: cacheRead, fast: false, openAIWrites: .init(total: writes, thirtyMinutes: writes))
     }
 
     @Test func onlinePricesRespectOverridesAndIntentionalDeletions() {

@@ -143,7 +143,7 @@ enum OnlinePricing {
             result.longCacheWrite12h = try price("long context 12h write")
         }
         let hasWriteRate = result.cacheWrite != nil || result.longCacheWrite != nil
-        result.note = hasWriteRate ? "OpenAI Standard · 缓存写入按 30 分钟留存估算" : "OpenAI Standard · USD / 百万 Token"
+        result.note = hasWriteRate ? "OpenAI Standard · 按留存时长计费" : "OpenAI Standard · USD / 百万 Token"
         return result
     }
 }

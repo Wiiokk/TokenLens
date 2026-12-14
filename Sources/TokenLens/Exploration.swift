@@ -225,6 +225,7 @@ struct WeeklyReport: Sendable {
     var sessions: [(name: String, tokens: Int)] = []
     var days: [(date: Date, tokens: Int)] = []
     var busiestHour: Int?
+    var directWebCalls = 0
     var hasPrevious = false
 
     var comparison: String {
@@ -251,6 +252,7 @@ struct WeeklyReport: Sendable {
             }
             guard e.date >= start && e.date < now else { continue }
             report.totals.add(e, cost: costs[i])
+            report.directWebCalls += e.deepSeekWeb?.directCalls ?? 0
             projects[e.project, default: 0] += e.total
             models[Pricing.displayName(e.model), default: 0] += e.total
             sessions[e.sessionId, default: 0] += e.total

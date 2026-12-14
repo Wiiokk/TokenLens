@@ -60,6 +60,8 @@ struct LedgerIndex: Sendable {
 
     /// Explicit allowlist. Raw prompts, tool arguments and response excerpts are read on demand.
     private struct Entry: Codable {
+        // Reparse old entries in place so a retained immutable transcript gains its new billing fields.
+        var billingSchema = 1
         let identity: LedgerFileIdentity
         let modified: Date
         let offset: Int
@@ -109,7 +111,7 @@ struct LedgerIndex: Sendable {
         let payload = data.dropFirst(32)
         guard SHA256.hash(data: payload).elementsEqual(data.prefix(32)),
               let entry = try? JSONDecoder().decode(Entry.self, from: payload),
-              identity == nil || identity == entry.identity else { return nil }
+              entry.billingSchema == 1, identity == nil || identity == entry.identity else { return nil }
         return entry.restore(path: path)
     }
 

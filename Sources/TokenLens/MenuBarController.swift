@@ -13,6 +13,7 @@ final class MenuBarController: NSObject {
     private var installed = false
     private var motionDisabled = false
     private let statusRoll = StatusTitleRoll()
+    private var showingWaitIcon = false
     private var lastMode: MenuBarMode?
     private var lastTheme: ThemeMode?
     private var visibilityObservation: NSKeyValueObservation?
@@ -80,7 +81,11 @@ final class MenuBarController: NSObject {
     private func updateStatus() {
         withObservationTracking {
             let mode = settings.menuBarMode
-            let title = mode == .icon ? "" : " " + store.menuBarTitle
+            let waiting = store.waitingAgents
+            let label = waiting.count > 1 ? "等待确认 · " + String(waiting.count) : waiting.first.map {
+                $0.displayName.count <= 12 ? $0.displayName + " 等你确认" : "等你确认"
+            }
+            let title = mode == .icon ? "" : " " + (label ?? store.menuBarTitle)
             let value: Double?
             switch mode {
             case .tokens: value = Double(store.today.total)
@@ -88,13 +93,19 @@ final class MenuBarController: NSObject {
             case .both, .icon: value = nil
             }
             if let button = item.button {
-                statusRoll.show(title, value: value, on: button,
-                    animate: installed && item.isVisible && !motionDisabled && mode != .icon &&
+                if showingWaitIcon != !waiting.isEmpty {
+                    showingWaitIcon = !waiting.isEmpty
+                    button.image = NSImage(systemSymbolName: showingWaitIcon ? "hand.raised.fill" : "chart.bar.xaxis",
+                                           accessibilityDescription: showingWaitIcon ? "会话等你确认" : "Token Lens 用量")
+                }
+                statusRoll.show(title, value: waiting.isEmpty ? value : nil, on: button,
+                    animate: waiting.isEmpty && installed && item.isVisible && !motionDisabled && mode != .icon &&
                         mode == lastMode && settings.theme == lastTheme)
             }
             lastMode = mode
             lastTheme = settings.theme
-            item.button?.toolTip = "Token Lens · 今日全部来源 · ⌘⇧M 打开用量面板"
+            item.button?.toolTip = waiting.first.map { $0.displayName + " 等你确认 · 点击查看会话" }
+                ?? "Token Lens · 今日全部来源 · ⌘⇧M 打开用量面板"
             switch settings.theme {
             case .system: popover.appearance = nil
             case .light: popover.appearance = NSAppearance(named: .aqua)

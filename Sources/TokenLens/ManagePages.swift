@@ -195,7 +195,7 @@ struct SourcesPage: View {
                     VStack(alignment: .leading, spacing: 5) {
                         note("Claude Code：读取 ~/.claude/projects（以及 ~/.config/claude、CLAUDE_CONFIG_DIR、Cowork 任务和你添加的目录）下每条 API 响应的 usage，按消息 ID 去重。")
                         note("Claude 对话：网页和 App 的对话不在本机留记录，服务器也不返回 token 数。连接 claude.ai 后，Token Lens 按文字长度估算每条回复（不含系统提示），标为「估算」，不计入套餐价值和额度估算；只保存数字和标题。")
-                        note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除，思考已包含在输出中。额度按上报来源和窗口分列，只有 Codex 快照时无法判断是否与聊天共用额度。普通 ChatGPT 网页对话不计入本机 Token。")
+                        note("Codex（ChatGPT）：读取 ~/.codex/sessions 中的 token_usage_record，按 response_id 去重；缓存输入从输入中扣除，思考已包含在输出中。额度按账户返回的池与窗口分列，可在首页点刷新直读。单个 Codex 读数不足以判断与聊天的共用范围。普通 ChatGPT 网页对话不计入本机 Token。")
                         note("Google Antigravity：按客户端归集，模型按实际标识归属厂商；只有带 Token 计数的步骤进入用量账本。")
                         note("DeepSeek Harness 读取各会话最新一代日志。子代理用量归入父会话，分支继承的历史不重复计算。搜索模型请求单列次数，缺少 Token 读数时不估算。")
                         note("Claude Code、Codex 和 Harness 中的 DeepSeek 请求按实际模型归类。已知型号按峰谷价换算 API 金额，未知型号标记为未定价。")
@@ -290,15 +290,31 @@ struct SourceCard: View {
                 RollingNumber("发现 \(found) 个文件，含 \(packed) 个压缩文件 · 跳过 \(skipped) · 读取失败 \(source.failed) · 重复记录 \(duplicates)")
                     .font(.mono(10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if source.client == .claudeCode && source.enabled {
+                if store.isDemo {
+                    Label("缓存回放与等待确认 · 合成演示", systemImage: "waveform.path")
+                        .font(.mono(10)).foregroundStyle(.secondary)
+                } else {
+                    ClaudeCacheSetupRow()
+                    ConsentHookSetup(settings: settings)
+                }
+            }
             if source.client == .antigravity && source.enabled {
                 DisclosureGroup("记录 Antigravity CLI 用量") {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("在终端运行命令，将示例任务替换为你的任务。原始输出继续显示在终端，Token Lens 只保存用量记录。")
                         Text("agy -p '你的任务' --output-format stream-json | '/Applications/Token Lens.app/Contents/MacOS/TokenLens' --capture-antigravity")
                             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        Text("如需显示官方额度，可在 Antigravity CLI 的 statusLine 配置中使用以下命令。已有自定义状态栏时，可从自己的脚本将同一份 JSON 传给它。")
-                        Text("'/Applications/Token Lens.app/Contents/MacOS/TokenLens' --antigravity-statusline")
-                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        Text("如需显示官方额度和待确认会话，可在 Antigravity CLI 的 statusLine 配置中使用以下命令。已有自定义状态栏时，可从自己的脚本将同一份 JSON 传给它。")
+                        let command = "'/Applications/Token Lens.app/Contents/MacOS/TokenLens' --antigravity-statusline"
+                        HStack(spacing: 7) {
+                            Text(command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(command, forType: .string)
+                            } label: { Image(systemName: "doc.on.doc") }
+                                .controlSize(.mini).help("复制状态栏命令").accessibilityLabel("复制状态栏命令")
+                        }
                         Link("Google 状态栏配置", destination: URL(string: "https://antigravity.google/docs/cli/statusline/")!)
                         Link("Google CLI 文档", destination: URL(string: "https://antigravity.google/docs/cli/")!)
                     }.font(.caption).foregroundStyle(.secondary)

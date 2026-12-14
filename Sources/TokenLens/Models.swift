@@ -277,7 +277,9 @@ struct UsageEvent: Sendable, Codable {
     var indexedDetailFile: String? = nil
     var indexedDetailIdentity: LedgerFileIdentity? = nil
 
-    var cacheWrite: Int { write5m + write1h }
+    var openAIWrites: CacheWriteRetention?
+    var deepSeekWeb: DeepSeekWebUsage?
+    var cacheWrite: Int { write5m + write1h + (openAIWrites?.total ?? 0) }
     var total: Int { input + output + cacheWrite + cacheRead }
     /// Prompt-side size of the request, for long-context price tiers.
     var promptSize: Int { input + cacheWrite + cacheRead }
@@ -658,6 +660,10 @@ enum Fmt {
     static func tokens(_ v: Int) -> String { compact(Double(v)) }
 
     static func exact(_ v: Int) -> String { v.formatted() }
+
+    static func billingMoney(_ value: Double, currency: Currency? = nil) -> String {
+        (currency ?? Self.currency).symbol + value.formatted(.number.precision(.fractionLength(2...8)))
+    }
 
     static func money(_ v: Double, digits: Int? = nil, currency: Currency? = nil) -> String {
         let s = (currency ?? Self.currency).symbol

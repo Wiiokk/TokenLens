@@ -160,12 +160,13 @@ final class AppSettings {
             let version = d.integer(forKey: "priceRulesVersion")
             var updated = version < 1 ? Pricing.migrate(saved, addMissingTerra: false) : saved
             if version < 2 { updated = Pricing.migrateProviders(updated) }
+            if version < 3 { updated = Pricing.migrateRetention(updated) }
             rules = updated
-            if version < 2, let migrated = try? JSONEncoder().encode(updated) { d.set(migrated, forKey: "rules") }
+            if version < 3, let migrated = try? JSONEncoder().encode(updated) { d.set(migrated, forKey: "rules") }
         } else {
             rules = Pricing.defaults
         }
-        d.set(2, forKey: "priceRulesVersion")
+        d.set(3, forKey: "priceRulesVersion")
         autoUpdatePrices = d.bool(forKey: "autoUpdatePrices")
         if let data = d.data(forKey: "officialOpenAIPricing"),
            let cache = try? JSONDecoder().decode(PriceCache.self, from: data),

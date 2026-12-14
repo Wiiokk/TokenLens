@@ -326,6 +326,7 @@ struct PlanStatus: Sendable {
 final class UsageStore {
     let settings: AppSettings
     let boost = BoostMonitor()
+    let consent = ConsentMonitor()
     var isDemo: Bool { demo }
 
     private(set) var customPeriod = CustomPeriod.load(from: AppPreferences.defaults)
@@ -353,6 +354,44 @@ final class UsageStore {
     private(set) var antigravityQuota: AntigravityQuota?
     private(set) var codexQuota: CodexQuota?
     private(set) var chatGPTQuota: CodexQuota?
+    private(set) var accountLimits: CodexAccountLimits?
+    private(set) var readingAccountLimits = false
+    private var accountLimitFailure: (root: String, message: String)?
+
+    private var quotaRoot: String {
+        URL(fileURLWithPath: (settings.codexPath as NSString).expandingTildeInPath).standardizedFileURL.path
+    }
+
+    var accountLimitError: String? {
+        guard settings.codexEnabled, accountLimitFailure?.root == quotaRoot else { return nil }
+        return accountLimitFailure?.message
+    }
+
+    var currentAccountLimits: CodexAccountLimits? {
+        guard settings.codexEnabled, let reading = accountLimits, reading.root == quotaRoot else { return nil }
+        // A new local report may come from a different login. Never blend pools across readings.
+        if let log = [codexQuota, chatGPTQuota].compactMap({ $0 }).max(by: { $0.observedAt < $1.observedAt }),
+           log.observedAt > reading.observedAt,
+           (log.accountKey != reading.accountKey || log.observedAt.timeIntervalSince(reading.observedAt) > 900) { return nil }
+        return reading
+    }
+
+    func refreshAccountLimits() async {
+        guard settings.codexEnabled, !readingAccountLimits else { return }
+        if demo { return }
+        let root = quotaRoot
+        readingAccountLimits = true
+        accountLimitFailure = nil
+        defer { readingAccountLimits = false }
+        do {
+            let result = try await Task.detached(priority: .userInitiated) { try CodexAccountLimits.read(root: root) }.value
+            if settings.codexEnabled && root == quotaRoot { accountLimits = result }
+        } catch {
+            if settings.codexEnabled && root == quotaRoot {
+                accountLimitFailure = (root, (error as? LimitReadError)?.errorDescription ?? "无法启动 Codex 或读取响应")
+            }
+        }
+    }
     @ObservationIgnored private var selectedHomeProvider: HomeProvider
     private(set) var month = MonthBudget()
     private(set) var pulse = Pulse()
@@ -422,6 +461,7 @@ final class UsageStore {
         settings.onChange = { [weak self] in self?.settingsChanged() }
         startTicker()
         if demo {
+            if CommandLine.arguments.contains("--demo-consent") { consent.apply(ConsentLedger.demo()) }
             let fixture = ExplorationDiagnostics.fixture(now: .now, allProviders: true)
             events = CommandLine.arguments.contains("--demo-empty") ? [] : fixture.events
             sources = Client.allCases.map { client in
@@ -462,6 +502,7 @@ final class UsageStore {
             // The DeepSeek balance is fetched only when its card is shown: reading the key from the Keychain
             // can raise a password prompt (once per build) and must not block launch.
         }
+        consent.start()
         scheduleTimer()
         startWatching()
         account.onChange = { [weak self] in self?.rebuild() }

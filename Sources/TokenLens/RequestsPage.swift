@@ -288,15 +288,42 @@ struct RequestInspector: View {
                 }
 
                 section("费用") {
-                    if let e, let parts = book.breakdown(e) {
-                        ForEach(parts.filter { $0.amount > 0 }, id: \.label) { p in row(p.label, Fmt.money(p.amount, digits: 4), numeric: p.amount) }
-                        Divider().opacity(0.4)
-                        row("合计", item.cost.map { Fmt.money($0, digits: 4) } ?? "未定价", numeric: item.cost)
-                        row("缓存节省", Fmt.money(item.saved, digits: 4), numeric: item.saved)
+                    if let e {
+                        if let parts = book.breakdown(e) {
+                            ForEach(parts.filter { $0.amount > 0 }, id: \.label) { p in
+                                row(p.label, Fmt.money(p.amount, digits: 4), numeric: p.amount)
+                            }
+                            Divider().opacity(0.4)
+                            row("合计", item.cost.map { Fmt.money($0, digits: 4) } ?? "未定价", numeric: item.cost)
+                            row("缓存节省", Fmt.money(item.saved, digits: 4), numeric: item.saved)
+                        } else if let range = book.costRange(e) {
+                            row("可核对范围", Fmt.billingMoney(range.lowerBound) + " – " + Fmt.billingMoney(range.upperBound))
+                        }
+                        if book.pendingSearchFee(e), let known = book.knownTokenCost(e) {
+                            row("Token 已知小计", Fmt.billingMoney(known))
+                        }
+                        if let writes = e.openAIWrites, writes.thirtyMinutes + writes.twelveHours > 0 {
+                            row("写入 · 30 分钟 / 12 小时", Fmt.exact(writes.thirtyMinutes) + " / " + Fmt.exact(writes.twelveHours))
+                        }
+                        if let web = e.deepSeekWeb {
+                            if web.modelCalls > 0 {
+                                let fee = e.date >= PriceBook.deepSeekSearchChange ? " · 调用费 ¥0" : ""
+                                row("模型内搜索 / 抓取", "\(web.modelSearches) / \(web.modelFetches)" + fee)
+                            }
+                            if web.modelAttempts > 0 { row("搜索模型请求", "\(web.modelAttempts) 次") }
+                            if web.directCalls > 0 {
+                                row("独立搜索 / 抓取", "\(web.directSearches) / \(web.directFetches)")
+                                row("已核对调用费", Fmt.billingMoney(Double(web.directCalls) * PriceBook.deepSeekSearchRate, currency: .cny))
+                            }
+                        }
                         let notes = book.conditions(e)
-                        if !notes.isEmpty { Text(notes.joined(separator: " · ")).font(.mono(10.5)).foregroundStyle(.tertiary) }
+                        if !notes.isEmpty { Text(notes.joined(separator: " · ")).font(.mono(10.5)).foregroundStyle(.secondary) }
+                        if !AppPreferences.isDemo, e.kind == .request, !e.recordID.isEmpty,
+                           e.vendor == .deepseek || e.client == .codex || e.deepSeekWeb?.hasEvidence == true {
+                            SearchReceiptPicker(event: e).id(e.recordID)
+                        }
                     } else {
-                        Text("这个模型没有单价，未计入费用").font(.mono(11)).foregroundStyle(.secondary)
+                        Text("缺少原始费用记录").font(.mono(11)).foregroundStyle(.secondary)
                     }
                 }
 
@@ -305,7 +332,7 @@ struct RequestInspector: View {
                         logLine("stop", d?.stopReason.map(Self.stopLabel) ?? "—")
                         if let id = d?.requestId { logLine("id", id) }
                         if let tier = d?.serviceTier { logLine("tier", tier) }
-                        if let e, e.webCalls > 0 {
+                        if let e, e.webCalls > 0 && e.deepSeekWeb == nil {
                             let description = e.client == .harness ? "\(e.webCalls) 次搜索模型请求" : "\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取"
                             logLine("web", description, numeric: Double(e.webCalls))
                         }

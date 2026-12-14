@@ -471,7 +471,7 @@ private struct OnlinePriceList: View {
                     GridRow { Text("长上下文"); rate(rule.longCacheWrite); rate(rule.longCacheWrite12h) }
                 }
             }
-            Text("日志仅含写入数量时，按 30 分钟估算。").font(.caption).foregroundStyle(.secondary)
+            Text("时长未知且两档价格齐全时，请求详情显示金额范围。").font(.caption).foregroundStyle(.secondary)
         }.padding(14)
     }
 }

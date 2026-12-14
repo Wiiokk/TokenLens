@@ -142,6 +142,10 @@ struct WeeklyReportCard: View {
             Rectangle().fill(ink.opacity(0.1)).frame(height: 1)
             VStack(alignment: .leading, spacing: 5) {
                 Text("仅统计本机可读记录 · 用量包含缓存与后台记录 · API 等价金额并非订阅账单")
+                if report.directWebCalls > 0 {
+                    let verifiedFee = Fmt.billingMoney(Double(report.directWebCalls) * PriceBook.deepSeekSearchRate, currency: .cny)
+                    Text("独立搜索与抓取 · 已核对 \(report.directWebCalls) 次" + (presentation.privacy.amounts ? " · " + verifiedFee : ""))
+                }
                 if report.totals.unpriced > 0 { Text("\(report.totals.unpriced) 条记录未定价；金额仅覆盖已定价部分") }
                 Text("生成于 " + report.generatedAt.formatted(.dateTime.year().month().day().hour().minute())
                      + " · " + TimeZone.current.identifier)

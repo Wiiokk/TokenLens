@@ -24,6 +24,14 @@ struct HarnessUsage {
             output = count("completion_tokens") ?? 0
             write = 0
             reasoning = (usage["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
+        } else if let details = usage["input_tokens_details"] as? [String: Any], let prompt = count("input_tokens") {
+            let cached = details["cached_tokens"] as? Int ?? 0
+            guard prompt >= 0 && (0...prompt).contains(cached) else { return nil }
+            input = prompt - cached
+            read = cached
+            write = 0
+            output = count("output_tokens") ?? 0
+            reasoning = (usage["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
         } else {
             input = count("inputTokens") ?? count("input_tokens") ?? 0
             output = count("outputTokens") ?? count("output_tokens") ?? 0

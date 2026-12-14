@@ -8,8 +8,10 @@ struct TimelinePlotRows: Sendable {
     let overview: [AnalysisRecord]
     let switches: [AnalysisRecord]
     let indices: [String: Int]
+    let hasClaudeCode: Bool
 
     init(_ timeline: SessionTimeline = .init()) {
+        hasClaudeCode = timeline.records.contains { $0.event.client == .claudeCode }
         rows = timeline.requests
         estimated = timeline.records.filter { $0.event.client == .chat && !$0.event.kind.isHidden }
         overview = SessionTimeline.sampled(rows)
@@ -53,6 +55,10 @@ struct SessionTimelineView: View {
     @ViewState private var detail: AnalysisRecord?
     @ViewState private var prepared = TimelinePlotRows()
     @ViewState private var loadedScope: String?
+    @ViewState private var cacheMarks: [ClaudeCacheMark] = []
+    @ViewState private var hoveredCache: ClaudeCacheMark?
+    @ViewState private var cacheRevision = 0
+    private struct ReplayScope: Equatable { let timeline: String?; let revision: Int }
     private struct PlotScope: Equatable { let loaded: String?; let range: ClosedRange<Date>? }
     @ViewState private var sampledScope: PlotScope?
     @ViewState private var zoomSample: [AnalysisRecord] = []
@@ -69,8 +75,8 @@ struct SessionTimelineView: View {
     private var selected: AnalysisRecord? { selectedID.flatMap { prepared.indices[$0] }.map { requests[$0] } }
     private var domain: ClosedRange<Date> {
         if let zoom { return zoom }
-        let first = fullSession ? min(timeline.interval.start, execution.compactions.first?.date ?? timeline.interval.start) : timeline.interval.start
-        let lastEvent = fullSession ? max(timeline.interval.end, execution.compactions.last?.date ?? timeline.interval.end) : timeline.interval.end
+        let first = fullSession ? min(timeline.interval.start, execution.compactions.first?.date ?? timeline.interval.start, cacheMarks.first?.date ?? timeline.interval.start) : timeline.interval.start
+        let lastEvent = fullSession ? max(timeline.interval.end, execution.compactions.last?.date ?? timeline.interval.end, cacheMarks.last?.date ?? timeline.interval.end) : timeline.interval.end
         let last = max(first.addingTimeInterval(1), lastEvent)
         let pad = max(1, last.timeIntervalSince(first) * 0.02)
         return first.addingTimeInterval(-pad)...last.addingTimeInterval(pad)
@@ -95,7 +101,8 @@ struct SessionTimelineView: View {
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 10) {
                         chartTitle("请求上下文", note: "淡色区域为缓存读取")
-                        contextChart.frame(height: 155)
+                        contextChart.frame(height: prepared.hasClaudeCode ? 133 : 155)
+                        if prepared.hasClaudeCode { CacheReplayReadout(mark: hoveredCache, isEmpty: cacheMarks.isEmpty) }
                         chartTitle("输出", note: "含思考 Token")
                         outputChart.frame(height: 90)
                         chartTitle("API 等价金额", note: "未定价请求保留缺口")
@@ -144,6 +151,24 @@ struct SessionTimelineView: View {
             if let selectedID, rows.estimated.contains(where: { $0.id == selectedID }) { showEstimates = true }
             if selectedID.flatMap({ rows.indices[$0] }) == nil { selectedID = rows.rows.first?.id }
         }
+        .task(id: ReplayScope(timeline: loadedScope, revision: cacheRevision)) {
+            guard prepared.hasClaudeCode, loadedScope == taskID else { cacheMarks = []; hoveredCache = nil; return }
+            let scope = taskID, id = sessionID
+            if store.isDemo, let first = prepared.rows.first, let last = prepared.rows.last {
+                cacheMarks = ClaudeCacheReplay.demoMarks(from: first.event.date, to: last.event.date)
+                hoveredCache = nil
+                return
+            }
+            let interval = fullSession ? nil : timeline.interval
+            let marks = await Task.detached(priority: .utility) {
+                ClaudeCacheReplay.marks(for: id, interval: interval)
+            }.value
+            guard !Task.isCancelled, taskID == scope else { return }
+            cacheMarks = marks
+            hoveredCache = nil
+        }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: ClaudeCacheReplay.changed,
+                            object: LedgerIndex.key(sessionID) as NSString)) { _ in cacheRevision += 1 }
         .task(id: plotScope) {
             let key = plotScope
             guard let range = key.range, key.loaded == taskID else { return }
@@ -234,10 +259,11 @@ struct SessionTimelineView: View {
                 RuleMark(x: .value("Codex 压缩", c.date)).foregroundStyle(Palette.warning.opacity(0.8))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
+            CacheReplayTicks(marks: cacheMarks.filter { domain.contains($0.date) }, selectedID: hoveredCache?.id)
             cursorMarks
         }
         .chartXScale(domain: domain).chartYAxis { yAxis }.chartXAxis { xAxis }
-        .chartOverlay { proxy in interaction(proxy) }
+        .chartOverlay { proxy in interaction(proxy, showCache: true) }
         .accessibilityLabel("请求上下文随时间变化，淡色区域表示缓存读取。使用左右按钮逐请求查看。")
     }
 
@@ -290,9 +316,23 @@ struct SessionTimelineView: View {
         }
     }
 
-    private func interaction(_ proxy: ChartProxy) -> some View {
+    private func interaction(_ proxy: ChartProxy, showCache: Bool = false) -> some View {
         GeometryReader { geo in
             Rectangle().fill(.clear).contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    guard showCache, !cacheMarks.isEmpty else { return }
+                    var nearest: ClaudeCacheMark?
+                    if case let .active(location) = phase, let plot = proxy.plotFrame {
+                        let x = location.x - geo[plot].minX
+                        if let date: Date = proxy.value(atX: x) {
+                            let i = cacheMarks.partitioningIndex { $0.date >= date }
+                            let candidates = cacheMarks[max(0, i-1)..<min(cacheMarks.count, i+1)]
+                            nearest = candidates.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+                            if let mark = nearest, !domain.contains(mark.date) || abs((proxy.position(forX: mark.date) ?? .infinity) - x) > 8 { nearest = nil }
+                        }
+                    }
+                    if hoveredCache != nearest { hoveredCache = nearest }
+                }
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { drag in
                         guard let plot = proxy.plotFrame else { return }
@@ -336,6 +376,7 @@ struct SessionTimelineView: View {
                     stat("记录的窗口上限", Fmt.tokens(limit), Double(limit))
                 }
                 stat("缓存占比", r.event.promptSize > 0 ? Fmt.percent(Double(r.event.cacheRead) / Double(r.event.promptSize)) : "—", r.event.promptSize > 0 ? Double(r.event.cacheRead) / Double(r.event.promptSize) : nil)
+                if r.event.client == .claudeCode { stat("缓存写入", Fmt.tokens(r.event.cacheWrite), Double(r.event.cacheWrite)) }
                 stat("输出（含思考）", Fmt.tokens(r.event.output), Double(r.event.output))
                 stat("其中思考", Fmt.tokens(r.event.thinking), Double(r.event.thinking))
                 stat("API 等价", RequestsPage.money(r.cost), r.cost)
@@ -361,12 +402,22 @@ struct SessionTimelineView: View {
                     Text("Codex 压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()))
                         .foregroundStyle(Palette.warning)
                 }
+                ForEach(cacheMarks) { mark in
+                    Button {
+                        hoveredCache = mark
+                        if let nearest = prepared.nearest(to: mark.date) { selectedID = nearest.id }
+                        if !domain.contains(mark.date) { zoom = nil }
+                    } label: {
+                        Text(mark.title + " " + mark.date.formatted(.dateTime.hour().minute()))
+                    }.buttonStyle(.plain).foregroundStyle(Palette.series(4)).help(mark.detail)
+                        .accessibilityLabel(mark.title + " · " + mark.detail)
+                }
                 ForEach(switches) { r in
                     Button { selectedID = r.id; zoom = nil } label: {
                         Text("切换 " + r.event.date.formatted(.dateTime.month().day().hour().minute()) + " · " + Pricing.displayName(r.event.model))
                     }.buttonStyle(.plain).foregroundStyle(Palette.accent)
                 }
-                if timeline.compactions.isEmpty && execution.compactions.isEmpty && switches.isEmpty {
+                if timeline.compactions.isEmpty && execution.compactions.isEmpty && switches.isEmpty && cacheMarks.isEmpty {
                     Text("此范围没有记录到压缩或模型切换").foregroundStyle(.secondary)
                 }
             }.font(.mono(9)).padding(.vertical, 3)
@@ -387,5 +438,37 @@ struct SessionTimelineView: View {
         let row = requests[min(requests.count - 1, max(0, index + step))]
         selectedID = row.id
         if !domain.contains(row.event.date) { zoom = nil }
+    }
+}
+
+struct CacheReplayReadout: View {
+    let mark: ClaudeCacheMark?
+    let isEmpty: Bool
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "circle.dashed").foregroundStyle(Palette.series(4))
+            if let mark {
+                Text(mark.date.formatted(.dateTime.hour().minute().second()) + (mark.approximateTime ? " 观测" : ""))
+                Text(mark.detail)
+            } else if isEmpty {
+                Text("此范围暂无重建记录").help("在数据源中接入 Claude Code 状态栏，可记录此后的主会话缓存重建。")
+            } else {
+                Text("缓存回放 · 悬停刻度查看重建")
+            }
+            Spacer(minLength: 0)
+        }.font(.mono(9)).foregroundStyle(.secondary)
+    }
+
+}
+
+struct CacheReplayTicks: ChartContent {
+    let marks: [ClaudeCacheMark]
+    let selectedID: String?
+    var body: some ChartContent {
+        ForEach(marks) { mark in
+            RuleMark(x: .value("缓存重建", mark.date))
+                .foregroundStyle(Palette.series(4).opacity(mark.id == selectedID ? 1 : 0.65))
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
+        }
     }
 }

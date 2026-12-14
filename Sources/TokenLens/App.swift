@@ -6,14 +6,27 @@ struct Entry {
     static func main() {
         StartupTrace.mark("boot")
         let args = CommandLine.arguments
+        if args.count == 2, args[1] == "--claude-cache-statusline" || args[1] == "--claude-cache-tap" {
+            ClaudeCacheReplay.capture(passthrough: args[1] == "--claude-cache-tap")
+            return
+        }
+        if args.count == 2, args[1] == "--claude-consent-hook" {
+            let now = Date.now
+            if let data = try? ConsentLedger.readPayload(from: .standardInput) {
+                try? ConsentLedger.handle(data, client: .claudeCode, now: now)
+            }
+            return
+        }
         if args.contains("--capture-antigravity") || args.contains("--antigravity-statusline") {
             let root = UserDefaults.standard.string(forKey: "antigravityPath")
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini").path
             do {
                 if args.contains("--antigravity-statusline") {
-                    let data = FileHandle.standardInput.readData(ofLength: 1_048_577)
-                    guard data.count <= 1_048_576 else { throw CocoaError(.fileReadTooLarge) }
-                    guard let snapshot = try AntigravityQuota.parse(data, at: .now) else {
+                    let now = Date.now
+                    let data = try ConsentLedger.readPayload(from: .standardInput)
+                    // An optional activity write cannot interrupt the CLI's existing quota display.
+                    try? ConsentLedger.handle(data, client: .antigravity, now: now)
+                    guard let snapshot = try AntigravityQuota.parse(data, at: now) else {
                         print("Antigravity")
                         return
                     }
@@ -257,6 +270,7 @@ struct MenuBarPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            if !store.activeAgents.isEmpty { ConsentList(sessions: store.activeAgents) }
             todayBlock
             vendorBar
             if settings.homeProvider == .chatgpt { codexPlanBlock }
@@ -293,9 +307,14 @@ struct MenuBarPanel: View {
             // One scheduled transition expires the badge even if no new log arrives.
             TimelineView(.explicit(last.map { [$0, $0.addingTimeInterval(StatusDot.liveWindow)] } ?? [.distantPast])) { clock in
                 let live = StatusDot.isLive(last, at: clock.date)
-                HStack(spacing: 2) {
-                    StatusDot(active: live, boosted: store.boost.enabled)
-                    LiveStatusLabel(active: live, boosted: store.boost.enabled)
+                if store.waitingAgents.isEmpty {
+                    HStack(spacing: 2) {
+                        StatusDot(active: live, boosted: store.boost.enabled)
+                        LiveStatusLabel(active: live, boosted: store.boost.enabled)
+                    }
+                } else {
+                    Label("等你确认", systemImage: "hand.raised.fill")
+                        .font(.mono(10, weight: .semibold)).foregroundStyle(Palette.warning)
                 }
             }
             Spacer()
@@ -407,7 +426,7 @@ struct MenuBarPanel: View {
                 let reports = store.reportedQuotas
                 if settings.codexEnabled, !reports.isEmpty {
                     ForEach(reports) { report in
-                        sectionTitle(report.id + " 上报额度", trailing: report.snapshot.planLabel)
+                        sectionTitle(report.title, trailing: report.snapshot.planLabel)
                         HStack(alignment: .top, spacing: 14) {
                             ForEach(report.snapshot.windows) { window in
                                 CodexQuotaGauge(window: window, now: context.date)

@@ -255,7 +255,8 @@ struct UsageTests {
         #expect(Pricing.migrate([custom]).first?.input == 42)
         #expect(Pricing.migrate([]).contains { $0.pattern == custom.pattern })
         let book = PriceBook(rules: [Pricing.terra61], usdToCny: 7, display: .usd)
-        var e = event(input: 0, output: 0, cacheRead: 0, write: 300_000)
+        var e = event(input: 0, output: 0, cacheRead: 0)
+        e.openAIWrites = CacheWriteRetention(total: 300_000, thirtyMinutes: 300_000)
         e.model = custom.pattern
         #expect(abs(try #require(book.cost(e)) - 0.75) < 0.000001)
         #expect(abs(try #require(book.breakdown(e)).reduce(0) { $0 + $1.amount } - 0.75) < 0.000001)

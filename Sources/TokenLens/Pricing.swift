@@ -187,12 +187,29 @@ struct PriceBook: Sendable {
         rule(for: model).map { onlineIDs.contains($0.id) } ?? false
     }
 
-    private func missingOfficialWriteRate(_ rule: PriceRule, event: UsageEvent) -> Bool {
-        guard event.cacheWrite > 0, onlineIDs.contains(rule.id) else { return false }
-        if let threshold = rule.longThreshold, event.promptSize > threshold {
-            return rule.longCacheWrite == nil
+    private func writeCharge(_ e: UsageEvent, rule: PriceRule, long: Bool, input: Double,
+                             upperBound: Bool) -> Double? {
+        guard e.cacheWrite > 0 else { return 0 }
+        let short = long ? rule.longCacheWrite : rule.cacheWrite
+        if rule.vendor == .openai {
+            let retention = e.openAIWrites ?? CacheWriteRetention(total: e.cacheWrite)
+            let extended = long ? rule.longCacheWrite12h : rule.cacheWrite12h
+            guard retention.thirtyMinutes == 0 || short != nil,
+                  retention.twelveHours == 0 || extended != nil else { return nil }
+            var amount = Double(retention.thirtyMinutes) * (short ?? 0) + Double(retention.twelveHours) * (extended ?? 0)
+            if retention.unknown > 0 {
+                guard let short, let extended else { return nil }
+                amount += Double(retention.unknown) * (upperBound ? max(short, extended) : min(short, extended))
+            }
+            return amount
         }
-        return rule.cacheWrite == nil
+        if let rate = short ?? rule.cacheWrite { return Double(e.cacheWrite) * rate }
+        if rule.vendor == .anthropic {
+            // A 30m/12h OpenAI write has no corresponding Anthropic 5m/1h tier in simulations.
+            guard e.openAIWrites == nil else { return nil }
+            return Double(e.write5m) * input * 1.25 + Double(e.write1h) * input * 2
+        }
+        return Double(e.cacheWrite) * input
     }
 
     private func tokenMultiplier(_ rule: PriceRule, for event: UsageEvent) -> Double {
@@ -209,48 +226,59 @@ struct PriceBook: Sendable {
         let currency: Currency
     }
 
-    private func charges(_ e: UsageEvent) -> Charges? {
-        guard let rule = rule(for: e.model), !missingOfficialWriteRate(rule, event: e) else { return nil }
+    private func charges(_ e: UsageEvent, upperBound: Bool = false) -> Charges? {
+        guard let rule = rule(for: e.model) else { return nil }
         let long = rule.longThreshold.map { e.promptSize > $0 } ?? false
         let input = long ? rule.longInput ?? rule.input : rule.input
         let output = long ? rule.longOutput ?? rule.output : rule.output
         let read = rule.cacheReadRate(long: long)
         guard e.cacheRead == 0 || read != nil else { return nil }
-        let write: Double
-        if let rate = long ? rule.longCacheWrite ?? rule.cacheWrite : rule.cacheWrite {
-            write = Double(e.cacheWrite) * rate
-        } else if rule.vendor == .anthropic {
-            write = Double(e.write5m) * input * 1.25 + Double(e.write1h) * input * 2
-        } else {
-            write = Double(e.cacheWrite) * input
-        }
-        // Search uses its own billing currency and is exempt from token discounts.
-        let search = e.searches == 0 ? 0 : convert(Double(e.searches) * Self.searchPrice(rule.vendor, event: e),
-                                                   from: Self.searchCurrency(rule.vendor))
+        guard let write = writeCharge(e, rule: rule, long: long, input: input, upperBound: upperBound) else { return nil }
+        // A direct DeepSeek receipt is denominated in CNY, independently of the model price.
+        let web = e.deepSeekWeb
+        let direct = Double(web?.directCalls ?? 0) * Self.deepSeekSearchRate
+        let modelFee = e.date < Self.deepSeekSearchChange ? Double(web?.modelCalls ?? 0) * Self.deepSeekSearchRate : 0
+        var search = convert(direct + modelFee, from: .cny)
+        if rule.vendor == .anthropic { search += convert(Double(e.searches) * 0.01, from: .usd) }
         return Charges(input: Double(e.input) * input, output: Double(e.output) * output,
                        read: Double(e.cacheRead) * (read ?? 0), write: write,
                        multiplier: tokenMultiplier(rule, for: e), search: search, currency: rule.currency)
     }
 
-    func cost(_ e: UsageEvent) -> Double? {
-        guard let c = charges(e) else { return nil }
+    static let deepSeekSearchChange = Date(timeIntervalSince1970: 1_794_974_400)
+    static let deepSeekSearchRate = 0.005
+
+    private func amount(_ c: Charges) -> Double {
         let tokens = (c.input + c.output + c.read + c.write) / 1_000_000 * c.multiplier
         return convert(tokens, from: c.currency) + c.search
     }
 
-    /// Model-triggered DeepSeek search/fetch stopped incurring a per-call fee at 2026-11-18 12:00 Beijing.
-    /// Harness logs the *request* sent to the search model, not a count of successful billable searches.
-    private static let deepSeekSearchChange = Date(timeIntervalSince1970: 1_794_974_400)
-
-    static func searchPrice(_ vendor: Vendor, event: UsageEvent) -> Double {
-        switch vendor {
-        case .anthropic: 0.01
-        case .deepseek: event.client != .harness && event.date < deepSeekSearchChange ? 0.005 : 0
-        default: 0
+    func pendingSearchFee(_ e: UsageEvent) -> Bool {
+        if let web = e.deepSeekWeb {
+            return web.unverified > 0 || (e.date < Self.deepSeekSearchChange && web.modelAttempts > web.modelCalls)
         }
+        return e.vendor == .deepseek && e.webCalls > 0
     }
 
-    static func searchCurrency(_ vendor: Vendor) -> Currency { vendor == .deepseek ? .cny : .usd }
+    func knownTokenCost(_ e: UsageEvent) -> Double? {
+        guard e.vendor == .deepseek, let charges = charges(e) else { return nil }
+        return amount(charges) - charges.search
+    }
+
+    func costRange(_ e: UsageEvent) -> ClosedRange<Double>? {
+        guard !pendingSearchFee(e), let low = charges(e) else { return nil }
+        let lower = amount(low)
+        if e.vendor == .openai && e.cacheWrite > 0 && (e.openAIWrites?.unknown ?? e.cacheWrite) > 0 {
+            guard let high = charges(e, upperBound: true) else { return nil }
+            return lower...amount(high)
+        }
+        return lower...lower
+    }
+
+    func cost(_ e: UsageEvent) -> Double? {
+        guard let range = costRange(e), range.lowerBound == range.upperBound else { return nil }
+        return range.lowerBound
+    }
 
     /// Cost split by token kind plus web searches, in the display currency (sums to `cost`).
     func breakdown(_ e: UsageEvent) -> [(label: String, amount: Double)]? {
@@ -258,12 +286,14 @@ struct PriceBook: Sendable {
     }
 
     func components(_ e: UsageEvent) -> [CostPart]? {
-        guard let c = charges(e) else { return nil }
+        guard !pendingSearchFee(e), let c = charges(e) else { return nil }
+        if e.vendor == .openai && e.cacheWrite > 0 && (e.openAIWrites?.unknown ?? e.cacheWrite) > 0,
+           charges(e, upperBound: true)?.write != c.write { return nil }
         func part(_ category: CostCategory, _ amount: Double) -> CostPart {
             CostPart(category: category, amount: convert(amount / 1_000_000 * c.multiplier, from: c.currency))
         }
         var parts = [part(.cacheRead, c.read), part(.cacheWrite, c.write), part(.output, c.output), part(.input, c.input)]
-        if e.searches > 0 { parts.append(CostPart(category: .search, amount: c.search)) }
+        if e.searches > 0 || e.deepSeekWeb?.hasEvidence == true { parts.append(CostPart(category: .search, amount: c.search)) }
         return parts
     }
 
@@ -273,7 +303,15 @@ struct PriceBook: Sendable {
         var out: [String] = []
         let long = r.longThreshold.map { e.promptSize > $0 } ?? false
         if e.cacheRead > 0 && r.cacheReadRate(long: long) == nil { out.append("未定价：官方未列出此档缓存读取单价") }
-        if missingOfficialWriteRate(r, event: e) { out.append("未定价：官方未列出此档缓存写入单价") }
+        if r.vendor == .openai && e.cacheWrite > 0 {
+            let retention = e.openAIWrites ?? CacheWriteRetention(total: e.cacheWrite)
+            if retention.unknown > 0 { out.append("缓存写入时长未知") }
+            let input = long ? r.longInput ?? r.input : r.input
+            if writeCharge(e, rule: r, long: long, input: input, upperBound: false) == nil {
+                out.append("缓存写入单价不完整")
+            }
+        }
+        if pendingSearchFee(e) { out.append("搜索费用待确认") }
         if r.offPeakFactor != nil { out.append(Self.isDeepSeekPeak(e.date) ? "高峰价" : "闲时 5 折") }
         if let change = r.rateChangeAt, e.date >= change { out.append("促销结束后标准价") }
         if e.fast { out.append("快速模式 ×2") }
@@ -337,8 +375,8 @@ enum Pricing {
     /// Verified 2026-11-14: developers.openai.com/api/docs/models/gpt-6.1-terra.
     static let terra61 = PriceRule(pattern: "gpt-6.1-terra", vendor: .openai, input: 1, output: 5, cacheRead: 0.05,
                                    cacheWrite: 1.25, longThreshold: 272_000, longInput: 2, longOutput: 7.5,
-                                   longCacheRead: 0.10, longCacheWrite: 2.5,
-                                   note: "标准 API 等价；缓存写入按 30 分钟留存估算，未含区域溢价")
+                                   longCacheRead: 0.10, longCacheWrite: 2.5, cacheWrite12h: 2.50, longCacheWrite12h: 5,
+                                   note: "标准 API 等价，缓存写入按留存时长计价")
 
     /// Brings saved price tables up to date with fixes to the defaults the user never changed.
     static func migrate(_ saved: [PriceRule], addMissingTerra: Bool = true) -> [PriceRule] {
@@ -352,6 +390,19 @@ enum Pricing {
         }
         if addMissingTerra && !updated.contains(where: { $0.pattern == terra61.pattern }) { updated.append(terra61) }
         return updated
+    }
+
+    static func migrateRetention(_ saved: [PriceRule]) -> [PriceRule] {
+        var previous = terra61
+        previous.cacheWrite12h = nil
+        previous.longCacheWrite12h = nil
+        previous.note = "标准 API 等价；缓存写入按 30 分钟留存估算，未含区域溢价"
+        return saved.map { rule in
+            guard rule.hasSameTerms(as: previous) else { return rule }
+            var updated = terra61
+            updated.id = rule.id
+            return updated
+        }
     }
 
     private static let legacyDeepSeekFallback = PriceRule(pattern: "deepseek", match: .contains, vendor: .deepseek, currency: .cny,

@@ -36,8 +36,11 @@ struct ModelSimulation: Sendable {
                                    model: firstID, vendor: e.vendor, client: e.client, input: e.input,
                                    output: e.output, write5m: e.write5m, write1h: e.write1h,
                                    cacheRead: e.cacheRead, fast: false)
+            query.openAIWrites = e.openAIWrites
+            query.vendor = book.rule(for: firstID)?.vendor ?? e.vendor
             let a = book.components(query)
             query.model = secondID
+            query.vendor = book.rule(for: secondID)?.vendor ?? e.vendor
             let b = book.components(query)
             if a == nil { result.first.missing += 1 }
             if b == nil { result.second.missing += 1 }

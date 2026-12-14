@@ -330,6 +330,13 @@ actor BoostTail {
                                fast: old?.fast == true || new.fast)
         event.projectDirectory = old?.projectDirectory ?? new.projectDirectory
         event.searches = max(old?.searches ?? 0, new.searches)
+        event.webCalls = max(old?.webCalls ?? 0, new.webCalls)
+        if event.vendor == .deepseek && event.webCalls > 0 {
+            var web = DeepSeekWebUsage()
+            web.modelSearches = event.searches
+            web.modelFetches = event.webCalls - event.searches
+            event.deepSeekWeb = web
+        }
         return event
     }
 }

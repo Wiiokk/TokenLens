@@ -77,7 +77,7 @@ struct ExecutionSessionView: View {
             if loading {
                 ProgressView("正在整理执行记录…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ExecutionWorkspace(snapshot: snapshot, scope: "当前筛选 · " + store.snapshot.rangeTitle)
+                ExecutionWorkspace(snapshot: snapshot, scope: "当前筛选 · " + store.snapshot.rangeTitle, sessionID: sessionID)
             }
         }
         .frame(width: 900, height: 640)
@@ -93,6 +93,20 @@ struct ExecutionSessionView: View {
 private struct ExecutionWorkspace: View {
     let snapshot: ExecutionSnapshot
     let scope: String
+    var sessionID: String? = nil
+    @Environment(UsageStore.self) private var store
+    private var consentSpans: [ConsentSpan] {
+        let interval = store.snapshot.interval
+        return store.consent.spans.filter {
+            store.acceptsActivity($0.signal.client) && $0.signal.visible(in: store.scope)
+                && (sessionID == nil || $0.signal.session == sessionID)
+                && $0.end >= interval.start && $0.signal.since < interval.end
+        }.map { span in
+            var signal = span.signal
+            signal.since = max(signal.since, interval.start)
+            return ConsentSpan(signal: signal, end: min(span.end, interval.end))
+        }
+    }
     @ViewState private var section: ExecutionSection = .turns
     @ViewState private var selectedSession: ExecutionSessionSelection?
 
@@ -100,18 +114,22 @@ private struct ExecutionWorkspace: View {
         ScrollView {
             VStack(spacing: 10) {
                 GlassCard(padding: 10) {
-                    CardHeader(title: "执行分析", subtitle: scope + " · Codex 事件", symbol: "waveform.path", tag: "execution") {
+                    CardHeader(title: "执行分析", subtitle: scope, symbol: "waveform.path", tag: "execution") {
                         Picker("分析内容", selection: $section) {
                             ForEach(ExecutionSection.allCases) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
                     }
                 }.fixedSize(horizontal: false, vertical: true)
+                let waits = consentSpans
+                if !waits.isEmpty && section == .turns { ConsentScoreCard(spans: waits) }
                 if snapshot.turns.isEmpty && snapshot.activities.isEmpty {
-                    GlassCard {
-                        EmptyHint(text: "执行事件目前来自 Codex，本筛选暂无记录")
-                        Text("切换到 ChatGPT 或全部来源，查看已记录的轮次与工具活动。")
-                            .font(.mono(10)).foregroundStyle(.secondary)
-                    }.fixedSize(horizontal: false, vertical: true)
+                    if waits.isEmpty || section != .turns {
+                        GlassCard {
+                            EmptyHint(text: "当前筛选暂无此类执行事件")
+                            Text("Codex 提供轮次与工具活动。Claude Code 和 Antigravity 接入后可记录等待区间。")
+                                .font(.mono(10)).foregroundStyle(.secondary)
+                        }.fixedSize(horizontal: false, vertical: true)
+                    }
                 } else {
                     NavigationSurface(selection: section) { content }
                 }

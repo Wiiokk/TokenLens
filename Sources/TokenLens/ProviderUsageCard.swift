@@ -8,19 +8,25 @@ extension Fmt {
 }
 
 /// A product label names the reported stream. It cannot prove a billing relationship.
-struct ReportedQuota: Identifiable {
+struct ReportedQuota: Identifiable, Sendable {
     let id: String
+    let label: String
     let snapshot: CodexQuota
+    var direct = false
+
+    var title: String { label.hasSuffix("额度") ? label : label + " 额度" }
 
     func note(at now: Date) -> String {
-        (snapshot.stale(at: now) ? "读数较旧 · " : "官方快照 · ") + LiveStrip.ago(now.timeIntervalSince(snapshot.observedAt))
+        let origin = direct ? "账户直读" : "本机快照"
+        return origin + " · " + LiveStrip.ago(now.timeIntervalSince(snapshot.observedAt))
     }
 }
 
 extension UsageStore {
     var reportedQuotas: [ReportedQuota] {
-        [codexQuota.map { ReportedQuota(id: "Codex", snapshot: $0) },
-         chatGPTQuota.map { ReportedQuota(id: "ChatGPT 聊天", snapshot: $0) }].compactMap { $0 }
+        if let reading = currentAccountLimits { return reading.buckets }
+        return [codexQuota.map { ReportedQuota(id: "codex", label: "Codex", snapshot: $0) },
+                chatGPTQuota.map { ReportedQuota(id: "chatgpt", label: "ChatGPT 聊天", snapshot: $0) }].compactMap { $0 }
     }
 }
 
