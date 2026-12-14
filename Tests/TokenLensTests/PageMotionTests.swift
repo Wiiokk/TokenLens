@@ -239,6 +239,34 @@ struct PageMotionTests {
         }
     }
 
+    @Test func weeklyBoostCountsEveryVisibleSmallStepInEitherDirection() throws {
+        let down = Motion.QuotaCount(from: 89.94, to: 89.90, fractionDigits: 2).steps
+        let up = Motion.QuotaCount(from: 89.90, to: 89.94, fractionDigits: 2).steps
+        #expect(down.map(\.value) == [89.93, 89.92, 89.91, 89.90])
+        #expect(up.map(\.value) == [89.91, 89.92, 89.93, 89.94])
+        #expect(down.map(\.after) == up.map(\.after))
+        let times = [0.0] + down.map(\.after)
+        let delays = zip(times, times.dropFirst()).map { $1 - $0 }
+        #expect(zip(delays, delays.dropFirst()).allSatisfy { $0 < $1 })
+        #expect(try #require(down.last).after >= 0.5)
+        let one = Motion.QuotaCount(from: 89.91, to: 89.90, fractionDigits: 2).steps
+        #expect(one == [.init(after: 0.18, value: 89.90)])
+        #expect(Motion.QuotaCount(from: 10.1, to: 9.9, fractionDigits: 1).steps.map(\.value) == [10, 9.9])
+        #expect(Motion.QuotaCount(from: 11, to: 9, fractionDigits: 0).steps.map(\.value) == [10, 9])
+    }
+
+    @Test func weeklyBoostRetargetsWithoutReplayAndStaysIdleAfterSettlement() throws {
+        let initial = Motion.QuotaCount(from: 90, to: 89.92, fractionDigits: 2).steps
+        let visible = try #require(initial.prefix(3).last).value
+        let correction = Motion.QuotaCount(from: visible, to: 90.01, fractionDigits: 2).steps
+        #expect(visible == 89.97 && correction.map(\.value) == [89.98, 89.99, 90, 90.01])
+        #expect(Motion.QuotaCount(from: 90.0101, to: 90.011, fractionDigits: 2).steps.isEmpty)
+        let large = Motion.QuotaCount(from: 0.01, to: 100, fractionDigits: 2).steps
+        #expect(large.count == 24)
+        #expect(large.last == .init(after: 1.15, value: 100))
+        #expect(zip(large, large.dropFirst()).allSatisfy { $0.value < $1.value && $0.after < $1.after })
+    }
+
     @Test func stopWhenRoundingAlreadyShowsTheFinalReading() throws {
         let curve = Motion.CountCurve(from: 100, to: 102)
         let format: (Double) -> String = { String(Int($0.rounded())) }

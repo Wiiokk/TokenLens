@@ -26,9 +26,13 @@ enum Motion {
             guard time < duration else { return target }
             guard time > 0 else { return start }
             let t = time / duration
-            let remaining = (1 - t) * (1 - t) * exp(-3.2 * t)
-            let sample = target + (start - target) * remaining
+            let sample = target + (start - target) * Self.remaining(at: t)
             return min(max(start, target), max(min(start, target), sample))
+        }
+
+        /// Remaining share of the distance along the Boost count at normalized time.
+        fileprivate static func remaining(at t: Double) -> Double {
+            (1 - t) * (1 - t) * exp(-3.2 * t)
         }
 
         /// Stop driving the display as soon as rounding has produced the final label.
@@ -45,6 +49,52 @@ enum Motion {
     struct CountSample: Equatable {
         let value: Double
         let label: String
+    }
+
+    /// A percentage can have only a few distinct visible values. Schedule those changes
+    /// directly so the display sleeps between digits, including on a high-refresh screen.
+    struct QuotaCount {
+        struct Step: Equatable {
+            let after: TimeInterval
+            let value: Double
+        }
+        let steps: [Step]
+
+        init(from start: Double, to target: Double, fractionDigits: Int) {
+            guard start.isFinite, target.isFinite, (0...100).contains(start), (0...100).contains(target) else {
+                steps = []
+                return
+            }
+            let scale = [1, 10, 100][min(2, max(0, fractionDigits))]
+            let a = Int((start * Double(scale)).rounded())
+            let b = Int((target * Double(scale)).rounded())
+            let distance = abs(b - a)
+            guard distance > 0 else { steps = []; return }
+
+            // A single hundredth has one real change. Larger corrections keep a bounded
+            // number of samples on the same curve, while ordinary small deltas visit every digit.
+            let count = min(24, distance)
+            let duration = min(1.15, 0.18 + 0.24 * log2(Double(distance)))
+            let direction = b > a ? 1 : -1
+            steps = (1...count).map { index in
+                let units = (distance * index + count - 1) / count
+                let progress = Double(units) / Double(distance)
+                let time = index == count ? 1 : Self.normalizedTime(at: progress)
+                return Step(after: duration * time, value: Double(a + direction * units) / Double(scale))
+            }
+        }
+
+        private static func normalizedTime(at progress: Double) -> Double {
+            // Mix the existing fast-start Boost curve with a linear component so the
+            // last few hundredths remain legible. Invert it just once per visible step.
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<14 {
+                let t = (lo + hi) / 2
+                let covered = 0.60 * t + 0.40 * (1 - CountCurve.remaining(at: t))
+                if covered < progress { lo = t } else { hi = t }
+            }
+            return hi
+        }
     }
 
     /// How long a chart's entrance runs, for `Entrance`.
@@ -348,6 +398,60 @@ private struct CountUp: View {
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+    }
+}
+
+/// Reuses the caller's digit layout. A new measurement cancels the previous schedule
+/// and starts at the last value actually painted, in either direction.
+struct BoostQuotaCounter<Content: View>: View {
+    let value: Double
+    let fractionDigits: Int
+    @ViewBuilder let content: (Double) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.motionDisabled) private var disabled
+    @ViewState private var displayed: Double
+    @ViewState private var precision: Int
+
+    init(value: Double, fractionDigits: Int, @ViewBuilder content: @escaping (Double) -> Content) {
+        self.value = value
+        self.fractionDigits = fractionDigits
+        self.content = content
+        _displayed = ViewState(initialValue: value)
+        _precision = ViewState(initialValue: fractionDigits)
+    }
+
+    private struct Target: Equatable {
+        let value: Double
+        let digits: Int
+        let staticText: Bool
+    }
+
+    var body: some View {
+        let target = Target(value: value, digits: fractionDigits,
+                            staticText: reduced || disabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        return content(target.staticText || precision != target.digits ? target.value : displayed)
+            .task(id: target) {
+                guard !target.staticText, precision == target.digits else {
+                    precision = target.digits
+                    displayed = target.value
+                    return
+                }
+                let steps = Motion.QuotaCount(from: displayed, to: target.value, fractionDigits: target.digits).steps
+                let clock = ContinuousClock()
+                let began = clock.now
+                var index = 0
+                while index < steps.count {
+                    do { try await clock.sleep(until: began + .seconds(steps[index].after), tolerance: .milliseconds(2)) }
+                    catch { return }
+                    guard !Task.isCancelled else { return }
+                    // Coalesce overdue changes after window occlusion or a busy main thread.
+                    let now = clock.now
+                    while index + 1 < steps.count, began + .seconds(steps[index + 1].after) <= now { index += 1 }
+                    displayed = steps[index].value
+                    index += 1
+                }
+            }
+            .onDisappear { displayed = value }
     }
 }
 

@@ -6,6 +6,7 @@ enum BoostStyle {
     static let tint = Color(light: 0xAF4D05, dark: 0xFFAD54)
     static let amber = Color(hex: 0xF08826)
     static let accent = Color(light: 0xB65006, dark: 0xF08826)
+    static let quotaYellow = Color(light: 0x806000, dark: 0xFFDA58)
 }
 
 struct BoostSwitch: View {

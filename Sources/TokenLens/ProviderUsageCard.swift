@@ -29,7 +29,8 @@ struct CodexQuotaGauge: View {
     var measuredAt: Date?
     var estimate: CodexQuotaEstimate?
     var separateEstimate = false
-    var boosted = false
+    var boostEnabled = false
+    var showsHundredths = false
     var calibrationLabel = "额度样本不足"
     var syncingRequests = false
     var retainedEstimate = false
@@ -58,7 +59,7 @@ struct CodexQuotaGauge: View {
     private var readingHelp: String {
         var lines = ["上次实测 " + measuredText + (measuredAt.map { " · " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")]
         if let estimate { lines.append("校准 " + estimate.anchor.formatted(date: .abbreviated, time: .standard)) }
-        if boosted { lines.append("Boost 显示本地估算到百分位，收到新的官方读数后会重新校准。") }
+        if showsHundredths { lines.append("Boost 显示本地估算到百分位，收到新的官方读数后会重新校准。") }
         if retainedEstimate { lines.append("显示上次有效估余，等待最新记录校准") }
         if syncingRequests { lines.append("正在同步请求记录") }
         lines.append(resetText)
@@ -73,23 +74,22 @@ struct CodexQuotaGauge: View {
                 Group {
                     if expired { Text("待更新") }
                     else {
-                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent,
-                                                                    estimate: separateEstimate ? nil : estimate, locale: locale))
+                        readout(estimate: separateEstimate ? nil : estimate)
                     }
                 }
                 .font(.mono(compact ? 17 : 23, weight: .semibold)).monospacedDigit()
                 .help(readingHelp)
                 if !expired {
                     Text(separateEstimate || estimate == nil ? "实测剩余" : "估余")
-                        .font(.mono(9.5, weight: .medium)).foregroundStyle(separateEstimate || estimate == nil ? Color.secondary : color)
+                        .font(.mono(9.5, weight: .medium))
+                        .foregroundStyle(separateEstimate || estimate == nil ? Color.secondary : estimateColor)
                 }
             }
             if separateEstimate && !expired && window.remainingPercent > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("估余").foregroundStyle(.secondary)
+                    Text("估余").foregroundStyle(boostEnabled && estimate != nil ? BoostStyle.quotaYellow : Color.secondary)
                     if let estimate {
-                        QuotaNumberReadout(places: QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate, locale: locale, boosted: boosted))
-                            .foregroundStyle(color)
+                        readout(estimate: estimate).foregroundStyle(estimateColor)
                         if retainedEstimate {
                             Image(systemName: syncingRequests ? "arrow.triangle.2.circlepath" : "clock")
                                 .font(.caption2).foregroundStyle(.secondary)
@@ -130,6 +130,30 @@ struct CodexQuotaGauge: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    private var estimateColor: Color { boostEnabled ? BoostStyle.quotaYellow : color }
+
+    @ViewBuilder private func readout(estimate: CodexQuotaEstimate?) -> some View {
+        let places = QuotaNumberPlaces(measured: window.remainingPercent, estimate: estimate,
+                                       locale: locale, boosted: showsHundredths)
+        if boostEnabled && places.estimated {
+            let format = FloatingPointFormatStyle<Double>.number.grouping(.never)
+                .precision(.fractionLength(places.fractionCount)).locale(locale)
+            // Reserve the widest reading so a carry never moves the adjacent label.
+            Text(verbatim: "≈" + 100.0.formatted(format) + "%").hidden()
+                .overlay(alignment: .trailing) {
+                    BoostQuotaCounter(value: places.displayedValue, fractionDigits: places.fractionCount) { shown in
+                        Text(verbatim: "≈" + shown.formatted(format) + "%").contentTransition(.identity)
+                    }
+                }
+                .fixedSize().monospacedDigit().foregroundStyle(BoostStyle.quotaYellow)
+                .transaction { $0.animation = nil }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: places.label))
+        } else {
+            QuotaNumberReadout(places: places)
+        }
     }
 }
 

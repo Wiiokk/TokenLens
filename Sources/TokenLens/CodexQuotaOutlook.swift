@@ -37,6 +37,16 @@ struct CodexQuotaOutlook: View {
         let boosted: Bool
     }
 
+    // Only animate successive estimates for the same account and reset cycle.
+    private struct ReadoutScope: Hashable {
+        let root: String
+        let account: String?
+        let pool: String
+        let window: String
+        let minutes: Int?
+        let resetAnchor: Date?
+    }
+
     var body: some View {
         let snapshot = report.snapshot
         let direct = store.currentAccountLimits
@@ -91,10 +101,13 @@ struct CodexQuotaOutlook: View {
                     observed: visible.observed, reset: visible.window.resetsAt)
                 VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                     CodexQuotaGauge(window: visible.window, now: asOf, measuredAt: visible.observed, estimate: estimate,
-                                    separateEstimate: report.id == "codex" && visible.window.minutes == 10_080, boosted: highPrecision,
+                                    separateEstimate: report.id == "codex" && visible.window.minutes == 10_080,
+                                    boostEnabled: store.boost.enabled, showsHundredths: highPrecision,
                                     calibrationLabel: label,
                                     syncingRequests: syncing, retainedEstimate: retained,
                                     compact: compact, showDetails: expanded)
+                        .id(ReadoutScope(root: visible.root, account: visible.account, pool: visible.pool,
+                                         window: visible.window.id, minutes: visible.window.minutes, resetAnchor: next.resetAnchor))
                     // Reuse the LIVE expiry boundary so an open, idle panel loses its
                     // scenario on time without polling the account or the ledger.
                     TimelineView(.explicit(StatusDot.refreshDates(last: forecast.lastActivity, presentedAt: asOf))) { _ in
