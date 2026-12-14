@@ -54,6 +54,9 @@ final class AppSettings {
     var codexPath: String { didSet { save("codexPath", codexPath) } }
     var codexArchived: Bool { didSet { save("codexArchived", codexArchived) } }
     var harnessEnabled: Bool { didSet { save("harnessEnabled", harnessEnabled) } }
+    var planOverride: ClaudePlan { didSet { save("planOverride", planOverride.rawValue) } }
+    /// What the user actually pays per month in USD; 0 uses the plan's list price.
+    var planPriceUSD: Double { didSet { save("planPriceUSD", planPriceUSD) } }
     var harnessPath: String { didSet { save("harnessPath", harnessPath) } }
 
     var rules: [PriceRule] { didSet { saveRules() } }
@@ -93,9 +96,11 @@ final class AppSettings {
         codexPath = d.string(forKey: "codexPath") ?? Self.home + "/.codex"
         codexArchived = d.object(forKey: "codexArchived") as? Bool ?? true
         harnessEnabled = d.object(forKey: "harnessEnabled") as? Bool ?? true
+        planOverride = ClaudePlan(rawValue: d.string(forKey: "planOverride") ?? "") ?? .auto
+        planPriceUSD = d.object(forKey: "planPriceUSD") as? Double ?? 0
         harnessPath = d.string(forKey: "harnessPath") ?? Self.home + "/.dsh"
         if let data = d.data(forKey: "rules"), let saved = try? JSONDecoder().decode([PriceRule].self, from: data) {
-            rules = saved
+            rules = Pricing.migrate(saved)
         } else {
             rules = Pricing.defaults
         }
@@ -178,13 +183,25 @@ final class AppSettings {
 
     // MARK: DeepSeek balance
 
-    var hasDeepSeekKey: Bool { Keychain.read("deepseek-api-key") != nil }
+    /// Stored, so views update the moment a key is saved or removed (a Keychain read is not observable).
+    private(set) var hasDeepSeekKey = Keychain.read("deepseek-api-key") != nil
 
-    func saveDeepSeekKey(_ key: String) {
+    /// Saves or (empty input) removes the key; returns a message for the settings form.
+    @discardableResult
+    func saveDeepSeekKey(_ key: String) -> String {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { Keychain.delete("deepseek-api-key") } else { Keychain.write("deepseek-api-key", trimmed) }
         deepSeekBalance = nil
         deepSeekError = nil
+        if trimmed.isEmpty {
+            Keychain.delete("deepseek-api-key")
+            hasDeepSeekKey = false
+            return "已清除"
+        }
+        guard trimmed.hasPrefix("sk-") else { return "格式不对：DeepSeek 的 API Key 以 sk- 开头" }
+        let status = Keychain.write("deepseek-api-key", trimmed)
+        hasDeepSeekKey = Keychain.read("deepseek-api-key") == trimmed
+        if hasDeepSeekKey { return "已保存到钥匙串" }
+        return "保存失败：" + Keychain.message(status)
     }
 
     func refreshDeepSeekBalance() async {
@@ -246,11 +263,25 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func write(_ account: String, _ value: String) {
-        delete(account)
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account, kSecValueData as String: Data(value.utf8)]
-        SecItemAdd(query as CFDictionary, nil)
+    /// Updates the item in place when it exists. An item left by an earlier (differently signed) build
+    /// can refuse deletion, so a delete-then-add would hit errSecDuplicateItem and silently keep the old value.
+    @discardableResult
+    static func write(_ account: String, _ value: String) -> OSStatus {
+        let match: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account]
+        let data = Data(value.utf8)
+        var status = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = match
+            add[kSecValueData as String] = data
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        return status
+    }
+
+    static func message(_ status: OSStatus) -> String {
+        let text = SecCopyErrorMessageString(status, nil) as String? ?? "未知错误"
+        return "\(text)（\(status)）"
     }
 
     static func delete(_ account: String) {

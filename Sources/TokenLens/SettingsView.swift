@@ -1,12 +1,17 @@
 import SwiftUI
 
+/// Settings tabs, so other pages can open settings on the right one.
+enum SettingsTab: String { case general, sources, prices, appearance }
+
 struct SettingsView: View {
+    @AppStorage("settingsTab") private var tab: SettingsTab = .general
+
     var body: some View {
-        TabView {
-            Tab("通用", systemImage: "gearshape") { GeneralSettings() }
-            Tab("数据源", systemImage: "externaldrive.connected.to.line.below") { SourceSettings() }
-            Tab("价格", systemImage: "tag") { PriceSettings() }
-            Tab("外观", systemImage: "paintpalette") { AppearanceSettings() }
+        TabView(selection: $tab) {
+            Tab("通用", systemImage: "gearshape", value: .general) { GeneralSettings() }
+            Tab("数据源", systemImage: "externaldrive.connected.to.line.below", value: .sources) { SourceSettings() }
+            Tab("价格", systemImage: "tag", value: .prices) { PriceSettings() }
+            Tab("外观", systemImage: "paintpalette", value: .appearance) { AppearanceSettings() }
         }
         .frame(width: 720, height: 520)
     }
@@ -19,6 +24,17 @@ struct GeneralSettings: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
+            Section("Claude 套餐") {
+                Picker("套餐", selection: $settings.planOverride) {
+                    ForEach(ClaudePlan.allCases) { Text($0.label).tag($0) }
+                }
+                LabeledContent("实际月费（USD）") {
+                    TextField("按官方价", value: $settings.planPriceUSD, format: .number.precision(.fractionLength(0...2)))
+                        .frame(width: 90).multilineTextAlignment(.trailing)
+                }
+                Text("自动检测读取 ~/.claude.json 里的套餐类型（当前：\(ClaudePlan.detect().label)）。月费填 0 时按官方价（Pro $20、Max 5× $100、Max 20× $200）；通过 App Store / Google Play 订阅时可填实际价格。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("货币与汇率") {
                 Picker("显示货币", selection: $settings.currency) {
                     ForEach(Currency.allCases) { Text($0.label).tag($0) }
@@ -115,17 +131,12 @@ struct SourceSettings: View {
                     HStack {
                         SecureField(settings.hasDeepSeekKey ? "已保存（输入新 Key 以替换）" : "sk-…", text: $apiKey)
                             .frame(width: 260)
-                        Button("保存") {
-                            settings.saveDeepSeekKey(apiKey)
-                            apiKey = ""
-                            savedNote = settings.hasDeepSeekKey ? "已保存到钥匙串" : "已清除"
-                            Task { await settings.refreshDeepSeekBalance() }
-                        }
+                            .onSubmit { save() }
+                        Button("保存") { save() }
+                            .disabled(apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .keyboardShortcut(.defaultAction)
                         if settings.hasDeepSeekKey {
-                            Button("移除") {
-                                settings.saveDeepSeekKey("")
-                                savedNote = "已清除"
-                            }
+                            Button("移除") { savedNote = settings.saveDeepSeekKey("") }
                         }
                     }
                 }
@@ -136,6 +147,15 @@ struct SourceSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func save() {
+        guard !apiKey.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        savedNote = settings.saveDeepSeekKey(apiKey)
+        if settings.hasDeepSeekKey {
+            apiKey = ""
+            Task { await settings.refreshDeepSeekBalance() }
+        }
     }
 }
 
@@ -301,6 +321,7 @@ struct AppearanceSettings: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
+
             Section("主题") {
                 Picker("外观", selection: $settings.theme) {
                     ForEach(ThemeMode.allCases) { Text($0.label).tag($0) }

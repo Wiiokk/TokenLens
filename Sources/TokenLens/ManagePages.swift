@@ -313,6 +313,7 @@ struct ReconcileCard: View {
 
 struct DeepSeekCard: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(\.openSettings) private var openSettings
     @ViewState private var loading = false
 
     var body: some View {
@@ -350,7 +351,11 @@ struct DeepSeekCard: View {
             } else {
                 Text("在设置 › 数据源中填写 DeepSeek API Key 后可查看账户余额。Key 只保存在本机钥匙串。")
                     .font(.mono(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                SettingsLink { Text("填写 API Key…") }.buttonStyle(.glass).controlSize(.small)
+                Button("填写 API Key…") {
+                    UserDefaults.standard.set(SettingsTab.sources.rawValue, forKey: "settingsTab")
+                    openSettings()
+                }
+                .buttonStyle(.glass).controlSize(.small)
             }
         }
     }

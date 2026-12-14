@@ -40,7 +40,12 @@ struct Entry {
         print("month total=\(snap.totals.total) cost=\(Fmt.money(snap.totals.cost)) saved=\(Fmt.money(snap.totals.saved)) unpriced=\(snap.totals.unpriced) avgCtx=\(snap.totals.avgPrompt) p95=\(snap.p95Prompt) feed=\(snap.feed.count) build=\(Int(Date().timeIntervalSince(start) * 1000))ms")
         let t = snap.totals
         print("hidden=\(t.hiddenTokens) hiddenCost=\(Fmt.money(t.hiddenCost)) compactions=\(t.compactions) estimated=\(t.estimatedTokens) thinking=\(t.thinking) webCalls=\(t.webCalls) avgLatency=\(String(format: "%.1f", t.avgLatency))s speed=\(Int(t.outputSpeed))tok/s errors=\(result.errors.count)")
-        print("reconciliation: \(result.reconciliation)")
+        print("reconciliation: \(result.reconciliation.sessions) sessions, reported $\(result.reconciliation.reportedUSD)")
+        let plan = UsageStore.planStatus(events: result.events, costs: result.events.map { book.cost($0) }, hits: result.limitHits,
+                                         plan: result.plan, detected: true, priceUSD: 0, book: book, now: .now)
+        print("plan=\(plan.plan) hits=\(result.limitHits.map { "\($0.type)@\($0.date) reset \($0.resetsAt)" }) monthValue=\(Fmt.money(plan.monthValue)) x\(String(format: "%.1f", plan.multiple))")
+        if let w = plan.session { print("  5h \(w.start)–\(w.end!) cost=\(Fmt.money(w.cost)) share=\(w.share.map { String(format: "%.2f", $0) } ?? "-")") }
+        if let w = plan.week { print("  week \(w.start)–\(w.end.map { "\($0)" } ?? "?") cost=\(Fmt.money(w.cost)) share=\(w.share.map { String(format: "%.2f", $0) } ?? "-")") }
         for e in result.events where e.kind != .request {
             print("  hidden \(e.kind.rawValue) \(e.date) \(e.sessionId.prefix(8)) \(e.model) in=\(e.input) out=\(e.output) read=\(e.cacheRead) write=\(e.cacheWrite)")
         }
@@ -131,6 +136,23 @@ struct MenuBarPanel: View {
                     Text("≈ " + Fmt.money(t.cost)).font(.mono(13, weight: .semibold).monospacedDigit())
                     Text("\(t.requests) 次 · 命中 " + Fmt.percent(t.hitRate, digits: 0)).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
+            }
+
+            if store.plan.active {
+                let p = store.plan
+                HStack(spacing: 10) {
+                    if let w = p.session, let end = w.end {
+                        Label("5h 剩 " + Fmt.shortDuration(max(0, end.timeIntervalSinceNow)) + (w.share.map { " · " + Fmt.percent(min($0, 9.99), digits: 0) } ?? ""),
+                              systemImage: "timer")
+                    } else {
+                        Label("5h 窗口未开始", systemImage: "timer")
+                    }
+                    Spacer()
+                    if let w = p.week {
+                        Text("本周 " + (w.share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? Fmt.money(w.cost)))
+                    }
+                }
+                .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
             }
 
             if settings.monthlyBudget > 0 {

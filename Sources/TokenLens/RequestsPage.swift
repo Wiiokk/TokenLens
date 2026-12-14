@@ -8,6 +8,7 @@ struct RequestsPage: View {
     @ViewState private var query = ""
     @ViewState private var client: Client?
     @ViewState private var selection: FeedItem.ID?
+    @ViewState private var showInspector = false
 
     var body: some View {
         let rows = filtered.sorted(using: sortOrder)
@@ -26,7 +27,9 @@ struct RequestsPage: View {
             }
 
             GlassCard(padding: 8) {
+                // The table reports all its column widths as its minimum; cap that so the inspector fits (it scrolls sideways).
                 RequestTable(rows: rows, selection: $selection, sortOrder: $sortOrder)
+                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                 .contextMenu(forSelectionType: FeedItem.ID.self) { ids in
                     if let id = ids.first, let r = rows.first(where: { $0.id == id }) {
                         Button("拷贝会话 ID") { copy(r.sessionId) }
@@ -37,14 +40,21 @@ struct RequestsPage: View {
                 }
             }
 
-            if let r = selected {
-                RequestDetailBar(item: r, sessionTitle: store.sessionTitle(r.sessionId))
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
         }
         .padding(14)
         .searchable(text: $query, placement: .toolbar, prompt: "搜索模型、项目、分支或类型")
-        .animation(.smooth(duration: 0.2), value: selection)
+        .onChange(of: selection) { _, new in if new != nil { showInspector = true } }
+        .inspector(isPresented: $showInspector) {
+            Group {
+                if let r = selected {
+                    RequestInspector(item: r, sessionTitle: store.sessionTitle(r.sessionId), file: store.filePath(for: r.sessionId))
+                } else {
+                    ContentUnavailableView("选择一条请求", systemImage: "sidebar.right",
+                                           description: Text("选中后可查看这次响应调用了哪些工具、为何停止、费用如何构成。"))
+                }
+            }
+            .inspectorColumnWidth(min: 240, ideal: 290, max: 460)
+        }
     }
 
     private static let stampFormatter: DateFormatter = {
@@ -174,54 +184,133 @@ private struct NumberCell: View {
     var body: some View { Text(Fmt.tokens(value)).monospacedDigit() }
 }
 
-/// Selected request: token split and which session it belongs to.
-struct RequestDetailBar: View {
+/// The selected response: token and cost split, then a terminal-style log of what it did.
+struct RequestInspector: View {
     let item: FeedItem
     let sessionTitle: String
+    let file: String?
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        GlassCard(padding: 12, spacing: 8) {
-            HStack(spacing: 10) {
-                Circle().fill(item.vendor.color).frame(width: 8, height: 8)
-                Text(item.model).font(.mono(12, weight: .semibold))
-                if item.kind.isHidden { KindTag(kind: item.kind) }
-                TagLabel(text: item.client.rawValue)
-                Text(sessionTitle).font(.mono(11)).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
-                Text(item.date.formatted(.dateTime.year().month().day().hour().minute().second()))
-                    .font(.mono(10.5)).foregroundStyle(.secondary)
-            }
-            GeometryReader { geo in
-                HStack(spacing: 2) {
-                    ForEach(TokenKind.allCases) { k in
-                        let v = value(k)
-                        if v > 0 {
-                            RoundedRectangle(cornerRadius: 2).fill(k.color)
-                                .frame(width: max(2, (geo.size.width - 6) * Double(v) / Double(max(1, item.total))))
+        let book = settings.priceBook
+        let e = item.event
+        let d = e?.detail
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Circle().fill(item.vendor.color).frame(width: 8, height: 8)
+                        Text(item.model).font(.mono(14, weight: .semibold))
+                        if item.kind.isHidden { KindTag(kind: item.kind) }
+                        TagLabel(text: item.client.short)
+                    }
+                    Text(sessionTitle).font(.mono(11.5)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(item.date.formatted(.dateTime.year().month().day().hour().minute().second()) + " · " + item.project)
+                        .font(.mono(10.5)).foregroundStyle(.tertiary)
+                }
+
+                section("Token") {
+                    GeometryReader { geo in
+                        HStack(spacing: 2) {
+                            ForEach(TokenKind.allCases) { k in
+                                let v = value(k)
+                                if v > 0 {
+                                    RoundedRectangle(cornerRadius: 2).fill(k.color)
+                                        .frame(width: max(2, (geo.size.width - 6) * Double(v) / Double(max(1, item.total))))
+                                }
+                            }
                         }
                     }
-                }
-            }
-            .frame(height: 8)
-            HStack(spacing: 16) {
-                ForEach(TokenKind.allCases) { k in
-                    HStack(spacing: 5) {
-                        Swatch(color: k.color, size: 7)
-                        Text(k.label).foregroundStyle(.secondary)
-                        Text(Fmt.exact(value(k))).monospacedDigit()
+                    .frame(height: 8)
+                    ForEach(TokenKind.allCases) { k in
+                        row(k.label, Fmt.exact(value(k)), color: k.color)
+                    }
+                    if item.thinking > 0 { row("其中思考", Fmt.exact(item.thinking)) }
+                    if let l = item.latencyMs {
+                        row("耗时", String(format: "%.1fs · %d tok/s", Double(l) / 1000, Int(item.speed)))
                     }
                 }
-                Spacer()
-                if item.thinking > 0 { Text("思考 " + Fmt.exact(item.thinking)).foregroundStyle(.secondary) }
-                if let l = item.latencyMs {
-                    Text(String(format: "耗时 %.1fs · %d tok/s", Double(l) / 1000, Int(item.speed))).foregroundStyle(.secondary)
+
+                section("费用") {
+                    if let e, let parts = book.breakdown(e) {
+                        ForEach(parts.filter { $0.amount > 0 }, id: \.label) { p in row(p.label, Fmt.money(p.amount, digits: 4)) }
+                        Divider().opacity(0.4)
+                        row("合计", item.cost.map { Fmt.money($0, digits: 4) } ?? "未定价")
+                        row("缓存节省", Fmt.money(item.saved, digits: 4))
+                        let notes = book.conditions(e)
+                        if !notes.isEmpty { Text(notes.joined(separator: " · ")).font(.mono(10.5)).foregroundStyle(.tertiary) }
+                    } else {
+                        Text("这个模型没有单价，未计入费用").font(.mono(11)).foregroundStyle(.secondary)
+                    }
                 }
-                Text("费用 " + (item.cost.map { Fmt.money($0, digits: 4) } ?? "未定价"))
-                Text("缓存节省 " + Fmt.money(item.saved, digits: 4)).foregroundStyle(.secondary)
+
+                section("日志") {
+                    VStack(alignment: .leading, spacing: 3) {
+                        logLine("stop", d?.stopReason.map(Self.stopLabel) ?? "—")
+                        if let id = d?.requestId { logLine("id", id) }
+                        if let tier = d?.serviceTier { logLine("tier", tier) }
+                        if let e, e.webCalls > 0 { logLine("web", "\(e.searches) 次搜索 · \(e.webCalls - e.searches) 次抓取") }
+                        if let chars = d?.reasoningChars, chars > 0 { logLine("reasoning", "\(chars) 字") }
+                        if let tools = d?.tools, !tools.isEmpty {
+                            Text("tools (\(tools.count))").foregroundStyle(.tertiary).padding(.top, 4)
+                            ForEach(Array(tools.enumerated()), id: \.offset) { _, t in
+                                Text("→ " + t).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        if let text = d?.text {
+                            Text("reply").foregroundStyle(.tertiary).padding(.top, 4)
+                            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if d == nil || (d?.tools.isEmpty == true && d?.text == nil) {
+                            Text(item.kind.isHidden ? "由 Claude Code 的累计用量推算，没有单独的响应记录" : "记录里没有可显示的内容")
+                                .foregroundStyle(.tertiary).padding(.top, 4)
+                        }
+                    }
+                    .font(.mono(10.5))
+                    .textSelection(.enabled)
+                }
+
+                HStack {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(item.sessionId, forType: .string)
+                    } label: { Label("拷贝会话 ID", systemImage: "doc.on.doc") }
+                    if let file {
+                        Button {
+                            NSWorkspace.shared.selectFile(file, inFileViewerRootedAtPath: "")
+                        } label: { Label("显示记录", systemImage: "folder") }
+                    }
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
             }
-            .font(.mono(10.5))
+            .padding(16)
         }
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.mono(12, weight: .semibold))
+            content()
+        }
+    }
+
+    private func row(_ label: String, _ value: String, color: Color? = nil) -> some View {
+        HStack(spacing: 6) {
+            if let color { Swatch(color: color, size: 7) }
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).monospacedDigit()
+        }
+        .font(.mono(11))
+    }
+
+    private func logLine(_ key: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(key + "=").foregroundStyle(.tertiary)
+            Text(value).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+        }
     }
 
     private func value(_ k: TokenKind) -> Int {
@@ -230,6 +319,17 @@ struct RequestDetailBar: View {
         case .cacheWrite: item.cacheWrite
         case .output: item.output
         case .input: item.input
+        }
+    }
+
+    static func stopLabel(_ s: String) -> String {
+        switch s {
+        case "end_turn": "end_turn（完成）"
+        case "tool_use": "tool_use（调用工具）"
+        case "max_tokens": "max_tokens（达到上限）"
+        case "pause_turn": "pause_turn（暂停）"
+        case "refusal": "refusal（拒绝）"
+        default: s
         }
     }
 }

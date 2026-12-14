@@ -63,7 +63,59 @@ struct PriceBook: Sendable {
         amount /= 1_000_000
         if e.fast { amount *= 2 }
         if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { amount *= f }
+        // Off-peak discounts cover tokens only, not per-search fees.
+        amount += Double(e.searches) * Self.searchPrice(r.vendor)
         return convert(amount, from: r.currency)
+    }
+
+    /// Per web search, in the rule's currency: Anthropic $10 / 1,000 searches, DeepSeek ¥5 / 1,000 requests.
+    /// Web fetch is billed only as tokens.
+    static func searchPrice(_ vendor: Vendor) -> Double {
+        switch vendor {
+        case .anthropic: 0.01
+        case .deepseek: 0.005
+        default: 0
+        }
+    }
+
+    /// Cost split by token kind plus web searches, in the display currency (sums to `cost`).
+    func breakdown(_ e: UsageEvent) -> [(label: String, amount: Double)]? {
+        guard let r = rule(for: e.model) else { return nil }
+        let long = r.longThreshold.map { e.promptSize > $0 } ?? false
+        let pin = long ? (r.longInput ?? r.input) : r.input
+        let pout = long ? (r.longOutput ?? r.output) : r.output
+        let pread = long ? (r.longCacheRead ?? r.cacheRead) : r.cacheRead
+        let write: Double = if let w = r.cacheWrite {
+            Double(e.cacheWrite) * w
+        } else if r.vendor == .anthropic {
+            Double(e.write5m) * pin * 1.25 + Double(e.write1h) * pin * 2
+        } else {
+            Double(e.cacheWrite) * pin
+        }
+        var factor = e.fast ? 2.0 : 1.0
+        if let f = r.offPeakFactor, !Self.isDeepSeekPeak(e.date) { factor *= f }
+        let parts: [(String, Double)] = [
+            (TokenKind.cacheRead.label, Double(e.cacheRead) * pread),
+            (TokenKind.cacheWrite.label, write),
+            (TokenKind.output.label, Double(e.output) * pout),
+            (TokenKind.input.label, Double(e.input) * pin),
+        ]
+        var out = parts.map { (label: $0.0, amount: convert($0.1 / 1_000_000 * factor, from: r.currency)) }
+        if e.searches > 0 {
+            out.append((label: "联网搜索", amount: convert(Double(e.searches) * Self.searchPrice(r.vendor), from: r.currency)))
+        }
+        return out
+    }
+
+    /// Which pricing conditions applied, e.g. "闲时 5 折", "快速模式 ×2", "长上下文价".
+    func conditions(_ e: UsageEvent) -> [String] {
+        guard let r = rule(for: e.model) else { return ["未定价"] }
+        var out: [String] = []
+        if r.offPeakFactor != nil { out.append(Self.isDeepSeekPeak(e.date) ? "高峰价" : "闲时 5 折") }
+        if e.fast { out.append("快速模式 ×2") }
+        if let t = r.longThreshold, e.promptSize > t { out.append("长上下文价（>\(t / 1000)K）") }
+        if e.write1h > 0 { out.append("1 小时缓存写 ×2") }
+        return out
     }
 
     /// Money the cache saved on this request: cache reads billed at the cache price instead of the input price.
@@ -83,19 +135,52 @@ struct PriceBook: Sendable {
         return currency == .usd ? amount * usdToCny : amount / max(usdToCny, 0.0001)
     }
 
-    /// DeepSeek peak hours: Mon–Fri 09:00–12:00 and 14:00–18:00 Beijing time (holidays not modelled).
+    /// DeepSeek peak hours: Mon–Fri 09:00–12:00 and 14:00–18:00 Beijing time. Weekends and China's
+    /// statutory holidays are off-peak all day (make-up working weekends stay off-peak).
     static func isDeepSeekPeak(_ date: Date) -> Bool {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
-        let weekday = cal.component(.weekday, from: date)
-        guard (2...6).contains(weekday) else { return false }
-        let hour = cal.component(.hour, from: date)
+        let c = beijing.dateComponents([.year, .month, .day, .weekday, .hour], from: date)
+        guard let weekday = c.weekday, (2...6).contains(weekday), let hour = c.hour else { return false }
+        if let y = c.year, let m = c.month, let d = c.day, holidays.contains(y * 10_000 + m * 100 + d) { return false }
         return (9..<12).contains(hour) || (14..<18).contains(hour)
     }
+
+    private static let beijing: Calendar = {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return cal
+    }()
+
+    /// Days off in the State Council's holiday schedule (国办发明电〔2025〕7号 for 2026), as yyyymmdd.
+    /// Later years fall back to the weekday rule until their schedule is added.
+    static let holidays: Set<Int> = {
+        let ranges: [(Int, Int)] = [
+            (20260101, 20260103), (20260215, 20260223), (20260404, 20260406), (20260501, 20260505),
+            (20260619, 20260621), (20260925, 20260927), (20261001, 20261007),
+        ]
+        var out = Set<Int>()
+        for (a, b) in ranges { for d in a...b where d % 100 >= 1 && d % 100 <= 31 { out.insert(d) } }
+        return out
+    }()
 }
 
 enum Pricing {
-    /// Official list prices (Anthropic, OpenAI developers pricing page, DeepSeek zh-cn pricing page), checked 2026-10-26.
+    /// Haiku 5.5 bills prompts over 100K tokens at $0.50 / $2.50 (cache reads assumed at the same 10%).
+    static let haiku55 = PriceRule(pattern: "claude-haiku-5-5", vendor: .anthropic, input: 0.1, output: 0.5, cacheRead: 0.01,
+                                   longThreshold: 100_000, longInput: 0.5, longOutput: 2.5, longCacheRead: 0.05,
+                                   note: "超过 100K 输入按 $0.50 / $2.50")
+
+    /// Brings saved price tables up to date with fixes to the defaults the user never changed.
+    static func migrate(_ saved: [PriceRule]) -> [PriceRule] {
+        saved.map { r in
+            guard r.pattern == haiku55.pattern, r.longThreshold == nil, r.input == haiku55.input,
+                  r.output == haiku55.output else { return r }
+            var fixed = haiku55
+            fixed.id = r.id
+            return fixed
+        }
+    }
+
+    /// Official list prices (Anthropic, OpenAI developers pricing page, DeepSeek zh-cn pricing page), checked 2026-10-30.
     static let defaults: [PriceRule] = {
         func a(_ id: String, _ i: Double, _ o: Double, _ r: Double) -> PriceRule {
             PriceRule(pattern: id, vendor: .anthropic, input: i, output: o, cacheRead: r)
@@ -117,7 +202,7 @@ enum Pricing {
             a("claude-opus-5-5", 4, 20, 0.20), a("claude-opus-5", 5, 25, 0.5),
             a("claude-opus-4-8", 5, 25, 0.5), a("claude-opus-4-7", 5, 25, 0.5), a("claude-opus-4-6", 5, 25, 0.5),
             a("claude-sonnet-5-5", 2, 10, 0.20), a("claude-sonnet-5", 2, 10, 0.20), a("claude-sonnet-4-6", 3, 15, 0.3),
-            a("claude-haiku-5-5", 0.1, 0.5, 0.01), a("claude-haiku-4-5", 1, 5, 0.1),
+            haiku55, a("claude-haiku-4-5", 1, 5, 0.1),
             // OpenAI (USD, Standard tier; >272K prompt uses long-context prices)
             g("gpt-6-astra", 10, 1, 50, long: (20, 2, 75)),
             g("gpt-6.1-sol", 2, 0.10, 10, long: (4, 0.20, 15)),
@@ -136,8 +221,8 @@ enum Pricing {
             g("gpt-4o", 2.50, 1.25, 10), g("gpt-4o-mini", 0.15, 0.075, 0.60),
             g("o3", 2, 0.50, 8), g("o4-mini", 1.10, 0.275, 4.40),
             // DeepSeek (CNY peak prices; off-peak half price)
-            d("deepseek-v4-pro", hit: 0.30, miss: 9, out: 27, note: "高峰价；闲时 5 折"),
-            d("deepseek-flash", hit: 0.04, miss: 2, out: 8, note: "高峰价；闲时 5 折"),
+            d("deepseek-v4-pro", hit: 0.30, miss: 9, out: 27, note: "高峰价；闲时（含周末、法定节假日）5 折"),
+            d("deepseek-flash", hit: 0.04, miss: 2, out: 8, note: "高峰价；闲时（含周末、法定节假日）5 折"),
             d("deepseek-v4-flash", hit: 0.04, miss: 2, out: 8, note: "旧别名，按 Flash 计费"),
             // Family fallbacks for ids not listed above (estimates)
             PriceRule(pattern: "opus", match: .contains, vendor: .anthropic, input: 5, output: 25, cacheRead: 0.5,

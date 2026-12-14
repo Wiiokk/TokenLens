@@ -15,12 +15,14 @@ struct OverviewPage: View {
                 } else {
                     LiveStrip(goToBudget: { page = .budget }).reveal(0)
 
+                    if store.plan.active { PlanCard(status: store.plan).reveal(1) }
+
                     HStack(alignment: .top, spacing: 10) {
                         HeroCard(snapshot: s)
                         ReadoutCard(snapshot: s).frame(width: 360)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    .reveal(1)
+                    .reveal(store.plan.active ? 2 : 1)
 
                     HStack(alignment: .top, spacing: 10) {
                         OverviewTrendCard(snapshot: s)
@@ -158,6 +160,21 @@ struct HeroCard: View {
                         DeltaChip(current: Double(t.total), previous: snapshot.previous.map { Double($0.total) })
                         Text("≈ " + Fmt.money(t.cost)).font(.mono(10.5, weight: .medium))
                     }
+                    HStack(spacing: 12) {
+                        ForEach(snapshot.vendors, id: \.vendor) { row in
+                            HStack(spacing: 4) {
+                                Swatch(color: row.vendor.color, size: 7)
+                                Text(row.vendor.label).foregroundStyle(.secondary)
+                                Text(Fmt.tokens(row.totals.total)).fontWeight(.semibold)
+                                Text(Fmt.percent(Double(row.totals.total) / Double(max(1, t.total)), digits: 0))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(row.vendor.label + " · " + Fmt.money(row.totals.cost) + " · \(row.totals.requests) 次请求")
+                        }
+                    }
+                    .font(.mono(10.5).monospacedDigit())
                 }
                 Spacer(minLength: 12)
                 HStack(spacing: 16) {
@@ -167,11 +184,18 @@ struct HeroCard: View {
                     mini("DAYS", "\(snapshot.activeDays)")
                 }
             }
+            // One stacked bar per bucket, split by vendor so Claude and DeepSeek read apart at a glance.
             Chart(snapshot.buckets) { b in
-                BarMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", b.tokens), width: .ratio(0.6))
-                    .foregroundStyle(b.id == peak?.id ? Palette.accent : Palette.accent.opacity(0.4))
-                    .cornerRadius(1.5)
+                ForEach(vendors) { v in
+                    if let tokens = b.tokensByVendor[v], tokens > 0 {
+                        BarMark(x: .value("时间", b.date, unit: snapshot.unit), y: .value("Token", tokens), width: .ratio(0.6))
+                            .foregroundStyle(by: .value("来源", v.label))
+                            .opacity(peak == nil || b.id == peak?.id ? 1 : 0.55)
+                    }
+                }
             }
+            .chartForegroundStyleScale(domain: vendors.map(\.label), range: vendors.map(\.color))
+            .chartLegend(.hidden)
             .chartYAxis(.hidden)
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 6)) { _ in
@@ -183,11 +207,102 @@ struct HeroCard: View {
         }
     }
 
+    private var vendors: [Vendor] { snapshot.vendors.map(\.vendor) }
+
     private func mini(_ label: String, _ value: String) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
             Text(label).font(.mono(9, weight: .medium)).kerning(1).foregroundStyle(.tertiary)
             Text(value).font(.mono(12, weight: .semibold)).monospacedDigit()
         }
+    }
+}
+
+/// The Claude subscription: the 5-hour and weekly limit windows, and what the usage would cost on the API.
+struct PlanCard: View {
+    let status: PlanStatus
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        GlassCard(padding: 14, spacing: 10) {
+            CardHeader(title: "Claude 套餐", subtitle: subtitle, symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
+                Button("设置…") {
+                    UserDefaults.standard.set(SettingsTab.general.rawValue, forKey: "settingsTab")
+                    openSettings()
+                }
+                .buttonStyle(.glass).controlSize(.small)
+            }
+            HStack(alignment: .top, spacing: 18) {
+                window(title: "5 小时窗口", w: status.session,
+                       empty: "当前没有进行中的窗口，下一条消息会开启新的 5 小时窗口", resetKnown: true)
+                Divider()
+                window(title: "本周", w: status.week,
+                       empty: "本周还没有用量", resetKnown: status.weekResetKnown)
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("本月价值").font(.mono(11, weight: .semibold))
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(status.multiple >= 1 ? String(format: "%.1f×", status.multiple) : "—")
+                            .font(.mono(24, weight: .semibold)).monospacedDigit()
+                        Text("订阅费").font(.mono(11)).foregroundStyle(.secondary)
+                    }
+                    Text("API 等价 " + Fmt.money(status.monthValue) + " ÷ 月费 " + Fmt.money(status.monthlyPrice, digits: 0))
+                        .font(.mono(10.5)).foregroundStyle(.secondary)
+                    if let hit = status.lastHit {
+                        Text("上次触顶 \(Fmt.stamp(hit.date)) · \(hit.label)")
+                            .font(.mono(10.5)).foregroundStyle(Palette.warning)
+                    }
+                }
+                .frame(minWidth: 180, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Text("限额占比按上次触顶时的 API 等价用量估算；claude.ai 网页端与 App 的对话也计入同一限额，这里看不到。")
+                .font(.mono(10)).foregroundStyle(.tertiary)
+        }
+    }
+
+    private var subtitle: String {
+        status.plan.label + (status.detected ? "（自动检测）" : "") + " · 月费 " + Fmt.money(status.monthlyPrice, digits: 0)
+    }
+
+    @ViewBuilder
+    private func window(title: String, w: PlanWindow?, empty: String, resetKnown: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(title).font(.mono(11, weight: .semibold))
+                Spacer()
+                if let w, let end = w.end, resetKnown {
+                    Text("重置 " + Self.resetText(end)).font(.mono(10.5)).foregroundStyle(.secondary)
+                } else if w != nil {
+                    Text("近 7 天 · 重置时间未知").font(.mono(10.5)).foregroundStyle(.secondary)
+                }
+            }
+            if let w {
+                let share = w.share
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? Fmt.money(w.cost))
+                        .font(.mono(24, weight: .semibold)).monospacedDigit()
+                    Text(share == nil ? "API 等价" : "限额（估算）").font(.mono(11)).foregroundStyle(.secondary)
+                }
+                if let share {
+                    MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
+                } else if let end = w.end {
+                    // No calibration yet: show how far through the window we are instead.
+                    MeterBar(fraction: max(0, min(1, Date().timeIntervalSince(w.start) / end.timeIntervalSince(w.start))),
+                             color: Palette.accent.opacity(0.6))
+                }
+                Text("\(Fmt.tokens(w.tokens)) tok · \(w.requests) 次" + (share != nil ? " · " + Fmt.money(w.cost) : "")
+                     + (w.end.map { " · 剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) } ?? ""))
+                    .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                Text(empty).font(.mono(11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func resetText(_ d: Date) -> String {
+        Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
+            : d.formatted(.dateTime.month(.defaultDigits).day().weekday(.abbreviated).hour().minute())
     }
 }
 
@@ -225,19 +340,31 @@ struct ReadoutCard: View {
 struct OverviewTrendCard: View {
     let snapshot: Snapshot
     @ViewState private var metric: TrendMetric = .tokens
+    @AppStorage("overview.stack") private var stack: StackMode = .vendor
 
     var body: some View {
         GlassCard {
             CardHeader(title: "用量趋势", subtitle: snapshot.unit == .hour ? "按小时" : "按天", symbol: "chart.bar.xaxis", tag: "usage") {
-                Picker("指标", selection: $metric) {
-                    Text("Token").tag(TrendMetric.tokens)
-                    Text("费用").tag(TrendMetric.cost)
+                HStack(spacing: 8) {
+                    Picker("分组", selection: $stack) {
+                        Text("来源").tag(StackMode.vendor)
+                        Text("类型").tag(StackMode.kind)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .disabled(metric == .cost)
+                    Picker("指标", selection: $metric) {
+                        Text("Token").tag(TrendMetric.tokens)
+                        Text("费用").tag(TrendMetric.cost)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 120)
             }
-            StackedTrendChart(snapshot: snapshot, metric: metric, stack: metric == .tokens ? .kind : .vendor, height: 200)
+            // Cost has no per-kind split, so it always stacks by vendor.
+            StackedTrendChart(snapshot: snapshot, metric: metric, stack: metric == .cost ? .vendor : stack, height: 200)
         }
     }
 }

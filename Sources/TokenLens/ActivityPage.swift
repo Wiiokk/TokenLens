@@ -20,6 +20,13 @@ enum HeatMetric: String, CaseIterable, Identifiable {
         case .cost: c.cost
         }
     }
+    func value(_ c: DayCell) -> Double {
+        switch self {
+        case .tokens: Double(c.tokens)
+        case .requests: Double(c.requests)
+        case .cost: c.cost
+        }
+    }
     func format(_ v: Double) -> String {
         switch self {
         case .tokens: Fmt.compact(v)
@@ -33,6 +40,7 @@ struct ActivityPage: View {
     @Environment(UsageStore.self) private var store
     @AppStorage("heatMetric") private var metric: HeatMetric = .tokens
     @ViewState private var hovered: HeatCell?
+    @ViewState private var hoveredDay: DayCell?
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     var body: some View {
@@ -41,32 +49,50 @@ struct ActivityPage: View {
         ScrollView {
             VStack(spacing: 12) {
                 GlassCard {
-                    CardHeader(title: "活跃热力图", subtitle: "星期 × 小时，颜色越深越多", symbol: "square.grid.3x3.fill") {
+                    CardHeader(title: "活跃热力图", subtitle: "星期 × 半小时，颜色越深越多", symbol: "square.grid.3x3.fill") {
                         Picker("指标", selection: $metric) {
                             ForEach(HeatMetric.allCases) { Text($0.label).tag($0) }
                         }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 180)
                     }
                     HeatmapCanvas(cells: cells, metric: metric, peak: peak, hovered: $hovered)
-                        .frame(height: 7 * 26 + 16)
+                        .frame(height: 7 * HeatmapCanvas.cellH + 16)
                     HStack {
                         if let h = hovered {
-                            Text("周\(weekdays[h.weekday]) \(h.hour):00–\(h.hour + 1):00 · \(Fmt.tokens(h.tokens)) · \(h.requests) 次 · \(Fmt.money(h.cost))")
+                            let from = String(format: "%02d:%02d", h.hour, h.slot % 2 * 30)
+                            let to = String(format: "%02d:%02d", (h.slot + 1) / 2, (h.slot + 1) % 2 * 30)
+                            Text("周\(weekdays[h.weekday]) \(from)–\(to) · \(Fmt.tokens(h.tokens)) · \(h.requests) 次 · \(Fmt.money(h.cost))")
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else {
                             Text("把指针放在格子上查看详情").font(.mono(11)).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("少").font(.mono(10)).foregroundStyle(.secondary)
-                        ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { v in
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * v))
-                                .frame(width: 14, height: 9)
-                        }
-                        Text("多").font(.mono(10)).foregroundStyle(.secondary)
+                        HeatLegend()
                     }
                 }
                 .reveal(0)
+
+                GlassCard {
+                    let days = store.snapshot.calendar
+                    let dayPeak = max(0.0001, days.map(metric.value).max() ?? 1)
+                    CardHeader(title: "每日热力图", subtitle: "最近一年，每格一天", symbol: "calendar") {
+                        let active = days.filter { $0.requests > 0 }.count
+                        Text("活跃 \(active) 天").font(.mono(11)).foregroundStyle(.secondary)
+                    }
+                    CalendarCanvas(days: days, metric: metric, peak: dayPeak, hovered: $hoveredDay)
+                        .frame(height: 14 + 7 * CalendarCanvas.cell)
+                    HStack {
+                        if let d = hoveredDay {
+                            Text(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)) + " · \(Fmt.tokens(d.tokens)) · \(d.requests) 次 · \(Fmt.money(d.cost))")
+                                .font(.mono(11, weight: .medium).monospacedDigit())
+                        } else {
+                            Text("把指针放在格子上查看当天用量").font(.mono(11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        HeatLegend()
+                    }
+                }
+                .reveal(1)
 
                 HStack(spacing: 12) {
                     DistributionCard(title: "按小时分布", symbol: "clock", labels: (0..<24).map { "\($0)" },
@@ -78,66 +104,74 @@ struct ActivityPage: View {
                         .frame(width: 320)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .reveal(1)
+                .reveal(2)
             }
             .padding(16)
         }
     }
 }
 
-/// 7 × 24 grid in one Canvas with one hover handler, instead of 168 views each tracking the pointer.
+/// Shared heat colour: square-root scale so a few huge hours don't wash out the rest.
+func heatColor(_ v: Double, peak: Double) -> Color {
+    v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * sqrt(v / peak))
+}
+
+struct HeatLegend: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Text("少").font(.mono(10)).foregroundStyle(.secondary)
+            ForEach([0.0, 0.06, 0.25, 0.56, 1.0], id: \.self) { v in
+                RoundedRectangle(cornerRadius: 2).fill(heatColor(v, peak: 1)).frame(width: 10, height: 10)
+            }
+            Text("多").font(.mono(10)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// 7 × 48 grid (half hours) in one Canvas with one hover handler, instead of 336 views each tracking the pointer.
 struct HeatmapCanvas: View {
     let cells: [HeatCell]
     let metric: HeatMetric
     let peak: Double
     @Binding var hovered: HeatCell?
+    static let cellH: CGFloat = 15
     private let labelWidth: CGFloat = 22
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     var body: some View {
         Canvas { ctx, size in
-            let cellW = (size.width - labelWidth) / 24
-            let cellH: CGFloat = 26
-            let gap: CGFloat = 3
+            let cellW = (size.width - labelWidth) / 48
+            let cellH = Self.cellH
+            let gap: CGFloat = 2
             for d in 0..<7 {
-                ctx.draw(Text(weekdays[d]).font(.mono(10)).foregroundStyle(.secondary),
+                ctx.draw(Text(weekdays[d]).font(.mono(9.5)).foregroundStyle(.secondary),
                          at: CGPoint(x: 8, y: CGFloat(d) * cellH + cellH / 2), anchor: .center)
-                for h in 0..<24 {
-                    let cell = cells.isEmpty ? HeatCell(weekday: d, hour: h) : cells[d * 24 + h]
-                    let v = metric.value(cell)
-                    let rect = CGRect(x: labelWidth + CGFloat(h) * cellW, y: CGFloat(d) * cellH,
+                for slot in 0..<48 {
+                    let cell = cells.count == 7 * 48 ? cells[d * 48 + slot] : HeatCell(weekday: d, slot: slot)
+                    let rect = CGRect(x: labelWidth + CGFloat(slot) * cellW, y: CGFloat(d) * cellH,
                                       width: cellW - gap, height: cellH - gap)
-                    let color = v == 0 ? Color.primary.opacity(0.06) : Palette.accent.opacity(0.18 + 0.82 * sqrt(v / peak))
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 3.5), with: .color(color))
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(heatColor(metric.value(cell), peak: peak)))
                     if hovered?.id == cell.id {
-                        ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 4.5),
-                                   with: .color(.primary.opacity(0.7)), lineWidth: 1.5)
+                        ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 3),
+                                   with: .color(.primary.opacity(0.7)), lineWidth: 1.2)
                     }
                 }
             }
-            for h in stride(from: 0, to: 24, by: 3) {
+            for h in stride(from: 0, to: 24, by: 2) {
                 ctx.draw(Text("\(h)").font(.mono(9)).foregroundStyle(.secondary),
-                         at: CGPoint(x: labelWidth + CGFloat(h) * cellW, y: 7 * cellH + 8), anchor: .leading)
+                         at: CGPoint(x: labelWidth + CGFloat(h * 2) * cellW, y: 7 * cellH + 8), anchor: .leading)
             }
         }
         .onContinuousHover { phase in
-            switch phase {
-            case .active(let p):
-                guard !cells.isEmpty, p.x >= labelWidth else { hovered = nil; return }
-                // Width isn't known here; the Canvas fills the view, so recompute from the geometry reader below.
-                hoverPoint = p
-            case .ended:
-                hovered = nil
-                hoverPoint = nil
-            }
+            if case .active(let p) = phase { hoverPoint = p } else { hoverPoint = nil; hovered = nil }
         }
         .background(GeometryReader { geo in
             Color.clear.onChange(of: hoverPoint) { _, p in
-                guard let p else { return }
-                let cellW = (geo.size.width - labelWidth) / 24
-                let h = Int((p.x - labelWidth) / cellW), d = Int(p.y / 26)
-                if (0..<24).contains(h), (0..<7).contains(d) {
-                    let cell = cells[d * 24 + h]
+                guard let p, cells.count == 7 * 48, p.x >= labelWidth else { hovered = nil; return }
+                let cellW = (geo.size.width - labelWidth) / 48
+                let slot = Int((p.x - labelWidth) / cellW), d = Int(p.y / Self.cellH)
+                if (0..<48).contains(slot), (0..<7).contains(d) {
+                    let cell = cells[d * 48 + slot]
                     if hovered?.id != cell.id { hovered = cell }
                 } else {
                     hovered = nil
@@ -147,6 +181,54 @@ struct HeatmapCanvas: View {
     }
 
     @ViewState private var hoverPoint: CGPoint?
+}
+
+/// GitHub-style grid: one column per week, Monday on top, small fixed-size squares.
+struct CalendarCanvas: View {
+    let days: [DayCell]
+    let metric: HeatMetric
+    let peak: Double
+    @Binding var hovered: DayCell?
+    static let cell: CGFloat = 13
+    private let labelWidth: CGFloat = 22
+    private let top: CGFloat = 14
+
+    var body: some View {
+        Canvas { ctx, size in
+            let c = Self.cell
+            for (row, label) in [(0, "一"), (2, "三"), (4, "五"), (6, "日")] {
+                ctx.draw(Text(label).font(.mono(9)).foregroundStyle(.secondary),
+                         at: CGPoint(x: 8, y: top + CGFloat(row) * c + c / 2), anchor: .center)
+            }
+            let cal = Calendar.current
+            var lastMonth = -1
+            for (i, day) in days.enumerated() {
+                let col = i / 7, row = i % 7
+                let rect = CGRect(x: labelWidth + CGFloat(col) * c, y: top + CGFloat(row) * c, width: c - 2.5, height: c - 2.5)
+                ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(heatColor(metric.value(day), peak: peak)))
+                if hovered?.id == day.id {
+                    ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: 3),
+                               with: .color(.primary.opacity(0.7)), lineWidth: 1.2)
+                }
+                let month = cal.component(.month, from: day.date)
+                if row == 0, month != lastMonth {
+                    ctx.draw(Text("\(month)月").font(.mono(9)).foregroundStyle(.secondary),
+                             at: CGPoint(x: rect.minX, y: 5), anchor: .leading)
+                    lastMonth = month
+                }
+            }
+        }
+        .onContinuousHover { phase in
+            guard case .active(let p) = phase else { hovered = nil; return }
+            let col = Int((p.x - labelWidth) / Self.cell), row = Int((p.y - top) / Self.cell)
+            let i = col * 7 + row
+            if p.x >= labelWidth, p.y >= top, (0..<7).contains(row), days.indices.contains(i) {
+                if hovered?.id != days[i].id { hovered = days[i] }
+            } else {
+                hovered = nil
+            }
+        }
+    }
 }
 
 struct DistributionCard: View {

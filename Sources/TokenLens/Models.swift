@@ -80,7 +80,119 @@ enum Client: String, CaseIterable, Codable, Sendable {
     var short: String { self == .harness ? "DS Harness" : rawValue }
 }
 
+// MARK: - Claude plan
+
+/// A plan limit Claude Code ran into (its synthetic "You've hit your … limit" reply).
+struct LimitHit: Sendable {
+    let date: Date
+    /// "five_hour", "seven_day", "seven_day_opus", …
+    let type: String
+    let resetsAt: Date
+
+    var isWeekly: Bool { type.hasPrefix("seven_day") }
+    var label: String {
+        switch type {
+        case "five_hour": "5 小时限额"
+        case "seven_day": "周限额"
+        case "seven_day_opus": "Opus 周限额"
+        case "seven_day_sonnet": "Sonnet 周限额"
+        default: type
+        }
+    }
+}
+
+/// Which Claude subscription Claude Code runs on. Usage on a plan is capped by limits, not billed per token.
+enum ClaudePlan: String, CaseIterable, Identifiable, Sendable {
+    case auto, pro, max5, max20, api
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: "自动检测"
+        case .pro: "Pro"
+        case .max5: "Max 5×"
+        case .max20: "Max 20×"
+        case .api: "按 API 计费（无套餐）"
+        }
+    }
+
+    /// List price per month in USD.
+    var monthlyUSD: Double {
+        switch self {
+        case .pro: 20
+        case .max5: 100
+        case .max20: 200
+        case .auto, .api: 0
+        }
+    }
+
+    /// Reads the plan type Claude Code caches in ~/.claude.json (no credentials involved).
+    static func detect(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> ClaudePlan {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: home + "/.claude.json")),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let account = obj["oauthAccount"] as? [String: Any],
+              let type = account["organizationType"] as? String
+        else { return .api }
+        let tier = ((account["userRateLimitTier"] ?? account["organizationRateLimitTier"]) as? String ?? "").lowercased()
+        switch type {
+        case "claude_pro": return .pro
+        case "claude_max": return tier.contains("20x") ? .max20 : .max5
+        default: return .api
+        }
+    }
+}
+
 // MARK: - Raw records
+
+/// A compact log of one response: kept small because every parsed event carries it.
+struct EventDetail: Sendable {
+    var requestId: String?
+    var stopReason: String?
+    var serviceTier: String?
+    /// "Tool  key argument", one per tool call, in order.
+    var tools: [String] = []
+    /// Start of the visible reply text.
+    var text: String?
+    var reasoningChars = 0
+
+    /// Folds one transcript content array into the log (Claude Code writes each block on its own line).
+    mutating func absorb(_ content: [[String: Any]]) {
+        for block in content {
+            switch block["type"] as? String {
+            case "tool_use", "tool-call":
+                guard tools.count < 24, let name = block["name"] as? String else { continue }
+                var input = block["input"] as? [String: Any]
+                if input == nil, let raw = block["arguments"] as? String, let data = raw.data(using: .utf8) {
+                    input = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                }
+                tools.append(Self.describe(tool: name, input: input ?? [:]))
+            case "text":
+                if text == nil, let t = block["text"] as? String {
+                    let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { text = String(clean.replacingOccurrences(of: "\n", with: " ").prefix(220)) }
+                }
+            case "thinking", "reasoning":
+                reasoningChars += ((block["thinking"] ?? block["text"]) as? String)?.count ?? 0
+            default:
+                continue
+            }
+        }
+    }
+
+    /// The one argument that says what a tool call did: the command, path, pattern, URL or query.
+    static func describe(tool: String, input: [String: Any]) -> String {
+        let keys = ["command", "file_path", "path", "pattern", "url", "query", "queries", "description", "prompt", "skill"]
+        var arg = ""
+        for k in keys {
+            if let v = input[k] as? String, !v.isEmpty { arg = v; break }
+            if let v = input[k] as? [String], let first = v.first { arg = first + (v.count > 1 ? " …+\(v.count - 1)" : ""); break }
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        arg = arg.replacingOccurrences(of: home, with: "~").replacingOccurrences(of: "\n", with: " ")
+        let short = arg.count > 110 ? String(arg.prefix(110)) + "…" : arg
+        return short.isEmpty ? tool : tool + "  " + short
+    }
+}
 
 struct UsageEvent: Sendable {
     let date: Date
@@ -101,8 +213,12 @@ struct UsageEvent: Sendable {
     var thinking = 0
     /// Server-side web search / fetch calls made during the request.
     var webCalls = 0
+    /// Web searches among `webCalls` (searches are billed per call, fetches only as tokens).
+    var searches = 0
     /// Send-to-last-block time, when the transcript records the request.
     var latencyMs: Int? = nil
+    /// What the response did, for the request log's detail panel.
+    var detail: EventDetail? = nil
 
     var cacheWrite: Int { write5m + write1h }
     var total: Int { input + output + cacheWrite + cacheRead }

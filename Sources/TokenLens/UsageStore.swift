@@ -14,13 +14,24 @@ struct Bucket: Identifiable, Sendable {
     var output: Int { totals.output }
 }
 
+/// One half-hour of the week.
 struct HeatCell: Identifiable, Sendable {
     let weekday: Int // 0 = Monday
-    let hour: Int
+    let slot: Int // 0...47, half hours
     var tokens = 0
     var requests = 0
     var cost = 0.0
-    var id: Int { weekday * 24 + hour }
+    var hour: Int { slot / 2 }
+    var id: Int { weekday * 48 + slot }
+}
+
+/// One calendar day, for the daily heatmap.
+struct DayCell: Identifiable, Sendable {
+    let date: Date
+    var tokens = 0
+    var requests = 0
+    var cost = 0.0
+    var id: Date { date }
 }
 
 struct ModelRow: Identifiable, Sendable {
@@ -111,6 +122,8 @@ struct FeedItem: Identifiable, Sendable {
     var thinking = 0
     var webCalls = 0
     var latencyMs: Int?
+    /// The parsed record, for the detail panel's log and cost breakdown.
+    var event: UsageEvent? = nil
     var total: Int { input + cacheRead + cacheWrite + output }
     var costValue: Double { cost ?? 0 }
     var clientName: String { client.rawValue }
@@ -158,6 +171,8 @@ struct Snapshot: Sendable {
     var previous: Totals?
     var buckets: [Bucket] = []
     var heat: [HeatCell] = []
+    /// The last 52 weeks by day (independent of the selected range), Monday-aligned.
+    var calendar: [DayCell] = []
     var models: [ModelRow] = []
     var vendors: [VendorRow] = []
     var projects: [ProjectRow] = []
@@ -200,6 +215,35 @@ private struct BuildOutput: Sendable {
     var today: Totals
     var month: MonthBudget
     var pulse: Pulse
+    var plan: PlanStatus
+}
+
+/// One plan-limit window: what Claude Code used in it, at API list prices.
+struct PlanWindow: Sendable {
+    var start: Date
+    var end: Date?
+    var cost = 0.0
+    var tokens = 0
+    var requests = 0
+    /// Share of the limit, calibrated on the usage at the last hit of this limit; nil without one.
+    var share: Double?
+}
+
+/// Where the Claude subscription stands. Anthropic does not publish token caps, so shares are estimates
+/// calibrated on the last time a limit was actually hit.
+struct PlanStatus: Sendable {
+    var plan: ClaudePlan = .api
+    var detected = false
+    var monthlyPrice = 0.0
+    var session: PlanWindow?
+    var week: PlanWindow?
+    var weekResetKnown = false
+    var monthValue = 0.0
+    var lastHit: LimitHit?
+    var hits = 0
+    var active: Bool { plan != .api && plan != .auto }
+    /// How many months of subscription the API-equivalent usage this month is worth.
+    var multiple: Double { monthlyPrice > 0 ? monthValue / monthlyPrice : 0 }
 }
 
 @MainActor
@@ -221,6 +265,7 @@ final class UsageStore {
     private(set) var lastUpdated: Date?
     private(set) var eventCount = 0
     private(set) var reconciliation = Reconciliation()
+    private(set) var plan = PlanStatus()
     /// Token Lens's own cost for the sessions in `reconciliation`, all time, in the display currency.
     private(set) var reconciledCost = 0.0
     /// Bumps when the visible data set changes shape (range or filter switch, first load) to replay chart growth.
@@ -232,6 +277,8 @@ final class UsageStore {
     @ObservationIgnored private var metas: [String: SessionMeta] = [:]
     @ObservationIgnored private var compactions: [Compaction] = []
     @ObservationIgnored private var errors: [ApiError] = []
+    @ObservationIgnored private var limitHits: [LimitHit] = []
+    @ObservationIgnored private var detectedPlan: ClaudePlan = .api
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var lastBuild = Date.distantPast
     @ObservationIgnored private var cache: [String: FileParse] = [:]
@@ -380,6 +427,8 @@ final class UsageStore {
         eventCount = result.events.count
         compactions = result.compactions
         errors = result.errors
+        limitHits = result.limitHits
+        detectedPlan = result.plan
         reconciliation = result.reconciliation
 
         var allTime: [String: Int] = [:]
@@ -430,6 +479,8 @@ final class UsageStore {
         let generation = buildGeneration
         let input = (events, costs, savings, metas, range, vendorFilter, modelOrder, modelRank, settings.priceBook)
         let extras = (compactions, errors)
+        let planInput = (limitHits, settings.planOverride == .auto ? detectedPlan : settings.planOverride,
+                         settings.planOverride == .auto, settings.planPriceUSD)
         let output = await Task.detached(priority: .userInitiated) { () -> BuildOutput in
             let (events, costs, savings, metas, range, vendor, order, rank, book) = input
             let now = Date()
@@ -437,13 +488,17 @@ final class UsageStore {
                                         vendor: vendor, now: now, modelOrder: order, modelRank: rank, book: book)
             UsageStore.annotate(&snap, events: events, costs: costs, compactions: extras.0, errors: extras.1,
                                 metas: metas, vendor: vendor)
+            snap.calendar = UsageStore.calendar(events: events, costs: costs, vendor: vendor, now: now)
             let week = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:], range: .week,
                                         vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
                                         light: true)
             return BuildOutput(snapshot: snap, week: week.buckets, today: week.buckets.last?.totals ?? Totals(),
                                month: UsageStore.budget(events: events, costs: costs, now: now),
                                pulse: UsageStore.pulse(events: events, costs: costs, savings: savings,
-                                                       vendor: vendor, now: now))
+                                                       vendor: vendor, now: now),
+                               plan: UsageStore.planStatus(events: events, costs: costs, hits: planInput.0,
+                                                           plan: planInput.1, detected: planInput.2,
+                                                           priceUSD: planInput.3, book: book, now: now))
         }.value
         guard generation == buildGeneration else { return }
         let apply = {
@@ -452,6 +507,7 @@ final class UsageStore {
             self.today = output.today
             self.month = output.month
             self.pulse = output.pulse
+            self.plan = output.plan
             self.lastBuild = .now
         }
         if animated { withAnimation(.smooth(duration: 0.45), apply) } else { apply() }
@@ -546,7 +602,90 @@ final class UsageStore {
                  project: e.project, branch: e.branch, sessionId: e.sessionId, prompt: e.promptSize,
                  input: e.input, cacheRead: e.cacheRead, cacheWrite: e.cacheWrite, output: e.output,
                  cost: cost, saved: saved, kind: e.kind, thinking: e.thinking, webCalls: e.webCalls,
-                 latencyMs: e.latencyMs)
+                 latencyMs: e.latencyMs, event: e)
+    }
+
+    /// Five-hour session and weekly windows for Claude Code traffic on the subscription.
+    nonisolated static func planStatus(events: [UsageEvent], costs: [Double?], hits: [LimitHit], plan: ClaudePlan,
+                                       detected: Bool, priceUSD: Double, book: PriceBook, now: Date) -> PlanStatus {
+        var status = PlanStatus(plan: plan, detected: detected)
+        guard plan != .api, plan != .auto else { return status }
+        status.monthlyPrice = book.convert(priceUSD > 0 ? priceUSD : plan.monthlyUSD, from: .usd)
+        status.lastHit = hits.last
+        status.hits = hits.count
+        // DeepSeek routed through Claude Code (CC Switch) is not on the plan.
+        let onPlan = events.indices.filter { events[$0].client == .claudeCode && events[$0].vendor == .anthropic }
+        func usage(from: Date, to: Date) -> (Double, Int, Int) {
+            var cost = 0.0, tokens = 0, requests = 0
+            for i in onPlan where events[i].date >= from && events[i].date <= to {
+                cost += costs[i] ?? 0
+                tokens += events[i].total
+                if !events[i].kind.isHidden { requests += 1 }
+            }
+            return (cost, tokens, requests)
+        }
+        let month = Calendar.current.dateInterval(of: .month, for: now)!
+        status.monthValue = usage(from: month.start, to: now).0
+
+        // 5-hour window: opens with the first message after the previous one closed, aligned to the hour.
+        let hour: TimeInterval = 3600
+        var start: Date?
+        for i in onPlan where !events[i].kind.isHidden {
+            if let s = start, events[i].date < s.addingTimeInterval(5 * hour) { continue }
+            start = Date(timeIntervalSince1970: (events[i].date.timeIntervalSince1970 / hour).rounded(.down) * hour)
+        }
+        if let hit = hits.last(where: { $0.type == "five_hour" }), hit.resetsAt > now {
+            start = hit.resetsAt.addingTimeInterval(-5 * hour)
+        }
+        if let s = start, now < s.addingTimeInterval(5 * hour) {
+            let u = usage(from: s, to: now)
+            var w = PlanWindow(start: s, end: s.addingTimeInterval(5 * hour), cost: u.0, tokens: u.1, requests: u.2)
+            if let hit = hits.last(where: { $0.type == "five_hour" }) {
+                let cap = usage(from: hit.resetsAt.addingTimeInterval(-5 * hour), to: hit.date).0
+                if cap > 0 { w.share = hit.resetsAt > now ? 1 : u.0 / cap }
+            }
+            status.session = w
+        }
+
+        // Weekly window: a hit tells us when the week resets; it repeats every 7 days from there.
+        let week: TimeInterval = 7 * 24 * hour
+        if let hit = hits.last(where: { $0.isWeekly }) {
+            var reset = hit.resetsAt
+            while reset <= now { reset = reset.addingTimeInterval(week) }
+            let s = reset.addingTimeInterval(-week)
+            let u = usage(from: s, to: now)
+            var w = PlanWindow(start: s, end: reset, cost: u.0, tokens: u.1, requests: u.2)
+            let cap = usage(from: hit.resetsAt.addingTimeInterval(-week), to: hit.date).0
+            if cap > 0 { w.share = hit.resetsAt > now ? 1 : u.0 / cap }
+            status.week = w
+            status.weekResetKnown = true
+        } else {
+            let s = now.addingTimeInterval(-week)
+            let u = usage(from: s, to: now)
+            status.week = PlanWindow(start: s, end: nil, cost: u.0, tokens: u.1, requests: u.2)
+        }
+        return status
+    }
+
+    /// Daily totals for the last 52 weeks, starting on a Monday so the grid columns are whole weeks.
+    nonisolated static func calendar(events: [UsageEvent], costs: [Double?], vendor: Vendor?, now: Date) -> [DayCell] {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        let today = cal.startOfDay(for: now)
+        let weekStart = cal.dateInterval(of: .weekOfYear, for: today)!.start
+        let start = cal.date(byAdding: .weekOfYear, value: -51, to: weekStart)!
+        let count = cal.dateComponents([.day], from: start, to: today).day! + 1
+        var days = (0..<count).map { DayCell(date: cal.date(byAdding: .day, value: $0, to: start)!) }
+        let lo = events.firstIndex { $0.date >= start } ?? events.count
+        for i in lo..<events.count {
+            let e = events[i]
+            guard vendor == nil || e.vendor == vendor,
+                  let d = cal.dateComponents([.day], from: start, to: e.date).day, d >= 0, d < count else { continue }
+            days[d].tokens += e.total
+            if !e.kind.isHidden { days[d].requests += 1 }
+            days[d].cost += costs[i] ?? 0
+        }
+        return days
     }
 
     /// Compaction rows and API errors for the snapshot's range.
@@ -636,7 +775,7 @@ final class UsageStore {
             cursor = cal.date(byAdding: s.unit, value: 1, to: cursor)!
         }
 
-        s.heat = (0..<7).flatMap { d in (0..<24).map { HeatCell(weekday: d, hour: $0) } }
+        s.heat = (0..<7).flatMap { d in (0..<48).map { HeatCell(weekday: d, slot: $0) } }
         var bins = [ContextBin(label: "<32K", upper: 32_000), ContextBin(label: "32–64K", upper: 64_000),
                     ContextBin(label: "64–128K", upper: 128_000), ContextBin(label: "128–256K", upper: 256_000),
                     ContextBin(label: "256–512K", upper: 512_000), ContextBin(label: "≥512K", upper: .max)]
@@ -669,7 +808,8 @@ final class UsageStore {
 
             days.insert(cal.startOfDay(for: e.date))
             let weekday = (cal.component(.weekday, from: e.date) + 5) % 7
-            let cell = weekday * 24 + cal.component(.hour, from: e.date)
+            let parts = cal.dateComponents([.hour, .minute], from: e.date)
+            let cell = weekday * 48 + (parts.hour ?? 0) * 2 + ((parts.minute ?? 0) >= 30 ? 1 : 0)
             s.heat[cell].tokens += e.total
             s.heat[cell].requests += 1
             s.heat[cell].cost += c ?? 0

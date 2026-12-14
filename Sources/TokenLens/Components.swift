@@ -241,9 +241,12 @@ struct DeltaChip: View {
                 let change = (current - previous) / previous
                 HStack(spacing: 4) {
                     Text(change >= 0 ? "▲" : "▼").font(.mono(8))
-                    Text(Fmt.percent(abs(change), digits: abs(change) >= 10 ? 0 : 1))
+                    // Past 10x a percentage stops meaning much; show the multiple instead.
+                    Text(change >= 9 ? String(format: "%.0f×", current / previous)
+                         : Fmt.percent(abs(change), digits: abs(change) >= 10 ? 0 : 1))
                     Text("vs 上一周期").foregroundStyle(.secondary)
                 }
+                .lineLimit(1)
             } else if previous != nil {
                 Text("上一周期无数据").foregroundStyle(.secondary)
             }

@@ -28,6 +28,7 @@ struct FileParse: Sendable {
     var compactions: [Compaction] = []
     var costStates: [CostState] = []
     var errors: [ApiError] = []
+    var limitHits: [LimitHit] = []
 }
 
 /// Claude Code parse state carried across incremental reads.
@@ -83,6 +84,8 @@ struct LoadResult: Sendable {
     var sources: [SourceStatus]
     var compactions: [Compaction]
     var errors: [ApiError]
+    var limitHits: [LimitHit]
+    var plan: ClaudePlan
     var reconciliation: Reconciliation
     /// Cheap fingerprint of the merged data; unchanged means nothing to redraw.
     var signature: String
@@ -147,6 +150,7 @@ enum UsageLoader {
         var perClient: [Client: (files: Int, events: Int, latest: Date?)] = [:]
         var compactions: [Compaction] = []
         var errors: [ApiError] = []
+        var limitHits: [LimitHit] = []
         for path in cache.keys.sorted() {
             let file = cache[path]!
             let client = owner[path] ?? .claudeCode
@@ -169,6 +173,7 @@ enum UsageLoader {
             perClient[client] = stat
             compactions += file.compactions
             errors += file.errors
+            limitHits += file.limitHits
             for (sid, title) in file.titles { metas[sid, default: SessionMeta()].title = title }
             for (sid, prompt) in file.prompts where metas[sid]?.firstPrompt == nil {
                 metas[sid, default: SessionMeta()].firstPrompt = prompt
@@ -194,8 +199,13 @@ enum UsageLoader {
             sources.append(s)
         }
         let signature = "\(events.count)|\(events.last?.date.timeIntervalSince1970 ?? 0)|\(metas.count)|\(cache.count)|\(compactions.count)|\(errors.count)|\(hidden.count)"
+        var seenHits = Set<String>()
+        limitHits = limitHits.filter { seenHits.insert("\($0.type)|\($0.resetsAt.timeIntervalSince1970)").inserted }
+            .sorted { $0.date < $1.date }
+        let plan = config.claudeEnabled ? ClaudePlan.detect() : .api
         return LoadResult(events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
-                          errors: errors, reconciliation: reconciliation, signature: signature)
+                          errors: errors, limitHits: limitHits, plan: plan, reconciliation: reconciliation,
+                          signature: signature + "|\(limitHits.count)")
     }
 
     /// Reuses, extends or re-reads one file's parse.
@@ -298,11 +308,16 @@ enum ClaudeParser {
     private static let compactMark = Data(#""subtype":"compact_boundary""#.utf8)
     private static let summaryMark = Data(#""isCompactSummary":true"#.utf8)
     private static let errorMark = Data(#""subtype":"api_error""#.utf8)
+    private static let limitMark = Data(#""usage_limit_reached""#.utf8)
 
-    private enum Line { case assistant, title, user, request, cost, compact, summary, error }
+    private enum Line { case assistant, title, user, request, cost, compact, summary, error, limit }
 
     private static func classify(_ line: Data) -> Line? {
-        if line.has(assistantMark) { return line.has(usageMark) ? .assistant : nil }
+        if line.has(assistantMark) {
+            // Claude Code writes a synthetic "<synthetic>" reply when a plan limit stops the request.
+            if line.has(limitMark) { return .limit }
+            return line.has(usageMark) ? .assistant : nil
+        }
         if line.has(requestMark) { return .request }
         if line.has(costMark) { return .cost }
         if line.has(compactMark) { return .compact }
@@ -337,6 +352,13 @@ enum ClaudeParser {
 
             case .request:
                 st.pendingRequest = when
+
+            case .limit:
+                let params = obj["apiErrorParams"] as? [String: Any]
+                guard let when, let info = params?["rate_limit_info"] as? [String: Any] ?? obj["quotaLimits"] as? [String: Any],
+                      let resets = info["resetsAt"] as? Double else { continue }
+                out.limitHits.append(LimitHit(date: when, type: info["rateLimitType"] as? String ?? "unknown",
+                                              resetsAt: Date(timeIntervalSince1970: resets)))
 
             case .cost:
                 guard let at = st.lastTimestamp, let mu = obj["modelUsage"] as? [String: Any] else { continue }
@@ -405,11 +427,15 @@ enum ClaudeParser {
                       let when
                 else { continue }
                 let key = "cc|\(msg["id"] as? String ?? UUID().uuidString)|\(obj["requestId"] as? String ?? "")"
-                // Later content blocks of the same response: only stretch its latency.
+                // Later content blocks of the same response: stretch its latency and extend its log.
                 if let last = out.events.indices.last, out.events[last].key == key {
                     if let start = st.pendingRequest {
                         out.events[last].event.latencyMs = max(0, Int(when.timeIntervalSince(start) * 1000))
                     }
+                    var detail = out.events[last].event.detail ?? EventDetail()
+                    if let content = msg["content"] as? [[String: Any]] { detail.absorb(content) }
+                    if let stop = msg["stop_reason"] as? String { detail.stopReason = stop }
+                    out.events[last].event.detail = detail
                     continue
                 }
 
@@ -434,11 +460,16 @@ enum ClaudeParser {
                 event.branch = branch
                 event.thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0
                 if let tools = usage["server_tool_use"] as? [String: Any] {
-                    event.webCalls = (tools["web_search_requests"] as? Int ?? 0) + (tools["web_fetch_requests"] as? Int ?? 0)
+                    event.searches = tools["web_search_requests"] as? Int ?? 0
+                    event.webCalls = event.searches + (tools["web_fetch_requests"] as? Int ?? 0)
                 }
                 if let start = st.pendingRequest, when >= start, when.timeIntervalSince(start) < 1800 {
                     event.latencyMs = Int(when.timeIntervalSince(start) * 1000)
                 }
+                var detail = EventDetail(requestId: obj["requestId"] as? String, stopReason: msg["stop_reason"] as? String,
+                                         serviceTier: usage["service_tier"] as? String)
+                if let content = msg["content"] as? [[String: Any]] { detail.absorb(content) }
+                event.detail = detail
                 // Keep the request start for this response's later blocks; the next api-request replaces it.
                 st.lastModel = model
                 out.events.append((key, event))
@@ -672,6 +703,7 @@ enum HarnessParser {
             if isSearch, !out.events.isEmpty {
                 // The web-search tool runs its own LLM calls; their usage is not logged, only the count.
                 out.events[out.events.count - 1].event.webCalls += 1
+                out.events[out.events.count - 1].event.searches += 1
                 continue
             }
             guard isAssistant || isStep || line.has(sessionMark) || line.has(titleMark) || line.has(userMark)
@@ -721,6 +753,10 @@ enum HarnessParser {
                 )
                 if let start = st.stepStart, date > start { e.latencyMs = Int(date.timeIntervalSince(start) * 1000) }
                 st.stepStart = nil
+                var detail = EventDetail(requestId: message["id"] as? String)
+                if let content = message["content"] as? [[String: Any]] { detail.absorb(content) }
+                detail.stopReason = detail.tools.isEmpty ? "end_turn" : "tool_use"
+                e.detail = detail
                 let id = message["id"] as? String ?? "\(sid)#\(obj["seq"] ?? date.timeIntervalSince1970)"
                 out.events.append(("dsh|" + id, e))
             default:
