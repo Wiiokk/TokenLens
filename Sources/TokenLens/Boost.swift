@@ -279,11 +279,24 @@ actor BoostTail {
             position.hasRecords = position.hasRecords || chunk.hasRecords
             if !position.hasRecords && !chunk.fallback.isEmpty { result.requiresScan = true }
             position.witness = UsageLoader.appendWitness(url: url, through: chunk.offset)
+            // Restored entries omit ClaudeState. Look up all missing IDs in one pass
+            // instead of searching the same historical file once per new block.
+            var restored: [String: UsageEvent] = [:]
+            if root.client == .claudeCode, let cached, cached.fromIndex, !chunk.events.isEmpty {
+                var wanted = Set(chunk.events.compactMap { position.claude[$0.key] == nil ? $0.key : nil })
+                for entry in cached.events.reversed() {
+                    if wanted.isEmpty || Task.isCancelled { break }
+                    if wanted.remove(entry.key) != nil { restored[entry.key] = entry.event }
+                }
+            }
             for (key, raw) in chunk.events {
                 guard !Task.isCancelled else { return result }
                 var event = raw
                 if root.client == .claudeCode {
-                    let previous = position.claude[key] ?? Self.claudeResponse(key, in: cached)
+                    var previous = position.claude[key] ?? restored[key]
+                    if previous == nil, let cached, let index = cached.claude?.responses[key]?.index {
+                        previous = cached.events[index].event
+                    }
                     event = Self.mergedBlock(raw, previous: previous)
                     position.claude[key] = event
                 }
@@ -304,13 +317,6 @@ actor BoostTail {
             cursors[path] = position
         }
         return result
-    }
-
-    private static func claudeResponse(_ key: String, in file: FileParse?) -> UsageEvent? {
-        guard let file else { return nil }
-        if let i = file.claude?.responses[key]?.index { return file.events[i].event }
-        // Restored disk entries omit the in-memory parser state. This lookup is off the UI thread.
-        return file.fromIndex ? file.events.last(where: { $0.key == key })?.event : nil
     }
 
     /// Match ClaudeParser's first timestamp and per-field high-water marks across tail reads.

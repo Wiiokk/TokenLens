@@ -202,28 +202,40 @@ struct PriceBook: Sendable {
         return factor
     }
 
-    /// Cost in the display currency, or nil when a required rate is unavailable.
-    func cost(_ e: UsageEvent) -> Double? {
-        guard let r = rule(for: e.model), !missingOfficialWriteRate(r, event: e) else { return nil }
-        let long = r.longThreshold.map { e.promptSize > $0 } ?? false
-        let pin = long ? (r.longInput ?? r.input) : r.input
-        let pout = long ? (r.longOutput ?? r.output) : r.output
-        let readRate = r.cacheReadRate(long: long)
-        guard e.cacheRead == 0 || readRate != nil else { return nil }
+    /// Both the ledger and the breakdown use the same rates. Keep token charges
+    /// unscaled until summation to preserve rounding in historical totals.
+    private struct Charges {
+        let input, output, read, write, multiplier, search: Double
+        let currency: Currency
+    }
 
-        var amount = Double(e.input) * pin + Double(e.output) * pout + Double(e.cacheRead) * (readRate ?? 0)
-        if let w = long ? (r.longCacheWrite ?? r.cacheWrite) : r.cacheWrite {
-            amount += Double(e.cacheWrite) * w
-        } else if r.vendor == .anthropic {
-            amount += Double(e.write5m) * pin * 1.25 + Double(e.write1h) * pin * 2
+    private func charges(_ e: UsageEvent) -> Charges? {
+        guard let rule = rule(for: e.model), !missingOfficialWriteRate(rule, event: e) else { return nil }
+        let long = rule.longThreshold.map { e.promptSize > $0 } ?? false
+        let input = long ? rule.longInput ?? rule.input : rule.input
+        let output = long ? rule.longOutput ?? rule.output : rule.output
+        let read = rule.cacheReadRate(long: long)
+        guard e.cacheRead == 0 || read != nil else { return nil }
+        let write: Double
+        if let rate = long ? rule.longCacheWrite ?? rule.cacheWrite : rule.cacheWrite {
+            write = Double(e.cacheWrite) * rate
+        } else if rule.vendor == .anthropic {
+            write = Double(e.write5m) * input * 1.25 + Double(e.write1h) * input * 2
         } else {
-            amount += Double(e.cacheWrite) * pin
+            write = Double(e.cacheWrite) * input
         }
-        amount /= 1_000_000
-        amount *= tokenMultiplier(r, for: e)
-        // Off-peak discounts cover tokens only, not per-search fees.
-        return convert(amount, from: r.currency)
-            + convert(Double(e.searches) * Self.searchPrice(r.vendor, event: e), from: Self.searchCurrency(r.vendor))
+        // Search uses its own billing currency and is exempt from token discounts.
+        let search = e.searches == 0 ? 0 : convert(Double(e.searches) * Self.searchPrice(rule.vendor, event: e),
+                                                   from: Self.searchCurrency(rule.vendor))
+        return Charges(input: Double(e.input) * input, output: Double(e.output) * output,
+                       read: Double(e.cacheRead) * (read ?? 0), write: write,
+                       multiplier: tokenMultiplier(rule, for: e), search: search, currency: rule.currency)
+    }
+
+    func cost(_ e: UsageEvent) -> Double? {
+        guard let c = charges(e) else { return nil }
+        let tokens = (c.input + c.output + c.read + c.write) / 1_000_000 * c.multiplier
+        return convert(tokens, from: c.currency) + c.search
     }
 
     /// Model-triggered DeepSeek search/fetch stopped incurring a per-call fee at 2026-11-18 12:00 Beijing.
@@ -246,31 +258,13 @@ struct PriceBook: Sendable {
     }
 
     func components(_ e: UsageEvent) -> [CostPart]? {
-        guard let r = rule(for: e.model), !missingOfficialWriteRate(r, event: e) else { return nil }
-        let long = r.longThreshold.map { e.promptSize > $0 } ?? false
-        let pin = long ? (r.longInput ?? r.input) : r.input
-        let pout = long ? (r.longOutput ?? r.output) : r.output
-        let readRate = r.cacheReadRate(long: long)
-        guard e.cacheRead == 0 || readRate != nil else { return nil }
-        let write: Double = if let w = long ? (r.longCacheWrite ?? r.cacheWrite) : r.cacheWrite {
-            Double(e.cacheWrite) * w
-        } else if r.vendor == .anthropic {
-            Double(e.write5m) * pin * 1.25 + Double(e.write1h) * pin * 2
-        } else {
-            Double(e.cacheWrite) * pin
+        guard let c = charges(e) else { return nil }
+        func part(_ category: CostCategory, _ amount: Double) -> CostPart {
+            CostPart(category: category, amount: convert(amount / 1_000_000 * c.multiplier, from: c.currency))
         }
-        let factor = tokenMultiplier(r, for: e)
-        let parts: [(CostCategory, Double)] = [
-            (.cacheRead, Double(e.cacheRead) * (readRate ?? 0)),
-            (.cacheWrite, write),
-            (.output, Double(e.output) * pout),
-            (.input, Double(e.input) * pin),
-        ]
-        var out = parts.map { CostPart(category: $0.0, amount: convert($0.1 / 1_000_000 * factor, from: r.currency)) }
-        if e.searches > 0 {
-            out.append(CostPart(category: .search, amount: convert(Double(e.searches) * Self.searchPrice(r.vendor, event: e), from: Self.searchCurrency(r.vendor))))
-        }
-        return out
+        var parts = [part(.cacheRead, c.read), part(.cacheWrite, c.write), part(.output, c.output), part(.input, c.input)]
+        if e.searches > 0 { parts.append(CostPart(category: .search, amount: c.search)) }
+        return parts
     }
 
     /// Which pricing conditions applied, e.g. "闲时 5 折", "快速模式 ×2", "长上下文价".

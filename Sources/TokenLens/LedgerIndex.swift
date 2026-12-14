@@ -75,6 +75,8 @@ struct LedgerIndex: Sendable {
         let errors: [ApiError]
         let limitHits: [LimitHit]
         let quota: [CodexQuota]
+        // Additive v2 field. An older entry has no evidence of a separate chat reading.
+        let chatGPTByAccount: [String: CodexQuota]?
 
         init(_ p: FileParse, identity: LedgerFileIdentity) {
             self.identity = identity
@@ -84,6 +86,7 @@ struct LedgerIndex: Sendable {
             codex = p.codex
             execution = p.execution; compactions = p.compactions; costStates = p.costStates
             errors = p.errors; limitHits = p.limitHits; quota = p.quotaHistory
+            chatGPTByAccount = p.chatGPTByAccount.isEmpty ? nil : p.chatGPTByAccount
         }
 
         func restore(path: String) -> FileParse {
@@ -96,6 +99,7 @@ struct LedgerIndex: Sendable {
             p.execution = execution; p.executionFingerprint = execution.fingerprint
             p.compactions = compactions; p.costStates = costStates; p.errors = errors
             p.limitHits = limitHits; p.quotaHistory = quota
+            p.chatGPTByAccount = chatGPTByAccount ?? [:]
             return p
         }
     }

@@ -240,6 +240,12 @@ struct BoostTests {
         UsageLoader.consume(Data(first.utf8), into: &parsed, kind: .claudeCode)
         parsed.indexIdentity = LedgerFileIdentity(url)
         try stream.write(contentsOf: Data(next.utf8))
+        var restored = parsed
+        restored.fromIndex = true
+        restored.claude = nil
+        let cold = await BoostTail().read(paths: [url.path], roots: [.init(path: folder.path, client: .claudeCode)],
+                                          cache: [url.path: restored], catalog: .init(), scope: .all, since: .distantPast, book: book)
+        #expect(cold.rows == [merged])
         let recovered = await read([url.path: parsed])
         #expect(recovered.rows == [merged])
         try stream.write(contentsOf: Data(repeating: 0x20, count: 2 * 1024 * 1024 + 1))

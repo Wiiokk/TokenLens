@@ -3,6 +3,29 @@ import Testing
 @testable import TokenLens
 
 struct PageMotionTests {
+    @Test func rangeKeyboardNavigationStopsAtTheTwoEdges() {
+        let ranges = TimeRange.allCases
+        #expect(ranges.first?.neighbor(.left) == nil)
+        #expect(ranges.last?.neighbor(.right) == nil)
+        for (left, right) in zip(ranges, ranges.dropFirst()) {
+            #expect(left.neighbor(.right) == right)
+            #expect(right.neighbor(.left) == left)
+            #expect(left.neighbor(.up) == nil)
+        }
+    }
+
+    @Test func elapsedTimeShowsEveryBoostSecondWithoutRoundingUp() {
+        #expect(LiveStrip.ago(-0.5, precise: true) == "0 秒前")
+        #expect(LiveStrip.ago(9.8, precise: true) == "9 秒前")
+        #expect(LiveStrip.ago(59.99, precise: true) == "59 秒前")
+        #expect(LiveStrip.ago(60, precise: true) == "1分00秒前")
+        #expect(LiveStrip.ago(123, precise: true) == "2分03秒前")
+        #expect(LiveStrip.ago(3599, precise: true) == "59分59秒前")
+        #expect(LiveStrip.ago(3600, precise: true) == "1 小时前")
+        #expect(LiveStrip.ago(123) == "2 分钟前")
+        #expect(LiveStrip.ago(.infinity, precise: true) == "—")
+    }
+
     @Test func everyArrivalHasAnIdleAndAccessibleFallback() {
         for region in ArrivalRegion.allCases {
             #expect(region.animation(active: true, reduced: false, disabled: false) != nil)
@@ -34,13 +57,15 @@ struct PageMotionTests {
         let curve = Motion.CountCurve(from: 0, to: 1_000_000)
         let small = Motion.CountCurve(from: 0, to: 100)
         #expect(curve.duration > small.duration)
-        #expect(curve.duration > 1)
-        #expect(Motion.CountCurve(from: 0, to: 1e15).duration <= 1.65)
+        #expect(curve.duration < 1)
+        #expect(Motion.CountCurve(from: 0, to: 1e15).duration <= 1.15)
+        #expect(Motion.CountCurve(from: 100, to: 0).duration == small.duration)
+        #expect(Motion.CountCurve(from: 1_000_000, to: 1_000_100).duration == small.duration)
         let values = (0...20).map { curve.value(time: curve.duration * (Double($0) / 20)) }
         let increments = zip(values, values.dropFirst()).map { $1 - $0 }
         #expect(zip(increments, increments.dropFirst()).allSatisfy { $0 > $1 && $1 > 0 })
-        #expect((630_000...640_000).contains(values[5]))
-        #expect((910_000...920_000).contains(values[10]))
+        #expect((740_000...760_000).contains(values[5]))
+        #expect((945_000...955_000).contains(values[10]))
         #expect(values.last == 1_000_000)
         for hz in [60, 120, 144] {
             let step = 1 / Double(hz)
@@ -48,13 +73,39 @@ struct PageMotionTests {
         }
     }
 
-    @Test func onlyDigitPositionsBounceAndReturnToTheirBaseline() {
-        #expect(Motion.digitLift(progress: 0.18, fromRight: 0) > Motion.digitLift(progress: 0.18, fromRight: 5))
-        #expect(Motion.digitLift(progress: 0.71, fromRight: 0) < 0)
-        for column in 0...12 {
-            #expect(Motion.digitLift(progress: 0, fromRight: column) == 0)
-            #expect(Motion.digitLift(progress: 1, fromRight: column) == 0)
+    @Test func stopWhenRoundingAlreadyShowsTheFinalReading() throws {
+        let curve = Motion.CountCurve(from: 100, to: 102)
+        let format: (Double) -> String = { String(Int($0.rounded())) }
+        let first = try #require(curve.frame(at: 0, finalText: "102", format: format))
+        #expect(first == Motion.CountSample(value: 100, label: "100"))
+        let halfway = curve.duration / 2
+        #expect(curve.value(time: halfway) < 102)
+        #expect(curve.frame(at: halfway, finalText: "102", format: format) == nil)
+        #expect(curve.frame(at: curve.duration, finalText: "102", format: format) == nil)
+    }
+
+    @Test func amountFramesUseOnlyTheRealIntervalAndHonorPricingCoverage() throws {
+        let amount = PricedAmount(value: 20.29, pricedRecords: 1, unpriced: 1)
+        let format: (Double) -> String = { Fmt.coveredMoney(amount, value: $0, currency: .usd) }
+        for (from, to) in [(10.01, 20.29), (20.29, 10.01)] {
+            let curve = Motion.CountCurve(from: from, to: to)
+            for step in 0...100 {
+                let time = curve.duration * Double(step) / 100
+                let sample = curve.value(time: time)
+                #expect((10.01...20.29).contains(sample))
+                if let frame = curve.frame(at: time, finalText: format(to), format: format) {
+                    #expect(frame.value == sample && frame.label == format(sample))
+                } else {
+                    #expect(format(sample) == format(to))
+                }
+            }
+            #expect(curve.value(time: -1) == from && curve.value(time: curve.duration + 1) == to)
         }
+        let unknown = PricedAmount(unpriced: 1)
+        let unpriced = Motion.CountCurve(from: 1, to: 2).frame(at: 0, finalText: "未定价") {
+            Fmt.coveredMoney(unknown, value: $0, currency: .usd)
+        }
+        #expect(unpriced == nil)
     }
 
     @MainActor @Test func liveDigitsPreferTheCurrentDisplaysPeakRefreshRate() {

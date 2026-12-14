@@ -7,16 +7,8 @@ enum Motion {
     static let settle = Animation.spring(response: 0.55, dampingFraction: 0.84)
     static let hover = Animation.spring(response: 0.25, dampingFraction: 0.9)
 
-    // The count is monotonic. Only the glyphs spring past their resting baseline.
-    static func digitLift(progress: Double, fromRight column: Int) -> Double {
-        let delay = Double(min(6, max(0, column))) * 0.035
-        let phase = (progress - delay) / (1 - delay)
-        guard phase > 0, phase < 1 else { return 0 }
-        return sin(phase * .pi * 2) * sin(phase * .pi) * exp(-2.8 * phase) * 2.9
-    }
-
-    /// The initial velocity is the largest. Each extra order of magnitude gets
-    /// another 160 ms to settle. Absolute time keeps the curve independent of Hz.
+    /// Sample the real delta at presentation time. The remaining distance falls
+    /// to roughly 25% after one quarter and 5% halfway, with zero terminal velocity.
     struct CountCurve {
         let start: Double
         let target: Double
@@ -27,15 +19,32 @@ enum Motion {
             self.target = target
             let distance = abs(target - start)
             duration = distance > 0 && distance.isFinite
-                ? min(1.65, 0.28 + 0.16 * log10(1 + distance)) : 0
+                ? min(1.15, 0.20 + 0.12 * log10(1 + distance)) : 0
         }
 
         func value(time: TimeInterval) -> Double {
             guard time < duration else { return target }
             guard time > 0 else { return start }
-            let remaining = 1 - time / duration
-            return target + (start - target) * pow(remaining, 3.5)
+            let t = time / duration
+            let remaining = (1 - t) * (1 - t) * exp(-3.2 * t)
+            let sample = target + (start - target) * remaining
+            return min(max(start, target), max(min(start, target), sample))
         }
+
+        /// Stop driving the display as soon as rounding has produced the final label.
+        func frame(at time: TimeInterval, finalText: String, format: (Double) -> String) -> CountSample? {
+            guard time < duration else { return nil }
+            let sample = value(time: time)
+            let label = format(sample)
+            return label == finalText ? nil : CountSample(value: sample, label: label)
+        }
+    }
+
+    /// Preserve the last painted numeric value for retargeting. A fractional change
+    /// that formats to the same text must not invalidate the canvas on a high-Hz display.
+    struct CountSample: Equatable {
+        let value: Double
+        let label: String
     }
 
     /// How long a chart's entrance runs, for `Entrance`.
@@ -158,10 +167,7 @@ private struct CountUp: View {
     let text: String
     let target: Double
     let format: (Double) -> String
-    let liftDigits: Bool
-    @ViewState private var displayed: Double
-    @ViewState private var phase = 1.0
-    @ViewState private var fixedPrefix = 0
+    @ViewState private var displayed: Motion.CountSample
     @ViewState private var run: Run?
 
     private struct Run {
@@ -169,12 +175,11 @@ private struct CountUp: View {
         let began: CFTimeInterval
     }
 
-    init(_ text: String, target: Double, liftDigits: Bool, format: @escaping (Double) -> String) {
+    init(_ text: String, target: Double, format: @escaping (Double) -> String) {
         self.text = text
         self.target = target
-        self.liftDigits = liftDigits
         self.format = format
-        _displayed = ViewState(initialValue: target)
+        _displayed = ViewState(initialValue: Motion.CountSample(value: target, label: text))
     }
 
     var body: some View {
@@ -184,46 +189,23 @@ private struct CountUp: View {
                 // updates out of the surrounding SwiftUI text layout and chart tree.
                 Canvas { context, size in
                     guard size.width > 0, size.height > 0 else { return }
-                    let value = displayed == target ? text : format(displayed)
+                    let value = displayed.value == target ? text : displayed.label
                     let label = context.resolve(Text(verbatim: value).monospacedDigit())
                     let natural = label.measure(in: CGSize(width: 10_000, height: 1_000))
-                    let height = max(1, size.height - (liftDigits ? 12 : 0))
-                    let scale = min(1, size.width / max(1, natural.width), height / max(1, natural.height))
+                    let scale = min(1, size.width / max(1, natural.width), size.height / max(1, natural.height))
                     context.scaleBy(x: scale, y: scale)
-                    let center = size.height / (2 * scale)
-                    guard liftDigits, phase < 1 else {
-                        context.draw(label, at: CGPoint(x: 0, y: center), anchor: .leading)
-                        return
-                    }
-                    var x = CGFloat.zero
-                    let count = value.count
-                    // Stable leading digits and separators stay on their baseline. The last
-                    // few changing places lift first, then settle in a short stagger.
-                    for (index, character) in value.enumerated() {
-                        let lift = index >= fixedPrefix && character.isNumber
-                            ? Motion.digitLift(progress: phase, fromRight: count - 1 - index) : 0
-                        let glyph = context.resolve(Text(verbatim: String(character)).monospacedDigit())
-                        let y = center - lift * min(5, natural.height * 0.17)
-                        context.draw(glyph, at: CGPoint(x: x, y: y), anchor: .leading)
-                        x += glyph.measure(in: CGSize(width: 1000, height: 1000)).width
-                    }
+                    context.draw(label, at: CGPoint(x: 0, y: size.height / (2 * scale)), anchor: .leading)
                 }
-                .padding(.vertical, liftDigits ? -6 : 0)
                 .allowsHitTesting(false)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: text))
             .onChange(of: target) { _, next in
-                let start = displayed
+                let start = displayed.value
                 guard start != next, format(start) != text else {
                     run = nil
-                    displayed = next
-                    phase = 1
+                    displayed = Motion.CountSample(value: next, label: text)
                     return
-                }
-                if liftDigits {
-                    let from = format(start)
-                    fixedPrefix = from.count == text.count ? from.commonPrefix(with: text).count : 0
                 }
                 run = Run(timeline: Motion.CountCurve(from: start, to: next), began: CACurrentMediaTime())
             }
@@ -233,16 +215,12 @@ private struct CountUp: View {
                         // A newer target may already have replaced this animation.
                         guard self.run?.began == run.began else { return false }
                         let elapsed = max(0, timestamp - run.began)
-                        guard elapsed < run.timeline.duration else {
-                            displayed = target
-                            phase = 1
+                        guard let frame = run.timeline.frame(at: elapsed, finalText: text, format: format) else {
+                            displayed = Motion.CountSample(value: target, label: text)
                             self.run = nil
                             return false
                         }
-                        // Keep the initial kick short even when the last few places take
-                        // longer to settle. Only the number slows down over the full run.
-                        if liftDigits { phase = min(1, elapsed / min(0.42, run.timeline.duration)) }
-                        displayed = run.timeline.value(time: elapsed)
+                        if displayed.label != frame.label { displayed = frame }
                         return true
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -255,16 +233,14 @@ struct RollingNumber: View {
     let text: String
     let value: Double?
     let counting: ((Double) -> String)?
-    let liftDigits: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.motionDisabled) private var disabled
     @Environment(\.boostCounting) private var boostCounting
 
-    init(_ text: String, value: Double? = nil, liftDigits: Bool = false, counting: ((Double) -> String)? = nil) {
+    init(_ text: String, value: Double? = nil, counting: ((Double) -> String)? = nil) {
         self.text = text
         self.value = value
         self.counting = counting
-        self.liftDigits = liftDigits
     }
 
     private var transition: ContentTransition {
@@ -277,7 +253,7 @@ struct RollingNumber: View {
         Group {
             if boostCounting {
                 if !reduced, !disabled, let counting, let value, value.isFinite, !ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    CountUp(text, target: value, liftDigits: liftDigits, format: counting)
+                    CountUp(text, target: value, format: counting)
                 } else {
                     Text(verbatim: text).monospacedDigit().contentTransition(.identity)
                 }

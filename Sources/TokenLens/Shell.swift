@@ -45,34 +45,82 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     static let manage: [Page] = [.budget, .sources]
 }
 
-/// The toolbar's range control; the last segment opens a days editor.
+/// The circular ends of the track and the outermost segments share a center.
+/// Hover follows the pointer independently of the applied date range.
 struct RangePicker: View {
+    let compact: Bool
     @Environment(UsageStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.pixelLength) private var pixel
+    @Environment(\.motionDisabled) private var disabled
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var editing = false
+    @ViewState private var hovered: TimeRange?
+    @FocusState private var focused: TimeRange?
+
+    private var width: CGFloat { compact ? 48 : 58 }
+    private let gap: CGFloat = 2
+    private let height: CGFloat = 28
+    private let capsule = Capsule(style: .circular)
 
     var body: some View {
-        HStack(spacing: 6) {
-            Picker("时间范围", selection: Binding(
-                get: { store.range },
-                set: { r in
-                    if r == .custom { editing = true }
-                    else { store.select(r) }
+        let selected = store.range
+        let index = TimeRange.allCases.firstIndex(of: selected) ?? 0
+        HStack(spacing: gap) {
+            ForEach(TimeRange.allCases) { range in
+                Button {
+                    if range == .custom { editing = true }
+                    else { store.select(range) }
+                } label: {
+                    Text(range.label)
+                        .font(.system(size: compact ? 12 : 13, weight: range == selected ? .semibold : .medium))
+                        .foregroundStyle(Color.primary.opacity(range == selected || range == hovered ? 1 : 0.77))
+                        .lineLimit(1)
+                        .frame(width: width, height: height)
+                        .background {
+                            if hovered == range && selected != range {
+                                capsule.fill(Color.primary.opacity(scheme == .dark ? 0.11 : 0.08))
+                            }
+                        }
+                        .contentShape(Rectangle())
                 }
-            )) {
-                ForEach(TimeRange.allCases) { r in
-                    Text(r.label).tag(r)
+                .buttonStyle(.plain)
+                .focused($focused, equals: range)
+                .onHover { inside in
+                    if inside { hovered = range }
+                    else if hovered == range { hovered = nil }
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .help("时间范围")
-            if store.range == .custom {
-                Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
-                    .help("修改日期范围")
-                    .transition(.scale.combined(with: .opacity))
+                .accessibilityAddTraits(range == selected ? .isSelected : [])
+                .help(range == .custom ? "选择或修改日期范围" : range.longLabel)
             }
         }
+        .background(alignment: .leading) {
+            capsule.fill(Color.white.opacity(scheme == .dark ? 0.20 : 0.86))
+                .overlay(capsule.strokeBorder(Color.primary.opacity(0.08), lineWidth: pixel))
+                .frame(width: width, height: height)
+                .offset(x: CGFloat(index) * (width + gap))
+                .animation(disabled || reduced ? nil : .smooth(duration: 0.19), value: selected)
+                .allowsHitTesting(false)
+        }
+        .padding(4)
+        .fixedSize()
+        .glassEffect(.regular, in: capsule)
+        .onMoveCommand { direction in
+            guard let focused, let next = focused.neighbor(direction) else { return }
+            self.focused = next
+            if next != .custom { store.select(next) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("时间范围")
         .popover(isPresented: $editing, arrowEdge: .bottom) { CustomPeriodEditor(period: store.customPeriod) }
+    }
+}
+
+extension TimeRange {
+    func neighbor(_ direction: MoveCommandDirection) -> TimeRange? {
+        guard direction == .left || direction == .right, let index = Self.allCases.firstIndex(of: self) else { return nil }
+        let next = index + (direction == .right ? 1 : -1)
+        return Self.allCases.indices.contains(next) ? Self.allCases[next] : nil
     }
 }
 
@@ -85,6 +133,7 @@ struct RootView: View {
     @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @ViewState private var refreshPulse = 0
     @ViewState private var showWeeklyReport = false
+    @ViewState private var compactToolbar = true
     @ViewState private var recentRequestID: String?
     @ViewState private var requestQuery = RequestLogQuery()
     @ViewState private var requestResult = RequestLogResult()
@@ -113,7 +162,10 @@ struct RootView: View {
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
             .navigationTitle(page.title)
-            .navigationSubtitle(subtitle)
+            .navigationSubtitle(compactToolbar ? compactSubtitle : subtitle)
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.size.width < 900
+            } action: { compactToolbar = $0 }
         }
         .toolbar { toolbar }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -177,6 +229,12 @@ struct RootView: View {
         }
     }
 
+    private var compactSubtitle: String {
+        guard store.lastUpdated != nil else { return "正在读取记录" }
+        if store.isCheckingCachedLedger { return "缓存账本 · 正在核对" }
+        return (AppPreferences.isDemo ? "演示 · " : "") + store.scope.label + " · " + Fmt.span(store.snapshot.interval)
+    }
+
     private var subtitle: String {
         guard let t = store.lastUpdated else { return "正在读取会话记录…" }
         if store.isCheckingCachedLedger { return "缓存账本 · 上次扫描 " + t.formatted(date: .abbreviated, time: .shortened) + " · 正在核对" }
@@ -186,8 +244,9 @@ struct RootView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(id: "tokenlens.range", placement: .principal) {
-            RangePicker()
+            RangePicker(compact: compactToolbar)
         }
+        .sharedBackgroundVisibility(.hidden)
 
         ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
             Menu {
@@ -209,7 +268,7 @@ struct RootView: View {
                       systemImage: store.scope == .all ? "line.3.horizontal.decrease.circle"
                                                              : "line.3.horizontal.decrease.circle.fill")
             }
-            .help("按来源筛选")
+            .help("按来源筛选 · " + store.scope.label)
         }
 
         ToolbarItem(id: "tokenlens.export", placement: .primaryAction) {
@@ -246,7 +305,7 @@ struct RootView: View {
                     .symbolEffect(.rotate, options: .speed(1.5), value: refreshPulse)
             }
             .keyboardShortcut("r")
-            .help("刷新（⌘R）")
+            .help("刷新（⌘R）\n" + subtitle)
         }
     }
 

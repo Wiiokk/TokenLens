@@ -40,12 +40,17 @@ struct HomeAllowanceCard: View {
         .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: store.plan) }
     }
 
+    private var allowanceTitle: String {
+        let reports = store.reportedQuotas
+        return reports.count == 1 ? reports[0].id + " 上报额度" : "OpenAI 额度"
+    }
+
     private func identity(now: Date) -> some View {
         HStack(spacing: 7) {
             Image(systemName: "gauge.with.dots.needle.33percent")
                 .font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text(isChatGPT ? "ChatGPT 额度" : "Claude 套餐").font(.mono(11, weight: .semibold))
+                Text(isChatGPT ? allowanceTitle : "Claude 套餐").font(.mono(11, weight: .semibold))
                 Text(sourceNote(now: now)).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1)
             }
         }
@@ -67,13 +72,26 @@ struct HomeAllowanceCard: View {
 
     @ViewBuilder private func quotaRows(now: Date) -> some View {
         if isChatGPT {
-            if settings.codexEnabled, let quota = store.codexQuota, !quota.windows.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 20) {
-                        ForEach(quota.windows) { codexWindow($0, now: now).frame(minWidth: 173) }
-                    }
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(quota.windows) { codexWindow($0, now: now) }
+            let reports = store.reportedQuotas
+            if settings.codexEnabled, !reports.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(reports) { report in
+                        if reports.count > 1 {
+                            Text(report.id + " · " + report.note(at: now)).font(.mono(10)).foregroundStyle(.secondary)
+                        }
+                        let windows = report.snapshot.windows
+                        if windows.isEmpty {
+                            Text("未返回有效窗口").font(.mono(10)).foregroundStyle(.secondary)
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .top, spacing: 20) {
+                                    ForEach(windows) { codexWindow($0, now: now).frame(minWidth: 173) }
+                                }
+                                VStack(alignment: .leading, spacing: 10) {
+                                    ForEach(windows) { codexWindow($0, now: now) }
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -135,7 +153,7 @@ struct HomeAllowanceCard: View {
     private func codexWindow(_ window: CodexQuota.Window, now: Date) -> some View {
         let expired = window.expired(at: now)
         let reset = expired ? "已过重置时间 · 等待新读数"
-            : window.resetsAt.map { "重置 " + PlanCard.resetText($0) } ?? "未返回重置时间"
+            : window.resetsAt.map { "重置 " + Fmt.quotaResetText($0) } ?? "未返回重置时间"
         let detail = expired ? "上次已用 " + Fmt.percent(window.fraction, digits: 0)
             : "剩余 " + Fmt.percent(window.remainingPercent / 100, digits: 0)
         return windowStrip(window.label, share: expired ? nil : window.fraction,
@@ -146,7 +164,7 @@ struct HomeAllowanceCard: View {
         let expired = window?.end.map { $0 <= now } ?? false
         let basis = window?.source == .official ? "官方" : window == nil ? "未开始" : window?.share == nil ? "未校准" : "估算"
         let reset = expired ? "窗口到期 · 等待更新"
-            : resetKnown ? window?.end.map { "重置 " + PlanCard.resetText($0) } ?? "暂无进行中的窗口" : "重置时间未知"
+            : resetKnown ? window?.end.map { "重置 " + Fmt.quotaResetText($0) } ?? "暂无进行中的窗口" : "重置时间未知"
         let source = window?.source == .official && store.plan.officialFromDesktop ? "官方快照 · 重置估算"
             : window?.source.label ?? "未开始"
         let detail = window.map { "本机记录 " + Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" }
@@ -156,8 +174,9 @@ struct HomeAllowanceCard: View {
 
     private func sourceNote(now: Date) -> String {
         if isChatGPT {
-            guard settings.codexEnabled, let quota = store.codexQuota else { return "未知不等于 0%" }
-            return (quota.stale(at: now) ? "读数较旧 · " : "官方快照 · ") + LiveStrip.ago(now.timeIntervalSince(quota.observedAt))
+            let reports = store.reportedQuotas
+            guard settings.codexEnabled, let first = reports.first else { return "等待读数" }
+            return reports.count == 1 ? first.note(at: now) : "按来源分列"
         }
         if let at = store.plan.officialAt {
             return (store.plan.officialFromDesktop ? "桌面快照 · " : "已核对 · ") + LiveStrip.ago(now.timeIntervalSince(at))
@@ -168,7 +187,8 @@ struct HomeAllowanceCard: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
             if isChatGPT {
-                Text((store.codexQuota?.planLabel ?? "Codex / Work") + " · 账户额度")
+                let plan = store.reportedQuotas.first?.snapshot.planLabel ?? "套餐未识别"
+                Text(plan + (store.chatGPTQuota == nil ? " · 未收到可匹配的聊天额度" : " · 聊天额度已上报"))
                     .font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary)
             } else if store.plan.active {
                 claudeValue
@@ -227,7 +247,7 @@ struct HomeAllowanceCard: View {
 
     private var coverageNote: String {
         if isChatGPT {
-            return "额度为官方账户快照；Token 与 API 等价金额来自本机记录，不含普通 ChatGPT 网页对话及未在本地留存的云端任务。"
+            return "本地快照无法确认聊天与 Codex 是否共用额度，请以 ChatGPT 设置中的用量为准。Token 和金额仅统计本机记录，不含普通网页对话。"
         }
         switch store.account.status {
         case .needsLogin:

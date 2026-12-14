@@ -44,6 +44,18 @@ struct FlowGeometryTests {
         }
     }
 
+    @Test func layoutKeepsNodeLookupAndFullRibbonPathsTogether() {
+        let layout = FlowGeometry(graph: graph, size: CGSize(width: 920, height: 310))
+        #expect(layout.columnCounts == [7, 7, 1])
+        #expect(layout.nodesByID.count == graph.nodes.count)
+        for ribbon in layout.ribbons {
+            #expect(layout.nodesByID[ribbon.link.source]?.id == ribbon.link.source)
+            #expect(layout.nodesByID[ribbon.link.target]?.id == ribbon.link.target)
+            #expect(ribbon.path.boundingRect == ribbon.path(fraction: 1).boundingRect)
+            #expect(ribbon.path(fraction: 0.25).boundingRect.height < ribbon.path.boundingRect.height)
+        }
+    }
+
     @Test func thinRibbonHasIndependentPointerTarget() throws {
         let layout = FlowGeometry(graph: graph, size: CGSize(width: 650, height: 320))
         let tiny = try #require(layout.ribbons.first { $0.link.source == "p6" })

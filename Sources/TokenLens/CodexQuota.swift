@@ -36,6 +36,8 @@ enum UsageScope: Hashable, Sendable {
 /// Server-reported limits preserved as one atomic snapshot. `primary` is NOT always five hours:
 /// Pro can report its weekly limit there, with no secondary limit at all.
 struct CodexQuota: Equatable, Sendable, Codable {
+    enum Pool: String, Codable, Sendable { case codex, chatgpt }
+
     struct Window: Equatable, Identifiable, Sendable, Codable {
         let id: String
         let usedPercent: Double
@@ -58,6 +60,9 @@ struct CodexQuota: Equatable, Sendable, Codable {
     let planType: String?
     let windows: [Window]
     var accountKey: String? = nil
+    // Older v2 entries only stored general Codex snapshots.
+    private(set) var limitID: Pool? = nil
+    var pool: Pool { limitID ?? .codex }
 
     var planLabel: String {
         guard let planType, !planType.isEmpty else { return "套餐未识别" }
@@ -65,9 +70,11 @@ struct CodexQuota: Equatable, Sendable, Codable {
     }
     func stale(at now: Date) -> Bool { now.timeIntervalSince(observedAt) > 15 * 60 }
 
-    /// Ignore code-review/model-specific pools. They must never replace the general Codex allowance.
-    static func parse(_ object: [String: Any], at date: Date) -> CodexQuota? {
-        if let id = object["limit_id"] as? String, id != "codex" { return nil }
+    /// Only an explicit ChatGPT pool can populate chat usage. Legacy logs omitted the Codex ID.
+    static func parse(_ object: [String: Any], at date: Date, for pool: Pool = .codex) -> CodexQuota? {
+        if let id = object["limit_id"] {
+            guard id as? String == pool.rawValue else { return nil }
+        } else if pool != .codex { return nil }
         let windows = ["primary", "secondary"].compactMap { key -> Window? in
             guard let raw = object[key] as? [String: Any],
                   let percent = number(raw["used_percent"]), (0...100).contains(percent) else { return nil }
@@ -81,8 +88,11 @@ struct CodexQuota: Equatable, Sendable, Codable {
         }
         // A valid empty snapshot replaces older windows; absence does not mean 0% or unlimited.
         guard object.keys.contains("primary") || object.keys.contains("secondary") else { return nil }
+        let account = (object["account_id"] as? String).flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : LedgerIndex.key($0)
+        }
         return CodexQuota(observedAt: date, planType: object["plan_type"] as? String, windows: windows,
-                          accountKey: (object["account_id"] as? String).flatMap { $0.isEmpty ? nil : LedgerIndex.key($0) })
+                          accountKey: account, limitID: pool)
     }
 
     static func latest(_ samples: [CodexQuota]) -> CodexQuota? {
@@ -96,7 +106,7 @@ struct CodexQuota: Equatable, Sendable, Codable {
 
     /// Includes values as well as time, so quota-only writes invalidate the UI cache.
     var fingerprint: String {
-        "\(observedAt.timeIntervalSince1970)|\(planType ?? "")|" + windows.map {
+        "\(pool.rawValue)|\(accountKey ?? "")|\(observedAt.timeIntervalSince1970)|\(planType ?? "")|" + windows.map {
             "\($0.id):\($0.usedPercent):\($0.minutes ?? 0):\($0.resetsAt?.timeIntervalSince1970 ?? 0)"
         }.joined(separator: "|")
     }

@@ -10,6 +10,8 @@ APP="build/Token Lens.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/TokenLens"
+# Drop local symbols only from the shipping copy. SwiftPM retains the matching binary and dSYM.
+xcrun strip -x "$APP/Contents/MacOS/TokenLens"
 
 ICONSET="build/AppIcon.iconset"
 rm -rf "$ICONSET"
@@ -27,8 +29,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>local.tokenlens.app</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.17.1</string>
-    <key>CFBundleVersion</key><string>24</string>
+    <key>CFBundleShortVersionString</key><string>0.17.2</string>
+    <key>CFBundleVersion</key><string>25</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>

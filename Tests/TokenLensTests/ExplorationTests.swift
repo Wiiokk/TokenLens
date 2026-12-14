@@ -63,9 +63,59 @@ struct ExplorationTests {
         events.append(event(3501))
         let result = snapshot(events, vendor: .anthropic, interval: DateInterval(start: now, duration: 3501))
         #expect(result.records.count == 3501)
-        #expect(result.page(filter: nil, offset: 3500).count == 1)
-        #expect(result.page(filter: nil, offset: 3500).first?.id == "response:0")
+        #expect(result.allFlowRecords.page(offset: 3500).count == 1)
+        #expect(result.allFlowRecords.page(offset: 3500).first?.id == "response:0")
         #expect(result.tokenFlow.total == Double(3501 * events[0].total))
+    }
+
+    @Test func nineRowDashboardDoesNotLimitTheLedgerOrExport() throws {
+        let events = (0..<36).map { index in
+            event(index, vendor: index.isMultiple(of: 3) ? .openai : .anthropic,
+                  at: now.addingTimeInterval(Double(index - 40)))
+        }
+        let costs = events.map(book.cost)
+        let dashboard = UsageStore.build(events: events, costs: costs, savings: events.map(book.savings),
+                                         metas: [:], range: .all, vendor: .anthropic, now: now,
+                                         modelOrder: [:], book: book)
+        let full = ExplorationSnapshot.build(events: events, costs: costs, metas: [:], interval: dashboard.interval,
+                                             vendor: .anthropic, book: book, now: now)
+        let newest = full.newestRequests.page(0)
+        #expect(dashboard.feed.count == 9)
+        #expect(dashboard.feed.map(\.id) == newest.prefix(9).map(\.id))
+        #expect(full.newestRequests.count == 24)
+        #expect(full.tokenFlow.recordCount == 24)
+        #expect(full.weekly.totals.total == dashboard.totals.total)
+        let oldest = try #require(newest.last)
+        #expect(full.newestRequests.page(containing: oldest.id) == 0)
+        let csv = UsageStore.requestCSV(events: events, costs: costs, interval: dashboard.interval,
+                                        vendor: .anthropic, currency: .cny)
+        #expect(csv.split(separator: "\n").count == 25)
+    }
+
+    @Test func flowLabelsAndInsightTiesStayDeterministic() throws {
+        let events = [event(0, project: "Zulu"), event(1, project: "Alpha", model: "gpt-6.1-sol")]
+        let result = snapshot(events)
+        #expect(result.insight?.project == "Alpha")
+        let model = try #require(result.tokenFlow.nodes.first { $0.column == 1 && $0.label == "GPT-6.1 Sol" })
+        #expect(model.filter.label == model.label)
+        #expect(result.costFlow.nodes.first { $0.column == 1 }?.label == Pricing.displayName("test"))
+    }
+
+    @Test func quotaAttributionKeepsExclusiveGraceStartAndInclusiveEnd() {
+        let start = now.addingTimeInterval(-60)
+        let samples = [PlanSample(date: start, fiveHour: nil, sevenDay: 10),
+                       PlanSample(date: now, fiveHour: nil, sevenDay: 20)]
+        let events = [event(0, at: start.addingTimeInterval(-600)), event(1, at: start.addingTimeInterval(-599)),
+                      event(2, vendor: .deepseek, at: start), event(3, at: now), event(4, at: now.addingTimeInterval(1))]
+        let gaps = UsageStore.untrackedQuota(samples: samples, events: events, costs: [50, 1, 50, 2, 50],
+                                              costPerPoint: 1, now: now)
+        #expect(gaps.count == 1)
+        #expect(gaps.first?.explained == 3)
+        let history = (0..<9).map { i in
+            PlanSample(date: now.addingTimeInterval(Double(i - 8) * 60), fiveHour: nil, sevenDay: Double(i * 5))
+        }
+        let latest = UsageStore.untrackedQuota(samples: history, events: [], costs: [], costPerPoint: nil, now: now)
+        #expect(latest.map(\.to) == history.suffix(6).reversed().map(\.date))
     }
 
     @Test func stableRecordIDsSurviveEarlierInsertions() {
@@ -170,6 +220,20 @@ struct ExplorationTests {
         report.totals.input = 1
         #expect(report.comparison == "新增用量")
     }
+
+    @Test func filteredTimelineIncludesOnlyOwnCompactionsInsideHalfOpenRange() {
+        func mark(_ session: String, _ offset: Double) -> Compaction {
+            Compaction(date: now.addingTimeInterval(offset), sessionId: session, trigger: "manual",
+                       preTokens: 8000, postTokens: 1000, durationMs: 200)
+        }
+        let interval = DateInterval(start: now, duration: 10)
+        let markers = [mark("session", 10), mark("other", 0), mark("session", 0), mark("session", -1)]
+        let timeline = SessionTimeline.build(events: [], costs: [], metas: [:], compactions: markers,
+                                             sessionID: "session", interval: interval, vendor: nil, book: book)
+        #expect(timeline.interval == interval)
+        #expect(timeline.compactions.map(\.id) == [markers[2].id])
+    }
+
     @Test func fullTimelineIncludesCompactionAfterLastResponse() {
         let e = event(0)
         let c = Compaction(date: now.addingTimeInterval(20), sessionId: "session", trigger: "manual",

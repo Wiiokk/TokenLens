@@ -90,12 +90,7 @@ enum ExplorationDiagnostics {
                 }.padding(28).frame(width: 1100)
                     .background(dark ? Color(hex: 0x141D2B) : Color(hex: 0xF7F9FC))
                     .environment(\.colorScheme, dark ? .dark : .light).environment(\.motionDisabled, true)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 2
-                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try png.write(to: directory.appendingPathComponent("flow.\(suffix).png"))
-                }
+                try view.renderedPNG().write(to: directory.appendingPathComponent("flow.\(suffix).png"))
             }
             for count in [10_000, 100_000] {
                 let sample = Self.fixture(now: now, count: count)

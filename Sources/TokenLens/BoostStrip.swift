@@ -55,7 +55,7 @@ struct BoostStrip: View {
                     }
                 }.font(.mono(9.5)).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    RollingNumber("+" + Fmt.exact(value.tokens), value: Double(value.tokens), liftDigits: true, counting: { "+" + Fmt.exact(Int($0.rounded())) })
+                    RollingNumber("+" + Fmt.exact(value.tokens), value: Double(value.tokens), counting: { "+" + Fmt.exact(Int($0.rounded())) })
                         .font(.mono(16, weight: .semibold)).foregroundStyle(BoostStyle.tint)
                         .lineLimit(1).minimumScaleFactor(0.66)
                     Text("Token").font(.mono(10)).foregroundStyle(.secondary)
@@ -81,29 +81,40 @@ struct BoostStrip: View {
             if boost.conserving {
                 Image(systemName: "leaf.fill").foregroundStyle(.secondary).help("节能刷新").accessibilityLabel("节能刷新")
             }
-            Menu {
-                Picker("跟踪项目", selection: Binding(get: { boost.project }, set: { boost.select($0) })) {
-                    Text("全部项目").tag(String?.none)
-                    ForEach(availableProjects, id: \.self) { project in
-                        Text(project).tag(Optional(project))
-                    }
-                }.pickerStyle(.inline)
-            } label: {
-                Label(boost.project ?? "全部项目", systemImage: "folder")
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
-            .frame(minWidth: 85, idealWidth: 112, maxWidth: 141)
-            .help("跟踪指定项目，本次计数从开启 Boost 或切换来源时开始")
+            BoostProjectMenu(recent: value.latest?.project)
         }
         .environment(\.boostCounting, true)
         .help("只累计开启以来、当前来源的实测请求。日志写入后更新数字，图表最快每秒同步一次。归档和压缩日志随常规扫描更新。")
+    }
+}
+
+/// Keep the project picker independent of the rapidly changing token count.
+private struct BoostProjectMenu: View {
+    let recent: String?
+    @Environment(UsageStore.self) private var store
+
+    var body: some View {
+        let boost = store.boost
+        Menu {
+            Picker("跟踪项目", selection: Binding(get: { boost.project }, set: { boost.select($0) })) {
+                Text("全部项目").tag(String?.none)
+                ForEach(availableProjects, id: \.self) { project in
+                    Text(project).tag(Optional(project))
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            Label(boost.project ?? "全部项目", systemImage: "folder")
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 85, idealWidth: 112, maxWidth: 141)
+        .help("跟踪指定项目，本次计数从开启 Boost 或切换来源时开始")
     }
 
     private var availableProjects: [String] {
         var names = Set(store.snapshot.projects.map(\.name))
         if let active = store.boost.project { names.insert(active) }
-        if let recent = store.boost.readout.latest { names.insert(recent.project) }
+        if let recent { names.insert(recent) }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 }

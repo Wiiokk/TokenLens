@@ -5,6 +5,13 @@ struct CompactionKey: Hashable, Sendable {
     let date: Date
 }
 
+extension UsageEvent {
+    /// Parser IDs survive filtering and refresh. Synthetic rows need their original ledger index.
+    func ledgerID(at index: Int) -> String {
+        recordID.isEmpty ? "fixture:\(sessionId):\(date.timeIntervalSince1970):\(index)" : recordID
+    }
+}
+
 struct AnalysisRecord: Identifiable, Sendable {
     let id: String
     let event: UsageEvent
@@ -106,6 +113,7 @@ struct FlowGraph: Sendable {
         // category mix loses the actual contribution of each project that used it.
         var raw: [FlowPair: [CostCategory: Double]] = [:]
         var projectWeights: [String: Double] = [:], modelWeights: [String: Double] = [:]
+        var modelNames: [String: String] = [:]
         for record in records {
             if record.cost == nil { graph.unpriced += 1 }
             let key = FlowPair(project: record.event.project, model: record.modelKey)
@@ -123,6 +131,7 @@ struct FlowGraph: Sendable {
             }
             guard total > 0 else { continue }
             projectWeights[key.project, default: 0] += total
+            if modelWeights[key.model] == nil { modelNames[key.model] = record.event.model }
             modelWeights[key.model, default: 0] += total
             graph.total += total
         }
@@ -162,10 +171,6 @@ struct FlowGraph: Sendable {
                     FlowFilter(models: ms, category: category, label: "模型 → " + category.label))
             }
         }
-        func modelLabel(_ key: String) -> String {
-            guard let row = records.first(where: { $0.modelKey == key }) else { return key }
-            return Pricing.displayName(row.event.model)
-        }
         for p in projects.prefix(6) {
             graph.nodes.append(FlowNode(id: projectID(p), column: 0, label: p.isEmpty ? "未归属项目" : p,
                                         value: projectWeights[p]!, filter: FlowFilter(projects: [p], label: p),
@@ -178,8 +183,9 @@ struct FlowGraph: Sendable {
                 members: otherProjects.sorted()))
         }
         for m in models.prefix(6) {
-            graph.nodes.append(FlowNode(id: modelID(m), column: 1, label: modelLabel(m), value: modelWeights[m]!,
-                filter: FlowFilter(models: [m], label: modelLabel(m)), category: nil, members: [m]))
+            let label = Pricing.displayName(modelNames[m] ?? m)
+            graph.nodes.append(FlowNode(id: modelID(m), column: 1, label: label, value: modelWeights[m]!,
+                filter: FlowFilter(models: [m], label: label), category: nil, members: [m]))
         }
         if !otherModels.isEmpty {
             graph.nodes.append(FlowNode(id: "m:other", column: 1, label: "其他模型 · \(otherModels.count)",
@@ -328,11 +334,11 @@ struct ExplorationSnapshot: Sendable {
         result.newestRequests = .newestFirst(records: result.records, tokens: result.recordTokens, amount: amount,
                                               book: book, scope: .init(interval: interval, vendor: vendor, client: client))
         let projects = Set(current.keys).union(previous.keys)
-        result.insight = projects.map {
+        result.insight = projects.lazy.map {
             ChangeInsight(project: $0, current: current[$0, default: 0], previous: previous[$0, default: 0])
-        }.filter { $0.delta != 0 }.sorted {
+        }.filter { $0.delta != 0 }.min {
             abs($0.delta) == abs($1.delta) ? $0.project < $1.project : abs($0.delta) > abs($1.delta)
-        }.first
+        }
         result.tokenFlow = FlowGraph.build(records: result.records, metric: .tokens)
         result.costFlow = FlowGraph.build(records: result.records, metric: .cost)
         result.weekly = WeeklyReport.build(events: events, costs: costs, metas: metas, vendor: vendor, book: book, now: now)
@@ -341,13 +347,8 @@ struct ExplorationSnapshot: Sendable {
     }
 
     static func record(_ e: UsageEvent, index: Int, cost: Double?, metas: [String: SessionMeta], book: PriceBook) -> AnalysisRecord {
-        AnalysisRecord(id: e.recordID.isEmpty ? "fixture:\(e.sessionId):\(e.date.timeIntervalSince1970):\(index)" : e.recordID,
+        AnalysisRecord(id: e.ledgerID(at: index),
                        event: e, cost: cost, parts: book.components(e) ?? [], title: metas[e.sessionId]?.title ?? "未命名会话")
-    }
-
-    func page(filter: FlowFilter?, offset: Int, limit: Int = 100) -> [AnalysisRecord] {
-        guard let filter else { return allFlowRecords.page(offset: offset, limit: limit) }
-        return Array(records.reversed().lazy.filter(filter.matches).dropFirst(max(0, offset)).prefix(max(0, limit)))
     }
 }
 
@@ -374,12 +375,16 @@ struct SessionTimeline: Sendable {
                 result.estimatedReplyTokens += e.total
             }
         }
-        let ownCompactions = compactions.filter { $0.sessionId == sessionID }
-        let dates = result.records.map { $0.event.date } + ownCompactions.map(\.date)
-        let start = dates.min() ?? Date()
-        result.interval = interval ?? DateInterval(start: start, end: (dates.max() ?? start).addingTimeInterval(1))
-        result.compactions = compactions.filter {
-            $0.sessionId == sessionID && $0.date >= result.interval.start && $0.date < result.interval.end
+        if let interval {
+            result.interval = interval
+            result.compactions = compactions.filter {
+                $0.sessionId == sessionID && $0.date >= interval.start && $0.date < interval.end
+            }
+        } else {
+            result.compactions = compactions.filter { $0.sessionId == sessionID }
+            let dates = result.records.map { $0.event.date } + result.compactions.map(\.date)
+            let start = dates.min() ?? Date()
+            result.interval = DateInterval(start: start, end: (dates.max() ?? start).addingTimeInterval(1))
         }
         return result
     }

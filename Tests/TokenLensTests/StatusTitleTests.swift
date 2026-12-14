@@ -23,7 +23,12 @@ struct StatusTitleTests {
         #expect(button.title.isEmpty && button.subviews.count == originalChildren)
         roll.show(" 9K", value: 9_000, on: button, animate: false)
         roll.show(" 10K", value: 10_000, on: button, animate: true)
-        try await Task.sleep(for: .milliseconds(800))
+        // The overlay first yields to AppKit for layout, then starts its own completion
+        // delay. A busy main actor can defer either step when other suites run in parallel.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while button.subviews.count != originalChildren && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
         #expect(button.attributedTitle.string == " 10K" && button.subviews.count == originalChildren)
         let color = button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         #expect(color != NSColor.clear)

@@ -258,10 +258,22 @@ struct FlowGeometry {
         let end: CGPoint
         let height: CGFloat
         var id: String { link.id }
-        var path: Path { path(fraction: 1) }
+        let path: Path
+
+        init(link: FlowLink, start: CGPoint, end: CGPoint, height: CGFloat) {
+            self.link = link
+            self.start = start
+            self.end = end
+            self.height = height
+            path = Self.makePath(start: start, end: end, height: height, fraction: 1)
+        }
 
         // Subsets of a shared link take up exactly their portion of the original width.
         func path(fraction: Double) -> Path {
+            fraction == 1 ? path : Self.makePath(start: start, end: end, height: height, fraction: fraction)
+        }
+
+        private static func makePath(start: CGPoint, end: CGPoint, height: CGFloat, fraction: Double) -> Path {
             let dx = (end.x - start.x) * 0.44
             let h = height * fraction
             let inset = (height - h) / 2
@@ -289,6 +301,8 @@ struct FlowGeometry {
             return t * t * (3 - 2 * t)
         }
     }
+    private(set) var nodesByID: [String: FlowNode] = [:]
+    private(set) var columnCounts = [0, 0, 0]
     var rects: [String: CGRect] = [:]
     var inlets: [String: CGRect] = [:]
     var labelRects: [String: CGRect] = [:]
@@ -319,6 +333,8 @@ struct FlowGeometry {
             let labelX = column == 0 ? CGFloat(0) : column == 1 ? (size.width - labelWidth) / 2 : size.width - labelWidth
             let x = column == 2 ? labelX - 10 : labelX + labelWidth + 6
             for node in nodes {
+                nodesByID[node.id] = node
+                columnCounts[column] += max(1, node.filter.projects?.count ?? node.filter.models?.count ?? 1)
                 let h = node.value * scale
                 let rowHeight = max(slot, h)
                 let center = y + rowHeight / 2
@@ -428,7 +444,7 @@ private struct FlowPlot: View {
 
     private func filter(for target: FlowGeometry.Target) -> FlowFilter? {
         switch target {
-        case .node(let id): graph.nodes.first { $0.id == id }?.filter
+        case .node(let id): layout.nodesByID[id]?.filter
         case .link(let id): graph.links.first { $0.id == id }?.filter
         }
     }
@@ -499,7 +515,7 @@ private struct FlowPlot: View {
     }
 
     private func drawFlows(_ context: inout GraphicsContext, focus: FlowFocus?) {
-        let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let nodes = layout.nodesByID
         func draw(_ ribbon: FlowGeometry.Ribbon, fraction: Double, opacity: Double) {
             guard let from = nodes[ribbon.link.source], let to = nodes[ribbon.link.target] else { return }
             let gradient = Gradient(colors: [FlowStyle.color(from).opacity(opacity * 0.72), FlowStyle.color(to).opacity(opacity)])
@@ -540,8 +556,7 @@ private struct FlowPlot: View {
     private func columnHeader(_ column: Int, labelWidth: CGFloat, width: CGFloat) -> some View {
         let title = ["项目", "模型", "用量构成"][column]
         let x: CGFloat = column == 0 ? labelWidth / 2 : column == 1 ? width / 2 : width - labelWidth / 2
-        let nodes = graph.nodes.filter { $0.column == column }
-        let count = nodes.reduce(0) { $0 + max(1, $1.members.count) }
+        let count = layout.columnCounts[column]
         return HStack(spacing: 5) {
             Image(systemName: ["folder", "cpu", "chart.bar.xaxis"][column]).foregroundStyle(.secondary)
             Text(title).foregroundStyle(.primary)
@@ -555,24 +570,32 @@ private struct FlowPlot: View {
     private func nodeLabels(focus: FlowFocus?, active: FlowFilter?) -> some View {
         ForEach(graph.nodes) { node in
             if let label = layout.labelRects[node.id] {
-                let value = focus.map { $0.nodes[node.id] ?? 0 } ?? node.value
-                let ratio = value / max(focus?.total ?? graph.total, Double.leastNormalMagnitude)
-                let description = node.label + " · " + FlowStyle.value(value, metric: metric) + " · " + Fmt.percent(ratio)
-                Button { onSelect(node.filter) } label: {
-                    FlowNodeLabel(node: node, metric: metric, value: value, ratio: ratio,
-                                  highlighted: focus != nil && value > 0, primary: node.filter == active, size: label.size)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(description)
-                .position(x: label.midX, y: label.midY)
+                nodeButton(node, in: label, focus: focus, active: active)
             }
         }
+    }
+
+    private func nodeButton(_ node: FlowNode, in label: CGRect, focus: FlowFocus?, active: FlowFilter?) -> some View {
+        let value: Double = focus.map { $0.nodes[node.id] ?? 0 } ?? node.value
+        let ratio = value / max(focus?.total ?? graph.total, Double.leastNormalMagnitude)
+        let formatted = FlowStyle.value(value, metric: metric)
+        let percent = Fmt.percent(ratio)
+        let description = "\(node.label) · \(formatted) · \(percent)"
+        return Button { onSelect(node.filter) } label: {
+            FlowNodeLabel(node: node, formatted: formatted, percent: percent, value: value, ratio: ratio,
+                          highlighted: focus != nil && value > 0, primary: node.filter == active, size: label.size)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(description)
+        .help(description)
+        .position(x: label.midX, y: label.midY)
     }
 }
 
 private struct FlowNodeLabel: View {
     let node: FlowNode
-    let metric: FlowMetric
+    let formatted: String
+    let percent: String
     let value: Double
     let ratio: Double
     let highlighted: Bool
@@ -581,11 +604,17 @@ private struct FlowNodeLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(node.label).font(.mono(11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            Group {
+                if node.column == 1 {
+                    FittingModelName(name: node.label)
+                } else {
+                    Text(node.label).minimumScaleFactor(0.9)
+                }
+            }.font(.mono(11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             HStack(spacing: 3) {
-                RollingNumber(FlowStyle.value(value, metric: metric), value: value).foregroundStyle(.secondary).lineLimit(1)
+                RollingNumber(formatted, value: value).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
-                RollingNumber(Fmt.percent(ratio, digits: 1), value: ratio).foregroundStyle(FlowStyle.color(node))
+                RollingNumber(percent, value: ratio).foregroundStyle(FlowStyle.color(node))
                     .lineLimit(1).fixedSize()
             }.font(.mono(9)).monospacedDigit()
         }

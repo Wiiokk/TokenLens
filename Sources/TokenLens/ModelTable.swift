@@ -39,40 +39,21 @@ struct ModelTable: NSViewRepresentable {
     struct Style: Equatable { let mono: Bool; let units: UnitStyle; let currency: Currency }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
-        private let defaults: UserDefaults
         private var source: [ModelRow] = []
         private(set) var sorted: [ModelRow] = []
         private var style: Style?
-        private weak var table: NSTableView?
-        private var installed = false
-        private let layoutKey = "modelTable.layout.v1"
-        init(defaults: UserDefaults) { self.defaults = defaults }
+        private let columns: NativeTableColumns
+
+        init(defaults: UserDefaults) {
+            columns = NativeTableColumns(defaults: defaults, key: "modelTable.layout.v1")
+        }
 
         func install(_ table: NSTableView) {
-            self.table = table
-            let saved = defaults.data(forKey: layoutKey).flatMap { try? JSONDecoder().decode([SavedColumn].self, from: $0) }
-                ?? SavedColumn.legacy(ModelRow.self, from: defaults, keys: ["columns.models", "columns.models.v2"],
-                                      fields: Field.all.map { ($0.id, $0.hidden) })
-            let menu = NSMenu()
-            for field in Field.ordered(saved: saved) {
-                let item = NSTableColumn(identifier: .init(field.id))
-                item.title = field.title
-                item.minWidth = field.minimum
-                let state = saved.first { $0.id == field.id }
-                item.width = max(field.minimum, state?.width ?? field.width)
-                item.isHidden = state?.hidden ?? field.hidden
-                if field.comparator != nil { item.sortDescriptorPrototype = NSSortDescriptor(key: field.id, ascending: true) }
-                table.addTableColumn(item)
-                let choice = NSMenuItem(title: field.title, action: #selector(toggleColumn(_:)), keyEquivalent: "")
-                choice.target = self; choice.representedObject = item
-                choice.state = item.isHidden ? .off : .on
-                menu.addItem(choice)
-            }
-            table.headerView?.menu = menu
+            columns.install(in: table, fields: Field.all, row: ModelRow.self,
+                            legacyKeys: ["columns.models", "columns.models.v2"])
             table.sortDescriptors = [NSSortDescriptor(key: "tokens", ascending: false)]
             table.delegate = self
             table.dataSource = self
-            installed = true
         }
 
         func update(_ table: NSTableView, rows: [ModelRow], style: Style, motion: Bool) {
@@ -139,29 +120,13 @@ struct ModelTable: NSViewRepresentable {
             return cell
         }
 
-        @objc private func toggleColumn(_ sender: NSMenuItem) {
-            guard let column = sender.representedObject as? NSTableColumn, let table,
-                  column.isHidden || table.tableColumns.filter({ !$0.isHidden }).count > 1 else { return }
-            column.isHidden.toggle()
-            sender.state = column.isHidden ? .off : .on
-            save()
-        }
-
-        func tableViewColumnDidMove(_ notification: Notification) { save() }
-        func tableViewColumnDidResize(_ notification: Notification) { save() }
-        private func save() {
-            guard installed, let table else { return }
-            let layout = table.tableColumns.map { SavedColumn(id: $0.identifier.rawValue, width: $0.width, hidden: $0.isHidden) }
-            if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: layoutKey) }
-        }
+        func tableViewColumnDidMove(_ notification: Notification) { columns.save() }
+        func tableViewColumnDidResize(_ notification: Notification) { columns.save() }
     }
-
-    typealias SavedColumn = NativeTableColumnState
-
 }
 
 extension ModelTable {
-    struct Field {
+    struct Field: NativeTableField {
         let id: String, title: String
         let minimum: CGFloat, width: CGFloat
         let comparator: KeyPathComparator<ModelRow>?
@@ -191,14 +156,13 @@ extension ModelTable {
             Self("note", "计价说明", 50, 96, nil, hidden: true) { $0.priceNote ?? ($0.totals.unpriced > 0 ? "查看价格设置" : "已计价") }
         ]
         static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
-        static func ordered(saved: [SavedColumn]) -> [Self] {
-            let order = saved.map(\.id)
-            return order.compactMap { byID[$0] } + all.filter { !order.contains($0.id) }
-        }
+        var sortable: Bool { comparator != nil }
     }
 
     final class ValueCell: NSView {
         private var title = NSAttributedString()
+        private var compactTitle: NSAttributedString?
+        private var fullModelWidth: CGFloat = 0
         private var subtitle: NSAttributedString?
         private var model: String?
         private var value = ""
@@ -209,6 +173,23 @@ extension ModelTable {
             p.lineBreakMode = .byTruncatingTail
             return p
         }()
+        private static let modelParagraph: NSParagraphStyle = {
+            let p = NSMutableParagraphStyle()
+            p.lineBreakMode = .byTruncatingMiddle
+            return p
+        }()
+
+        // Both native tables share this cell. Measure at configuration time,
+        // then choose the appropriate line as the user resizes the column.
+        private func prepareCompactTitle(_ name: String, dot: NSColor, mono: Bool, weight: NSFont.Weight) {
+            fullModelWidth = ceil(title.size().width)
+            let font = mono ? NSFont.monospacedSystemFont(ofSize: 9.5, weight: weight)
+                            : NSFont.systemFont(ofSize: 9.5, weight: weight)
+            let line = NSMutableAttributedString(string: "● " + Fmt.compactModelName(name),
+                attributes: [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: Self.modelParagraph])
+            line.addAttribute(.foregroundColor, value: dot, range: NSRange(location: 0, length: 1))
+            compactTitle = line
+        }
 
         override var isFlipped: Bool { true }
         private var textRect: NSRect {
@@ -218,13 +199,14 @@ extension ModelTable {
         override func draw(_ dirtyRect: NSRect) {
             guard overlay == nil else { return }
             var rect = textRect
+            let line = rect.width < fullModelWidth ? (compactTitle ?? title) : title
             if let subtitle {
                 rect.origin.y = floor((bounds.height - 27) / 2)
-                title.draw(in: rect)
+                line.draw(in: rect)
                 rect.origin.y += 14
                 subtitle.draw(in: rect)
             } else {
-                title.draw(in: rect)
+                line.draw(in: rect)
             }
         }
 
@@ -239,10 +221,12 @@ extension ModelTable {
                                                                                 .paragraphStyle: Self.paragraph])
                 name.append(NSAttributedString(string: row.name, attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
                 title = name
+                prepareCompactTitle(row.name, dot: NSColor(row.color), mono: mono, weight: weight)
                 let small = mono ? NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular) : .systemFont(ofSize: 9.5)
                 subtitle = NSAttributedString(string: row.model, attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor,
-                                                                             .paragraphStyle: Self.paragraph])
+                                                                             .paragraphStyle: Self.modelParagraph])
             } else {
+                compactTitle = nil
                 let color: NSColor = text == "—" || field.id == "note" ? .tertiaryLabelColor :
                     (field.id == "vendor" || field.id == "latency" || field.id == "speed" ? .secondaryLabelColor : .labelColor)
                 title = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: Self.paragraph])
@@ -267,6 +251,8 @@ extension ModelTable {
             }
             line.addAttribute(.paragraphStyle, value: Self.paragraph, range: NSRange(location: 0, length: line.length))
             title = line
+            if let dot { prepareCompactTitle(text, dot: dot, mono: mono, weight: .regular) }
+            else { compactTitle = nil }
             subtitle = nil
             toolTip = suffix.map { text + " · " + $0 } ?? text
             finish(id: id, text: text, number: number, label: label, mono: mono, animate: animate)
@@ -308,35 +294,6 @@ extension ModelTable {
             RollingNumber(text, value: value)
                 .font(.system(size: 11, weight: .semibold, design: mono ? .monospaced : .default))
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-struct NativeTableColumnState: Codable {
-    let id: String; let width: CGFloat?; let hidden: Bool
-    static func legacy<Row: Identifiable>(_ row: Row.Type, from defaults: UserDefaults,
-                                          keys: [String], fields: [(String, Bool)]) -> [Self] {
-        guard let data = keys.lazy.compactMap({ defaults.data(forKey: $0) }).first,
-              let layout = try? JSONDecoder().decode(TableColumnCustomization<Row>.self, from: data) else { return [] }
-        // SwiftUI exposes visibility publicly. Read saved widths/order when the old encoded document supplies them.
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        func columnID(_ entry: Any) -> String? {
-            if let id = entry as? String { return id }
-            let key = (entry as? [String: Any])?["base"] as? [String: Any]
-            return (key?["explicit"] as? [String: Any])?["_0"] as? String
-        }
-        var widths: [String: CGFloat] = [:]
-        if let pairs = json["perColumnState"] as? [Any] {
-            for i in stride(from: 0, to: pairs.count - pairs.count % 2, by: 2) {
-                if let id = columnID(pairs[i]), let value = pairs[i+1] as? [String: Any],
-                   let w = value["currentWidth"] as? NSNumber, w.doubleValue.isFinite { widths[id] = CGFloat(w.doubleValue) }
-            }
-        }
-        let order = ((json["columnOrder"] ?? json["order"]) as? [Any] ?? []).compactMap(columnID)
-        return (order + fields.map { $0.0 }.filter { !order.contains($0) }).compactMap { id in
-            guard let (_, initiallyHidden) = fields.first(where: { $0.0 == id }) else { return nil }
-            let visibility = layout[visibility: id]
-            return Self(id: id, width: widths[id], hidden: visibility == .hidden || (visibility == .automatic && initiallyHidden))
         }
     }
 }

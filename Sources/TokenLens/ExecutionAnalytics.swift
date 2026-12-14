@@ -190,6 +190,9 @@ struct ExecutionMatrixCell: Identifiable, Sendable {
     var tokens = 0
     var cost = 0.0
     var unpriced = 0
+    var usageSamples = 0
+    var pricedSamples = 0
+    var entirelyUnpriced = false
     var durationSamples = 0
     var firstTokenSamples = 0
     var medianDurationMs: Double?
@@ -205,7 +208,6 @@ struct ExecutionToolSummary: Identifiable, Sendable {
     var summedDurationMs = 0.0
     var nonzeroExits = 0
     var fileChanges = 0
-    var slowest: [ExecutionActivity] = []
     var id: String { kind.rawValue }
 }
 
@@ -229,6 +231,7 @@ struct ExecutionSnapshot: Sendable {
     var agents: [ExecutionAgent] = []
     var matrix: [ExecutionMatrixCell] = []
     var tools: [ExecutionToolSummary] = []
+    var slowestTools: [ExecutionActivity] = []
     var partners = ToolPartners()
     var compactions: [ExecutionCompaction] = []
     var health: [ExecutionHealthPoint] = []
@@ -248,7 +251,7 @@ struct ExecutionSnapshot: Sendable {
         copy.agents = agents.filter { related.contains($0.id) }
         copy.coverage = Self.coverage(turns: copy.turns, activities: copy.activities, health: copy.health)
         copy.matrix = Self.matrix(copy.turns)
-        copy.tools = Self.tools(copy.activities)
+        (copy.tools, copy.slowestTools) = Self.tools(copy.activities)
         copy.partners = ToolPartners(turns: copy.turns)
         return copy
     }
@@ -349,7 +352,7 @@ struct ExecutionSnapshot: Sendable {
         result.health.sort { $0.date < $1.date }
         result.coverage = coverage(turns: result.turns, activities: result.activities, health: result.health)
         result.matrix = matrix(result.turns)
-        result.tools = tools(result.activities)
+        (result.tools, result.slowestTools) = tools(result.activities)
         result.partners = ToolPartners(turns: result.turns)
         result.agents = agents(ledger.threads, direct: direct, active: allowedThreads)
         return result
@@ -385,30 +388,52 @@ struct ExecutionSnapshot: Sendable {
     }
 
     private static func matrix(_ turns: [ExecutionTurn]) -> [ExecutionMatrixCell] {
-        let grouped = Dictionary(grouping: turns.filter { $0.status != "unlinked" }) { $0.model + "|" + $0.effort }
-        return grouped.values.map { rows in
-            let first = rows[0], durations = rows.compactMap(\.durationMs), firstTokens = rows.compactMap(\.firstTokenMs)
+        let grouped = Dictionary(grouping: turns) { $0.model + "|" + $0.effort }
+        return grouped.values.compactMap { matches -> ExecutionMatrixCell? in
+            // Preserve the matrix's existing distinction: totals and timings
+            // require linked turns, while sample coverage uses all matching rows.
+            let rows = matches.filter { $0.status != "unlinked" }
+            guard let first = rows.first else { return nil }
+            let durations = rows.compactMap(\.durationMs), firstTokens = rows.compactMap(\.firstTokenMs)
+            var usage = 0, priced = 0, requests = 0, unpriced = 0
+            for row in matches {
+                let totals = row.totals
+                if totals.requests > 0 { usage += 1 }
+                if totals.requests > totals.unpriced { priced += 1 }
+                requests += totals.requests
+                unpriced += totals.unpriced
+            }
             return ExecutionMatrixCell(model: first.model, effort: first.effort, turns: rows.count,
                 tokens: rows.reduce(0) { $0 + $1.totals.total }, cost: rows.reduce(0) { $0 + $1.totals.cost },
-                unpriced: rows.reduce(0) { $0 + $1.totals.unpriced }, durationSamples: durations.count,
+                unpriced: rows.reduce(0) { $0 + $1.totals.unpriced }, usageSamples: usage, pricedSamples: priced,
+                entirelyUnpriced: requests > 0 && unpriced >= requests, durationSamples: durations.count,
                 firstTokenSamples: firstTokens.count, medianDurationMs: median(durations), medianFirstTokenMs: median(firstTokens))
         }.sorted { $0.model == $1.model ? $0.effort < $1.effort : $0.model < $1.model }
     }
 
-    private static func tools(_ activities: [ExecutionActivity]) -> [ExecutionToolSummary] {
-        let grouped: [ExecutionActivityKind: [ExecutionActivity]] = Dictionary(grouping: activities.filter { $0.kind != .model }, by: \.kind)
-        var output: [ExecutionToolSummary] = []
-        for (kind, rows) in grouped {
-            let timed = rows.filter { $0.durationMs != nil }
-            let sum = timed.reduce(0.0) { $0 + ($1.durationMs ?? 0) }
-            let nonzero = rows.filter { $0.exitCode.map { $0 != 0 } ?? false }.count
-            let changes = rows.reduce(0) { $0 + $1.fileChanges }
-            let slowest = Array(timed.sorted { ($0.durationMs ?? 0) > ($1.durationMs ?? 0) }.prefix(5))
-            let summary = ExecutionToolSummary(kind: kind, count: rows.count, timedCount: timed.count,
-                summedDurationMs: sum, nonzeroExits: nonzero, fileChanges: changes, slowest: slowest)
-            output.append(summary)
+    private static func tools(_ activities: [ExecutionActivity]) -> ([ExecutionToolSummary], [ExecutionActivity]) {
+        var grouped: [ExecutionActivityKind: ExecutionToolSummary] = [:]
+        var slowest: [ExecutionActivity] = []
+        for activity in activities where activity.kind != .model {
+            var summary = grouped[activity.kind] ?? ExecutionToolSummary(kind: activity.kind)
+            summary.count += 1
+            if let code = activity.exitCode, code != 0 { summary.nonzeroExits += 1 }
+            summary.fileChanges += activity.fileChanges
+            if let duration = activity.durationMs {
+                summary.timedCount += 1
+                summary.summedDurationMs += duration
+                // Keep a bounded, stable top 12 across all tool kinds. Equal
+                // durations retain the snapshot's most-recent-first order.
+                let index = slowest.firstIndex { ($0.durationMs ?? 0) < duration } ?? slowest.count
+                if index < 12 {
+                    slowest.insert(activity, at: index)
+                    if slowest.count > 12 { slowest.removeLast() }
+                }
+            }
+            grouped[activity.kind] = summary
         }
-        return output.sorted { $0.count == $1.count ? $0.kind.rawValue < $1.kind.rawValue : $0.count > $1.count }
+        let tools = grouped.values.sorted { $0.count == $1.count ? $0.kind.rawValue < $1.kind.rawValue : $0.count > $1.count }
+        return (tools, slowest)
     }
 
     private static func agents(_ threads: [String: ExecutionThread], direct: [String: Totals], active: Set<String>) -> [ExecutionAgent] {

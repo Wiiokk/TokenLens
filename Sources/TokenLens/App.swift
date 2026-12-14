@@ -86,10 +86,7 @@ struct Entry {
         for scheme in [ColorScheme.dark, .light] {
             let view = MenuBarPanel().environment(store).environment(settings).environment(\.motionDisabled, true)
                 .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { continue }
+            guard let png = try? view.renderedPNG() else { continue }
             let out = url.deletingPathExtension().appendingPathExtension(scheme == .dark ? "dark.png" : "light.png")
             try? png.write(to: out)
             print("wrote \(out.path)")
@@ -407,15 +404,18 @@ struct MenuBarPanel: View {
     private var codexPlanBlock: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             VStack(alignment: .leading, spacing: 7) {
-                sectionTitle("CHATGPT", trailing: store.codexQuota?.planLabel)
-                if settings.codexEnabled, let quota = store.codexQuota, !quota.windows.isEmpty {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(quota.windows) { window in
-                            CodexQuotaGauge(window: window, now: context.date, compact: true)
+                let reports = store.reportedQuotas
+                if settings.codexEnabled, !reports.isEmpty {
+                    ForEach(reports) { report in
+                        sectionTitle(report.id + " 上报额度", trailing: report.snapshot.planLabel)
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(report.snapshot.windows) { window in
+                                CodexQuotaGauge(window: window, now: context.date)
+                            }
                         }
+                        Text((report.snapshot.windows.isEmpty ? "未返回有效窗口 · " : "") + report.note(at: context.date))
+                            .font(.mono(9.5)).foregroundStyle(.secondary)
                     }
-                    Text((quota.stale(at: context.date) ? "读数较旧 · " : "官方快照 · ") + LiveStrip.ago(context.date.timeIntervalSince(quota.observedAt)))
-                        .font(.mono(9.5)).foregroundStyle(.secondary)
                 } else {
                     Text(settings.codexEnabled ? "暂无额度快照 · 使用 Codex 后自动更新" : "Codex 数据源已停用")
                         .font(.mono(10)).foregroundStyle(.secondary)
@@ -456,7 +456,7 @@ struct MenuBarPanel: View {
 
     private var liveBlock: some View {
         let p = store.pulse
-        let age = p.last.map { Date().timeIntervalSince($0.date) } ?? .infinity
+        let reading = LiveReading(last: p.last, boost: store.boost)
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("速率 · " + (store.scope.label)).font(.mono(10)).foregroundStyle(.secondary)
@@ -465,11 +465,13 @@ struct MenuBarPanel: View {
             .fixedSize(horizontal: true, vertical: false)
             Sparkline(values: p.perMinute).frame(height: 24)
             VStack(alignment: .trailing, spacing: 2) {
-                Text(p.last?.model ?? "暂无请求").font(.mono(10.5, weight: .medium)).lineLimit(1)
-                    .truncationMode(.middle).help(p.last?.model ?? "暂无请求")
-                RollingNumber((p.last == nil ? "" : LiveStrip.ago(age) + " · ") + "\(p.requestsLastHour) 次/时")
-                    .font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                FittingModelName(name: reading.model ?? "暂无请求").font(.mono(10.5, weight: .medium))
+                TimelineView(.periodic(from: reading.date ?? .now, by: reading.interval)) { _ in
+                    let age = reading.date == nil ? "" : reading.age(at: .now) + " · "
+                    Text(age + "\(p.requestsLastHour) 次/时")
+                        .font(.mono(10)).foregroundStyle(.secondary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(width: 126, alignment: .trailing)
         }

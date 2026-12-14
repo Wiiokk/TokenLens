@@ -250,14 +250,8 @@ struct AtlasPoster: View {
     }
 
     @MainActor func png() throws -> Data {
-        let scale: CGFloat = 2
-        let renderer = ImageRenderer(content: self.environment(\.locale, Locale(identifier: "zh_CN")).environment(\.displayScale, scale))
-        renderer.scale = scale
-        renderer.isOpaque = true
-        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-              let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        return data
+        try environment(\.locale, Locale(identifier: "zh_CN"))
+            .environment(\.displayScale, 2)
+            .renderedPNG(opaque: true)
     }
 }

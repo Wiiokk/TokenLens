@@ -254,11 +254,65 @@ struct ExecutionTests {
         let cell = try #require(all.matrix.first)
         #expect(cell.medianDurationMs == 2000)
         #expect(cell.firstTokenSamples == 1)
+        #expect(cell.usageSamples == 2 && cell.pricedSamples == 1 && !cell.entirelyUnpriced)
         #expect(all.coverage.responses == 3 && all.coverage.linkedResponses == 2)
         #expect(all.coverage.unpriced == 1)
         let partial = ExecutionSnapshot.build(ledger: ledger, events: events, costs: [1, nil, 0],
             interval: DateInterval(start: base.addingTimeInterval(3), end: base.addingTimeInterval(30)), vendor: nil)
         #expect(partial.turns.filter { $0.status != "unlinked" }.allSatisfy { $0.isPartial && $0.durationMs == nil && $0.firstTokenMs == nil })
+    }
+
+    @Test func toolRankingMatchesStableFullSortIncludingSessionScope() {
+        var ledger = ExecutionLedger()
+        for i in 0..<60 {
+            let id = String(i), end = Double(i + 20)
+            let thread = i.isMultiple(of: 2) ? "root" : "other"
+            var item = activity(id, start: end - Double(i % 9), end: end, thread: thread, turn: thread)
+            item.kind = i.isMultiple(of: 7) ? .model : (i.isMultiple(of: 3) ? .edit : .command)
+            if i.isMultiple(of: 5) { item.durationMs = nil }
+            ledger.activities[id] = item
+        }
+        let all = ExecutionSnapshot.build(ledger: ledger, events: [], costs: [], interval: interval, vendor: nil)
+        for scope in [all, all.scoped(to: "root")] {
+            let tools = scope.activities.filter { $0.kind != .model }
+            let ranked = tools.filter { $0.durationMs != nil }.sorted { ($0.durationMs ?? 0) > ($1.durationMs ?? 0) }
+            #expect(scope.slowestTools.map(\.id) == ranked.prefix(12).map(\.id))
+            #expect(scope.tools.reduce(0) { $0 + $1.count } == tools.count)
+            #expect(scope.tools.reduce(0) { $0 + $1.timedCount } == ranked.count)
+        }
+    }
+
+    @Test func timelineNearestKeepsFirstRecordForEqualDistancesAndRepeatedDates() {
+        var timeline = SessionTimeline()
+        for (i, seconds) in [1.0, 1.0, 3.0, 5.0, 5.0].enumerated() {
+            let row = event(String(i), at: seconds)
+            timeline.records.append(AnalysisRecord(id: row.recordID, event: row, cost: nil, parts: [], title: "sample"))
+        }
+        let plot = TimelinePlotRows(timeline)
+        for offset in [0.0, 1, 1.5, 2, 2.5, 4, 5, 6] {
+            let date = base.addingTimeInterval(offset)
+            let expected = plot.rows.min { abs($0.event.date.timeIntervalSince(date)) < abs($1.event.date.timeIntervalSince(date)) }
+            #expect(plot.nearest(to: date)?.id == expected?.id)
+        }
+        #expect(TimelinePlotRows().nearest(to: base) == nil)
+    }
+
+    @Test func heatDistributionMatchesPerBucketSumsForEveryMetric() {
+        var cells: [HeatCell] = []
+        for i in 0..<336 {
+            cells.append(HeatCell(weekday: i / 48, slot: i % 48, tokens: i, requests: i % 7, cost: Double(i) / 17))
+        }
+        for metric in HeatMetric.allCases {
+            let distribution = HeatDistribution(cells: cells, metric: metric)
+            for hour in 0..<24 {
+                let expected = cells.filter { $0.hour == hour }.map(metric.value).reduce(0, +)
+                #expect(distribution.hours[hour] == expected)
+            }
+            for day in 0..<7 {
+                let expected = cells.filter { $0.weekday == day }.map(metric.value).reduce(0, +)
+                #expect(distribution.weekdays[day] == expected)
+            }
+        }
     }
 
     @Test func fingerprintTracksMetadataOnlyAndExitCodeChanges() {

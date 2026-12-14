@@ -132,7 +132,6 @@ struct SessionRow: Identifiable, Sendable {
     var span: Double { end.timeIntervalSince(start) }
     var clientName: String { client.rawValue }
     var avgPrompt: Int { totals.avgPrompt }
-    var branchName: String { branch ?? "" }
 }
 
 /// One API response, as shown in the request log.
@@ -353,6 +352,7 @@ final class UsageStore {
     @ObservationIgnored private var codexQuotaHistory: [QuotaReading] = []
     private(set) var antigravityQuota: AntigravityQuota?
     private(set) var codexQuota: CodexQuota?
+    private(set) var chatGPTQuota: CodexQuota?
     @ObservationIgnored private var selectedHomeProvider: HomeProvider
     private(set) var month = MonthBudget()
     private(set) var pulse = Pulse()
@@ -739,10 +739,12 @@ final class UsageStore {
         codexQuotaHistory = result.quotaHistory
         planSamples = result.planSamples
         codexQuota = result.codexQuota
+        chatGPTQuota = result.chatGPTQuota
         // A folder that didn't exist may have appeared: watch it directly from now on.
         if loadConfig.watchedPaths != watchedPaths { startWatching() }
         // A scan can also be the first clock update after waking the Mac.
-        let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)|\(result.codexQuota?.fingerprint ?? "")"
+        let fingerprint = result.signature + "|\(result.planSamples.last?.date.timeIntervalSince1970 ?? 0)"
+            + "|codex:\(result.codexQuota?.fingerprint ?? "")|chatgpt:\(result.chatGPTQuota?.fingerprint ?? "")"
         guard fingerprint != signature || configChanged || !hasLoaded else {
             await advanceClock(to: .now)
             return
@@ -946,7 +948,7 @@ final class UsageStore {
                                         vendor: nil, now: now, modelOrder: order, modelRank: rank, book: book,
                                         light: true)
             let (plan, untracked) = calculatePlan()
-            let scopedToday = UsageStore.build(events: events, costs: costs, savings: savings, metas: [:],
+            let scopedToday = range == .today ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings, metas: [:],
                                                range: .today, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
             let scopedMonth = range == .month ? snap.totals : UsageStore.build(events: events, costs: costs, savings: savings,
                                                metas: [:], range: .month, vendor: vendor, now: now, modelOrder: order, book: book, light: true).totals
@@ -989,11 +991,6 @@ final class UsageStore {
         }
         let snapshot = execution
         return await Task.detached(priority: .userInitiated) { snapshot.scoped(to: sessionID) }.value
-    }
-
-    /// Every request of one session, oldest first, with its cost.
-    func requests(for sessionId: String) -> [(event: UsageEvent, cost: Double?)] {
-        zip(scopedLedger.events, scopedLedger.costs).filter { $0.0.sessionId == sessionId && (vendorFilter == nil || $0.0.vendor == vendorFilter) }.map { ($0.0, $0.1) }
     }
 
     func timeline(for sessionID: String, fullSession: Bool) async -> SessionTimeline {
@@ -1116,8 +1113,7 @@ final class UsageStore {
     }
 
     nonisolated static func feedItem(_ e: UsageEvent, index: Int, cost: Double?, saved: Double) -> FeedItem {
-        let id = e.recordID.isEmpty ? "fixture:\(e.sessionId):\(e.date.timeIntervalSince1970):\(index)" : e.recordID
-        return feedItem(e, id: id, cost: cost, saved: saved)
+        feedItem(e, id: e.ledgerID(at: index), cost: cost, saved: saved)
     }
 
     nonisolated static func feedItem(_ e: UsageEvent, id: String, cost: Double?, saved: Double) -> FeedItem {
@@ -1254,19 +1250,23 @@ final class UsageStore {
     /// Rises in the official weekly meter over the last two weeks that the records here can't explain.
     nonisolated static func untrackedQuota(samples: [PlanSample], events: [UsageEvent], costs: [Double?],
                                            costPerPoint: Double?, now: Date) -> [UntrackedQuota] {
+        guard samples.count >= 2 else { return [] }
         let cutoff = now.addingTimeInterval(-14 * 86400)
-        let counted = events.indices.filter {
-            (events[$0].client == .claudeCode || events[$0].client == .chat) && events[$0].vendor == .anthropic
-        }
         var out: [UntrackedQuota] = []
-        for (a, b) in zip(samples, samples.dropFirst()) where b.date >= cutoff {
-            guard a.accountKey == b.accountKey, let x = a.sevenDay, let y = b.sevenDay, y - x >= 1 else { continue }
-            // The meter trails the request by a few minutes, so requests just before the first reading count too.
+        for index in samples.indices.dropFirst().reversed() {
+            let a = samples[index - 1], b = samples[index]
+            guard b.date >= cutoff, a.accountKey == b.accountKey,
+                  let x = a.sevenDay, let y = b.sevenDay, y - x >= 1 else { continue }
+            // UsageLoader orders events by date. The meter trails requests, so count (a − 10 min, b].
             let from = a.date.addingTimeInterval(-600)
+            let lower = events.partitioningIndex { $0.date > from }
+            let upper = events.partitioningIndex { $0.date > b.date }
             var requests = 0, cost = 0.0
-            for i in counted where events[i].date > from && events[i].date <= b.date {
+            for i in min(lower, upper)..<upper {
+                let e = events[i]
+                guard e.vendor == .anthropic, e.client == .claudeCode || e.client == .chat else { continue }
                 cost += costs[i] ?? 0
-                if !events[i].kind.isHidden { requests += 1 }
+                if !e.kind.isHidden { requests += 1 }
             }
             let rise = y - x
             let explained: Double
@@ -1277,9 +1277,10 @@ final class UsageStore {
             }
             if rise - explained >= 1.5, requests == 0 || explained < rise * 0.5 {
                 out.append(UntrackedQuota(from: a.date, to: b.date, rise: rise, explained: explained))
+                if out.count == 6 { break }
             }
         }
-        return Array(out.reversed().prefix(6))
+        return out
     }
 
     /// Daily totals for the last 52 weeks, starting on a Monday so the grid columns are whole weeks.
@@ -1291,7 +1292,7 @@ final class UsageStore {
         let start = cal.date(byAdding: .weekOfYear, value: -51, to: weekStart)!
         let count = cal.dateComponents([.day], from: start, to: today).day! + 1
         var days = (0..<count).map { DayCell(date: cal.date(byAdding: .day, value: $0, to: start)!) }
-        let lo = events.firstIndex { $0.date >= start } ?? events.count
+        let lo = events.partitioningIndex { $0.date >= start }
         for i in lo..<events.count {
             let e = events[i]
             guard vendor == nil || e.vendor == vendor,
@@ -1393,8 +1394,8 @@ final class UsageStore {
             cursor = cal.date(byAdding: s.unit, value: 1, to: cursor)!
         }
 
-        s.heat = (0..<7).flatMap { d in (0..<48).map { HeatCell(weekday: d, slot: $0) } }
-        var bins = [ContextBin(label: "<32K", upper: 32_000), ContextBin(label: "32–64K", upper: 64_000),
+        if !light { s.heat = (0..<7).flatMap { d in (0..<48).map { HeatCell(weekday: d, slot: $0) } } }
+        var bins = light ? [] : [ContextBin(label: "<32K", upper: 32_000), ContextBin(label: "32–64K", upper: 64_000),
                     ContextBin(label: "64–128K", upper: 128_000), ContextBin(label: "128–256K", upper: 256_000),
                     ContextBin(label: "256–512K", upper: 512_000), ContextBin(label: "≥512K", upper: .max)]
         var prompts: [Int] = []
@@ -1420,9 +1421,9 @@ final class UsageStore {
             if let b = bucketIndex[key] { s.buckets[b].add(e, cost: c, saved: sv, light: light) }
             if light { continue }
 
-            days.insert(cal.startOfDay(for: e.date))
-            let weekday = (cal.component(.weekday, from: e.date) + 5) % 7
-            let parts = cal.dateComponents([.hour, .minute], from: e.date)
+            days.insert(s.unit == .day ? key : cal.startOfDay(for: e.date))
+            let parts = cal.dateComponents([.weekday, .hour, .minute], from: e.date)
+            let weekday = ((parts.weekday ?? 1) + 5) % 7
             let cell = weekday * 48 + (parts.hour ?? 0) * 2 + ((parts.minute ?? 0) >= 30 ? 1 : 0)
             s.heat[cell].tokens += e.total
             s.heat[cell].requests += 1
@@ -1465,10 +1466,10 @@ final class UsageStore {
             s.p50Prompt = prompts[prompts.count / 2]
             s.p95Prompt = prompts[min(prompts.count - 1, Int(Double(prompts.count) * 0.95))]
         }
-        // The dashboard keeps at most 3,000 recent items. Older rows stay in the complete ledger.
+        // Only the dashboard preview needs eager rows. Search, exports and charts use the full ledger.
         for i in (lo..<hi).reversed() where vendor == nil || events[i].vendor == vendor {
             s.feed.append(feedItem(events[i], index: i, cost: costs[i], saved: savings[i]))
-            if s.feed.count == 3000 { break }
+            if s.feed.count == 9 { break }
         }
 
         s.models = byModel.map { model, totals in

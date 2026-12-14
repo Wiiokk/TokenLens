@@ -15,20 +15,17 @@ enum MenuBarDiagnostics {
                 Text("合成布局样本 · 双窗口 / 满额 / 到期 / 缺失重置")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                 HStack(alignment: .top, spacing: 14) {
-                    ForEach(active) { window in CodexQuotaGauge(window: window, now: now, compact: true) }
+                    ForEach(active) { window in CodexQuotaGauge(window: window, now: now) }
                 }
                 Divider()
                 HStack(alignment: .top, spacing: 14) {
-                    ForEach(pending) { window in CodexQuotaGauge(window: window, now: now, compact: true) }
+                    ForEach(pending) { window in CodexQuotaGauge(window: window, now: now) }
                 }
             }
             .padding(14).frame(width: 340)
             .background(scheme == .dark ? Color(hex: 0x1e1e1e) : .white)
             .environment(\.colorScheme, scheme).environment(\.motionDisabled, true)
-            let renderer = ImageRenderer(content: content)
-            renderer.scale = 2
-            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-                  let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { continue }
+            guard let data = try? content.renderedPNG() else { continue }
             let output = directory.appendingPathComponent(scheme == .dark ? "quota-fixtures.dark.png" : "quota-fixtures.light.png")
             try? data.write(to: output)
             print("wrote \(output.path)")

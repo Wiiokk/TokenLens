@@ -4,6 +4,103 @@ import Testing
 @testable import TokenLens
 
 struct RequestTableTests {
+    private let layoutKey = "requests.table.layout.v1"
+
+    @MainActor @Test func savedColumnsRestoreFirstOccurrenceAndAppendNewFieldsOnce() throws {
+        _ = NSApplication.shared
+        let suite = "local.tokenlens.tests.request-columns." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let saved: [NativeTableColumnState] = [
+            .init(id: "retired", width: 120, hidden: false),
+            .init(id: "cost", width: 143, hidden: false),
+            .init(id: "model", width: 153, hidden: true),
+            .init(id: "cost", width: 222, hidden: true),
+            .init(id: "time", width: 1, hidden: false),
+            .init(id: "input", width: nil, hidden: false)
+        ]
+        defaults.set(try JSONEncoder().encode(saved), forKey: layoutKey)
+        let coordinator = RequestTable.Coordinator(defaults: defaults)
+        let table = RequestTable.RowsView()
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        coordinator.install(table)
+        defer { withExtendedLifetime(coordinator) {} }
+
+        let fields = RequestTable.Field.all
+        let restored = ["cost", "model", "time", "input"]
+        let expected = restored + fields.map(\.id).filter { !restored.contains($0) }
+        #expect(table.tableColumns.map { $0.identifier.rawValue } == expected)
+        #expect(table.tableColumns[0].width == 143 && !table.tableColumns[0].isHidden)
+        #expect(table.tableColumns[1].isHidden)
+        #expect(table.tableColumns[2].width == RequestTable.Field.byID["time"]?.minimum)
+        #expect(table.tableColumns[3].width == RequestTable.Field.byID["input"]?.width)
+        #expect(!table.tableColumns[3].isHidden)
+        let menu = try #require(table.headerView?.menu)
+        #expect(menu.items.count == fields.count)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "模型"))
+        let data = try #require(defaults.data(forKey: layoutKey))
+        let normalized = try JSONDecoder().decode([NativeTableColumnState].self, from: data)
+        #expect(normalized.map(\.id) == expected)
+        #expect(normalized[1].width == 153 && !normalized[1].hidden)
+    }
+
+    @MainActor @Test func allHiddenColumnsRecoverAndCannotHideTheLastVisibleColumn() throws {
+        _ = NSApplication.shared
+        let suite = "local.tokenlens.tests.request-visibility." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var saved = RequestTable.Field.all.reversed().map {
+            NativeTableColumnState(id: $0.id, width: $0.width + 8, hidden: true)
+        }
+        saved.insert(.init(id: "retired", width: 100, hidden: false), at: 0)
+        defaults.set(try JSONEncoder().encode(saved), forKey: layoutKey)
+        let coordinator = RequestTable.Coordinator(defaults: defaults)
+        let table = RequestTable.RowsView()
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        coordinator.install(table)
+        defer { withExtendedLifetime(coordinator) {} }
+
+        let menu = try #require(table.headerView?.menu)
+        let time = try #require(menu.item(withTitle: "时间"))
+        let model = try #require(menu.item(withTitle: "模型"))
+        func visible() -> [String] { table.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue } }
+        #expect(visible() == ["time"])
+        #expect(time.state == .on && model.state == .off)
+        #expect(table.tableColumns.map { $0.identifier.rawValue } == Array(RequestTable.Field.all.map(\.id).reversed()))
+        #expect(table.tableColumns.last?.width == 126)
+        menu.performActionForItem(at: menu.index(of: time))
+        #expect(visible() == ["time"] && time.state == .on)
+        menu.performActionForItem(at: menu.index(of: model))
+        menu.performActionForItem(at: menu.index(of: time))
+        #expect(visible() == ["model"] && time.state == .off)
+        menu.performActionForItem(at: menu.index(of: model))
+        #expect(visible() == ["model"] && model.state == .on)
+
+        let reopened = RequestTable.RowsView()
+        RequestTable.Coordinator(defaults: defaults).install(reopened)
+        #expect(reopened.tableColumns.filter { !$0.isHidden }.map { $0.identifier.rawValue } == ["model"])
+    }
+
+    @MainActor @Test func invalidLayoutFallsBackToFirstDecodableSwiftUIPreference() throws {
+        _ = NSApplication.shared
+        let suite = "local.tokenlens.tests.request-legacy." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data("invalid".utf8), forKey: layoutKey)
+        defaults.set(Data("invalid".utf8), forKey: "older")
+        var legacy = TableColumnCustomization<FeedItem>()
+        legacy[visibility: "model"] = .hidden
+        legacy[visibility: "input"] = .visible
+        let encoded = try JSONEncoder().encode(legacy)
+        defaults.set(encoded, forKey: "columns.requests.v2")
+        let columns = NativeTableColumns(defaults: defaults, key: layoutKey)
+        let table = RequestTable.RowsView()
+        columns.install(in: table, fields: RequestTable.Field.all, row: FeedItem.self, legacyKeys: ["older", "columns.requests.v2"])
+        #expect(table.tableColumns.first { $0.identifier.rawValue == "model" }?.isHidden == true)
+        #expect(table.tableColumns.first { $0.identifier.rawValue == "input" }?.isHidden == false)
+        #expect(defaults.data(forKey: "columns.requests.v2") == encoded)
+    }
+
     @MainActor @Test func nativeSelectionSortAndContextActionsFollowTheRecord() throws {
         _ = NSApplication.shared
         let suite = "local.tokenlens.tests.requests." + UUID().uuidString

@@ -18,7 +18,7 @@ struct BoostWave: NSViewRepresentable {
 
     final class Source: NSView {
         private var enabled: Bool
-        private var wave: CAGradientLayer?
+        private weak var wave: CAGradientLayer?
 
         init(initial: Bool) {
             enabled = initial

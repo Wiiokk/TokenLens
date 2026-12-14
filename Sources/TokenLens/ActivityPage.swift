@@ -36,6 +36,22 @@ enum HeatMetric: String, CaseIterable, Identifiable {
     }
 }
 
+struct HeatDistribution {
+    var hours = Array(repeating: 0.0, count: 24)
+    var weekdays = Array(repeating: 0.0, count: 7)
+    var peak: Double
+
+    init(cells: [HeatCell], metric: HeatMetric) {
+        peak = cells.isEmpty ? 1 : 0.0001
+        for cell in cells {
+            let value = metric.value(cell)
+            peak = max(peak, value)
+            if hours.indices.contains(cell.hour) { hours[cell.hour] += value }
+            if weekdays.indices.contains(cell.weekday) { weekdays[cell.weekday] += value }
+        }
+    }
+}
+
 struct ActivityPage: View {
     @Environment(UsageStore.self) private var store
     @AppStorage("heatMetric") private var metric: HeatMetric = .tokens
@@ -47,7 +63,7 @@ struct ActivityPage: View {
 
     var body: some View {
         let cells = store.snapshot.heat
-        let peak = max(0.0001, cells.map(metric.value).max() ?? 1)
+        let distribution = HeatDistribution(cells: cells, metric: metric)
         ScrollView {
             VStack(spacing: 12) {
                 GlassCard {
@@ -58,7 +74,7 @@ struct ActivityPage: View {
                         .pickerStyle(.segmented).labelsHidden().frame(width: 180)
                     }
                     Entrance(trigger: "\(store.appliedRevision)-\(metric.rawValue)") { elapsed in
-                        HeatmapCanvas(cells: cells, metric: metric, peak: peak, hovered: $hovered, elapsed: elapsed)
+                        HeatmapCanvas(cells: cells, metric: metric, peak: distribution.peak, hovered: $hovered, elapsed: elapsed)
                     }
                         .frame(height: 7 * HeatmapCanvas.cellH + 16)
                     HStack {
@@ -106,10 +122,10 @@ struct ActivityPage: View {
 
                 HStack(spacing: 12) {
                     DistributionCard(title: "按小时分布", symbol: "clock", labels: (0..<24).map { "\($0)" },
-                                     values: (0..<24).map { h in cells.filter { $0.hour == h }.map(metric.value).reduce(0, +) },
+                                     values: distribution.hours,
                                      format: metric.format)
                     DistributionCard(title: "按星期分布", symbol: "calendar", labels: weekdays.map { "周" + $0 },
-                                     values: (0..<7).map { d in cells.filter { $0.weekday == d }.map(metric.value).reduce(0, +) },
+                                     values: distribution.weekdays,
                                      format: metric.format)
                         .frame(width: 320)
                 }
@@ -188,25 +204,22 @@ struct HeatmapCanvas: View {
                          at: CGPoint(x: labelWidth + CGFloat(h * 2) * cellW, y: 7 * cellH + 8), anchor: .leading)
             }
         }
-        .onContinuousHover { phase in
-            if case .active(let p) = phase { hoverPoint = p } else { hoverPoint = nil; hovered = nil }
-        }
-        .background(GeometryReader { geo in
-            Color.clear.onChange(of: hoverPoint) { _, p in
-                guard let p, cells.count == 7 * 48, p.x >= labelWidth else { hovered = nil; return }
-                let cellW = (geo.size.width - labelWidth) / 48
-                let slot = Int((p.x - labelWidth) / cellW), d = Int(p.y / Self.cellH)
-                if (0..<48).contains(slot), (0..<7).contains(d) {
-                    let cell = cells[d * 48 + slot]
-                    if hovered?.id != cell.id { hovered = cell }
-                } else {
-                    hovered = nil
+        .overlay {
+            GeometryReader { geo in
+                Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
+                    var hit: HeatCell?
+                    if case .active(let p) = phase, cells.count == 7 * 48,
+                       p.x >= labelWidth, p.x < geo.size.width, p.y >= 0, p.y < 7 * Self.cellH {
+                        let cellW = (geo.size.width - labelWidth) / 48
+                        let slot = min(47, Int((p.x - labelWidth) / cellW))
+                        hit = cells[Int(p.y / Self.cellH) * 48 + slot]
+                    }
+                    if hovered?.id != hit?.id { hovered = hit }
                 }
             }
-        })
+        }
     }
 
-    @ViewState private var hoverPoint: CGPoint?
 }
 
 /// GitHub-style grid: one column per week, Monday on top, small fixed-size squares.

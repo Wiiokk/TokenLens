@@ -26,6 +26,8 @@ struct FileParse: Sendable {
     var fromIndex = false
     var appendWitness: Data?
     var quotaHistory: [CodexQuota] = []
+    // Keep chat snapshots separate from the Codex timeline. An empty key denotes an unidentified account.
+    var chatGPTByAccount: [String: CodexQuota] = [:]
     var offset = 0
     var events: [(key: String, event: UsageEvent)] = []
     /// Codex running-total events, used only when the file has no per-response records.
@@ -250,6 +252,7 @@ struct LoadResult: Sendable {
     var limitHits: [LimitHit]
     var plan: ClaudePlan
     var codexQuota: CodexQuota?
+    var chatGPTQuota: CodexQuota?
     var quotaHistory: [QuotaReading] = []
     var planSamples: [PlanSample]
     var subscriptionStart: Date?
@@ -298,6 +301,7 @@ enum UsageLoader {
                         }
                     }
                     targets.append((found.0, found.1, found.2, status.client))
+                    owner[found.0.path] = status.client
                     locationOf[found.0.path] = location.id
                     if status.client == .codex { quotaSource[found.0.path] = (path as NSString).deletingLastPathComponent }
                 }
@@ -339,7 +343,6 @@ enum UsageLoader {
         if config.chatEnabled {
             add(&chat, label: "同步账本", path: ChatLedger.directory.path, suffixes: [".jsonl"])
         }
-        for t in targets { owner[t.url.path] = t.kind }
 
         // Files are independent: parse them across cores.
         var parsed = [FileParse?](repeating: nil, count: targets.count)
@@ -380,6 +383,8 @@ enum UsageLoader {
         var errors: [ApiError] = []
         var limitHits: [LimitHit] = []
         var revisions = Hasher()
+        var latestCodex: (root: String, quota: CodexQuota)?
+        var chatSnapshots: [(root: String, quota: CodexQuota)] = []
         let captures = cache.keys.filter { owner[$0] == .antigravity && AntigravityFiles.isCapture($0) }.sorted()
         var captured: [String: UsageEvent] = [:]
         for path in captures {
@@ -390,6 +395,15 @@ enum UsageLoader {
         let ordered = captures.isEmpty ? cache.keys.sorted() : cache.keys.filter { !capturePaths.contains($0) }.sorted() + captures
         for path in ordered {
             let file = cache[path]!
+            if let root = quotaSource[path] {
+                if let sample = file.codex?.quota, sample.pool == .codex,
+                   latestCodex.map({ $0.quota.observedAt <= sample.observedAt }) ?? true {
+                    latestCodex = (root, sample)
+                }
+                for chat in file.chatGPTByAccount.values where chat.pool == .chatgpt {
+                    chatSnapshots.append((root, chat))
+                }
+            }
             revisions.combine(path)
             revisions.combine(file.revision)
             revisions.combine(file.indexIdentity)
@@ -499,9 +513,17 @@ enum UsageLoader {
             let names = Set(cache.keys.compactMap { path in owner[path].map { index.entryName(path, kind: $0) } })
             index.finish(config: config, at: .now, keeping: names)
         }
+        // Session and archive files within one root may describe the same account. Missing IDs
+        // cannot establish that link. A standalone chat reading does not require a Codex sample.
+        let chatGPTQuota = CodexQuota.latest(chatSnapshots.compactMap { sample -> CodexQuota? in
+            guard let latestCodex else { return sample.quota }
+            guard latestCodex.root == sample.root, let key = latestCodex.quota.accountKey,
+                  !key.isEmpty, sample.quota.accountKey == key else { return nil }
+            return sample.quota
+        })
         return LoadResult(execution: execution, events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
                           errors: errors, limitHits: limitHits, plan: plan,
-                          codexQuota: CodexQuota.latest(cache.values.compactMap { $0.codex?.quota }),
+                          codexQuota: latestCodex?.quota, chatGPTQuota: chatGPTQuota,
                           quotaHistory: QuotaReading.codex(cache: cache, source: quotaSource),
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: config.claudeEnabled ? ClaudePlan.subscriptionStart() : nil,
@@ -718,10 +740,14 @@ enum UsageLoader {
     private static func files(under root: URL, suffixes: [String], visited: inout Set<String>) -> [(URL, Date, Int)] {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey]
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [] }
+        let resourceKeys = Set(keys)
         var out: [(URL, Date, Int)] = []
-        func matches(_ url: URL) -> Bool { suffixes.contains { url.lastPathComponent.hasSuffix($0) } }
+        func matches(_ url: URL) -> Bool {
+            let name = url.lastPathComponent
+            return suffixes.contains { name.hasSuffix($0) }
+        }
         for case let url as URL in walker {
-            let v = try? url.resourceValues(forKeys: Set(keys))
+            let v = try? url.resourceValues(forKeys: resourceKeys)
             if v?.isSymbolicLink == true {
                 let target = url.resolvingSymlinksInPath()
                 var isDirectory: ObjCBool = false
@@ -729,7 +755,7 @@ enum UsageLoader {
                 if isDirectory.boolValue {
                     if visited.insert(target.path).inserted { out += files(under: target, suffixes: suffixes, visited: &visited) }
                 } else if matches(url), visited.insert(target.path).inserted {
-                    let t = try? target.resourceValues(forKeys: Set(keys))
+                    let t = try? target.resourceValues(forKeys: resourceKeys)
                     out.append((target, t?.contentModificationDate ?? .distantPast, t?.fileSize ?? 0))
                 }
             } else if matches(url) {
@@ -1165,10 +1191,16 @@ enum CodexParser {
             guard let ts = obj["timestamp"] as? String, let date = parsedDate else { continue }
 
             if type == "event_msg", payload["type"] as? String == "token_count",
-               let limits = payload["rate_limits"] as? [String: Any],
-               let quota = CodexQuota.parse(limits, at: date) {
-                out.quotaHistory.append(quota)
-                if st.quota == nil || quota.observedAt >= st.quota!.observedAt { st.quota = quota }
+               let limits = payload["rate_limits"] as? [String: Any] {
+                if let quota = CodexQuota.parse(limits, at: date) {
+                    out.quotaHistory.append(quota)
+                    if st.quota == nil || quota.observedAt >= st.quota!.observedAt { st.quota = quota }
+                } else if let chat = CodexQuota.parse(limits, at: date, for: .chatgpt) {
+                    let key = chat.accountKey ?? ""
+                    if out.chatGPTByAccount[key].map({ $0.observedAt <= date }) ?? true {
+                        out.chatGPTByAccount[key] = chat
+                    }
+                }
             }
 
             if type == "token_usage_record" {
@@ -1390,12 +1422,13 @@ enum DesktopTitles {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/Claude/claude-code-sessions", directoryHint: .isDirectory)
         let keys: [URLResourceKey] = [.contentModificationDateKey]
+        let resourceKeys = Set(keys)
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [:] }
         lock.lock()
         defer { lock.unlock() }
         var out: [String: String] = [:]
         for case let url as URL in walker where url.lastPathComponent.hasPrefix("local_") && url.pathExtension == "json" {
-            let modified = (try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate ?? .distantPast
+            let modified = (try? url.resourceValues(forKeys: resourceKeys))?.contentModificationDate ?? .distantPast
             if seen[url.path]?.modified != modified {
                 let obj = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
                 seen[url.path] = (modified, obj?["cliSessionId"] as? String, obj?["title"] as? String)

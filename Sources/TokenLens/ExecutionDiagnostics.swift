@@ -85,11 +85,7 @@ enum ExecutionDiagnostics {
                     }.padding(20).frame(width: 1060).environment(settings).environment(store)
                         .environment(\.colorScheme, dark ? .dark : .light).environment(\.motionDisabled, true)
                         .background(dark ? Color(hex: 0x141D2B) : Color(hex: 0xF7F9FC))
-                    let renderer = ImageRenderer(content: view); renderer.scale = 2
-                    if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                        try png.write(to: directory.appendingPathComponent(section + (dark ? ".dark.png" : ".light.png")))
-                    }
+                    try view.renderedPNG().write(to: directory.appendingPathComponent(section + (dark ? ".dark.png" : ".light.png")))
                 }
             }
             print("Execution synthetic fixtures rendered.")

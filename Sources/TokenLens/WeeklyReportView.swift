@@ -60,15 +60,10 @@ struct WeeklyReportSheet: View {
 
 enum ReportRenderer {
     @MainActor static func png(report: WeeklyReport, privacy: ReportPrivacy, dark: Bool) throws -> Data {
-        let renderer = ImageRenderer(content: WeeklyReportCard(presentation: ReportPresentation(report: report, privacy: privacy), dark: dark)
-            .environment(\.colorScheme, dark ? .dark : .light).environment(\.motionDisabled, true))
-        renderer.scale = 2
-        renderer.isOpaque = true
-        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-              let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        return data
+        let presentation = ReportPresentation(report: report, privacy: privacy)
+        return try WeeklyReportCard(presentation: presentation, dark: dark)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .renderedPNG(opaque: true)
     }
 }
 

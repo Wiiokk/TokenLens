@@ -10,9 +10,9 @@ struct QuotaHistoryView: View {
     @ViewState private var source = ""
     @ViewState private var window = ""
     @ViewState private var cursor: Date?
-    @ViewState private var end = Date.now
+    @ViewState private var interval = DateInterval()
 
-    private var interval: DateInterval {
+    private func range(endingAt end: Date) -> DateInterval {
         let start = Calendar.current.date(byAdding: .day, value: 1-days, to: Calendar.current.startOfDay(for: end))!
         return DateInterval(start: start, end: end)
     }
@@ -20,7 +20,7 @@ struct QuotaHistoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Label(provider.label + " 额度时间线", systemImage: "gauge.with.dots.needle.33percent").font(.title3.weight(.semibold))
+                Label((provider == .chatgpt ? "Codex" : provider.label) + " 额度时间线", systemImage: "gauge.with.dots.needle.33percent").font(.title3.weight(.semibold))
                 Spacer()
                 Picker("时间范围", selection: $days) {
                     Text("7 天").tag(7); Text("30 天").tag(30); Text("90 天").tag(90)
@@ -38,8 +38,11 @@ struct QuotaHistoryView: View {
         }
         .padding(20).frame(width: 716, height: 492)
         .task(id: "\(days)|\(store.analysisGeneration)|\(store.lastUpdated?.timeIntervalSince1970 ?? 0)|\(store.account.usage?.fetchedAt.timeIntervalSince1970 ?? 0)") {
-            let result = await store.quotaHistory(for: provider, interval: interval)
-            if !Task.isCancelled { history = result }
+            let range = range(endingAt: .now)
+            let result = await store.quotaHistory(for: provider, interval: range)
+            guard !Task.isCancelled else { return }
+            interval = range
+            history = result
         }
     }
 
@@ -113,7 +116,7 @@ struct QuotaHistoryView: View {
         } }
         .chartXScale(domain: domain).chartXSelection(value: $cursor)
         .frame(height: 63)
-        let day = cursor ?? selected?.date ?? end
+        let day = cursor ?? selected?.date ?? interval.end
         let activity = data.activity.first { Calendar.current.isDate($0.date, inSameDayAs: day) }
         let projects = activity?.projects.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(3)
         Text(day.formatted(.dateTime.month().day()) + " · " +

@@ -722,10 +722,6 @@ private struct ExecutionAgentsCard: View {
 private struct ExecutionToolsCard: View {
     let snapshot: ExecutionSnapshot
     @ViewState private var selectedActivityID: String?
-    private var slowest: [ExecutionActivity] {
-        snapshot.activities.filter { $0.kind != .model && $0.durationMs != nil }
-            .sorted { ($0.durationMs ?? 0) > ($1.durationMs ?? 0) }.prefix(12).map { $0 }
-    }
     private var maxDuration: Double { max(1, snapshot.tools.map(\.summedDurationMs).max() ?? 1) }
     private var nonzeroExits: Int { snapshot.tools.filter { $0.kind == .command }.reduce(0) { $0 + $1.nonzeroExits } }
     private var fileChanges: Int { snapshot.tools.reduce(0) { $0 + $1.fileChanges } }
@@ -743,8 +739,8 @@ private struct ExecutionToolsCard: View {
             }.fixedSize(horizontal: false, vertical: true)
             GlassCard(padding: 12, spacing: 8) {
                 CardHeader(title: "耗时较长的操作", subtitle: "最多列出 12 项；不显示原始命令、参数或文件路径", symbol: "clock", tag: "slow")
-                if slowest.isEmpty { EmptyHint(text: "当前范围没有已记录耗时的工具操作") }
-                ForEach(slowest) { activity in
+                if snapshot.slowestTools.isEmpty { EmptyHint(text: "当前范围没有已记录耗时的工具操作") }
+                ForEach(snapshot.slowestTools) { activity in
                     slowRow(activity)
                     Divider()
                 }
@@ -807,7 +803,8 @@ private enum ExecutionMatrixMetric: String, CaseIterable, Identifiable {
     }
     func samples(_ cell: ExecutionMatrixCell) -> Int {
         switch self {
-        case .tokens, .cost: cell.turns
+        case .tokens: cell.usageSamples
+        case .cost: cell.pricedSamples
         case .duration: cell.durationSamples
         case .firstToken: cell.firstTokenSamples
         }
@@ -874,33 +871,13 @@ private struct ExecutionMatrixCard: View {
             ForEach(efforts, id: \.self) { effort in matrixCell(model, effort: effort) }
         }
     }
-    private func usageSamples(_ cell: ExecutionMatrixCell) -> Int {
-        snapshot.turns.filter { $0.model == cell.model && $0.effort == cell.effort && $0.totals.requests > 0 }.count
-    }
-    private func priceCoverage(_ cell: ExecutionMatrixCell) -> (requests: Int, unpriced: Int, pricedTurns: Int) {
-        let turns = snapshot.turns.filter { $0.model == cell.model && $0.effort == cell.effort }
-        let requests = turns.reduce(0) { $0 + $1.totals.requests }
-        let unpriced = turns.reduce(0) { $0 + $1.totals.unpriced }
-        let pricedTurns = turns.filter { $0.totals.requests > $0.totals.unpriced }.count
-        return (requests, unpriced, pricedTurns)
-    }
-    private func cellSamples(_ cell: ExecutionMatrixCell) -> Int {
-        switch metric {
-        case .tokens: usageSamples(cell)
-        case .cost: priceCoverage(cell).pricedTurns
-        default: metric.samples(cell)
-        }
-    }
     private func cellText(_ cell: ExecutionMatrixCell) -> String {
-        if (metric == .tokens || metric == .cost) && usageSamples(cell) == 0 { return "—" }
-        if metric == .cost {
-            let coverage = priceCoverage(cell)
-            if coverage.requests > 0 && coverage.unpriced >= coverage.requests { return "未定价" }
-        }
+        if (metric == .tokens || metric == .cost) && cell.usageSamples == 0 { return "—" }
+        if metric == .cost && cell.entirelyUnpriced { return "未定价" }
         return metric.text(cell) + (cell.unpriced > 0 && metric == .cost ? "*" : "")
     }
     private func sampleText(_ cell: ExecutionMatrixCell) -> String {
-        "n=\(cellSamples(cell))" + (metric == .cost ? " 已定价" : "")
+        "n=\(metric.samples(cell))" + (metric == .cost ? " 已定价" : "")
     }
     @ViewBuilder private func matrixCell(_ model: String, effort: String) -> some View {
         if let cell = snapshot.matrix.first(where: { $0.model == model && $0.effort == effort }) {

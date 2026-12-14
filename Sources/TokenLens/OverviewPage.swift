@@ -21,7 +21,10 @@ struct OverviewPage: View {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                     providerPicker.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 6)
                     Section {
+                        // The live counters own the motion during Boost. Avoid replaying native
+                        // slides across every secondary metric on each ledger reconciliation.
                         dashboardRows(s, wide: wide, side: side)
+                            .environment(\.boostCounting, store.boost.enabled)
                     } header: {
                         if store.hasLoaded && (store.eventCount > 0 || store.boost.enabled) {
                             LiveStrip(goToBudget: { page = .budget }, openRecentRequest: openRecentRequest)
@@ -65,7 +68,7 @@ struct OverviewPage: View {
                 }
 
                 pair(wide: wide, side: side) {
-                    RequestTailCard(feed: Array(s.feed.prefix(9))) { page = .requests }
+                    RequestTailCard(feed: s.feed) { page = .requests }
                 } right: {
                     ContextCard(snapshot: s)
                 }
@@ -136,6 +139,27 @@ struct OverviewPage: View {
 
 // MARK: - Live strip
 
+/// Both surfaces prefer newly appended usage until the main ledger catches up.
+/// Only this local clock refreshes each second, independently of ledger scans.
+struct LiveReading {
+    let date: Date?
+    let model: String?
+    let ahead: Bool
+    let interval: TimeInterval
+
+    @MainActor init(last: FeedItem?, boost: BoostMonitor) {
+        let pending = boost.readout.latest
+        ahead = (pending?.date ?? .distantPast) > (last?.date ?? .distantPast)
+        date = ahead ? pending?.date : last?.date
+        model = ahead ? pending.map { Pricing.displayName($0.model) } : last?.model
+        interval = boost.enabled && !boost.conserving && (date?.timeIntervalSinceNow ?? -.infinity) > -3600 ? 1 : 10
+    }
+
+    func age(at now: Date) -> String {
+        date.map { LiveStrip.ago(now.timeIntervalSince($0), precise: interval == 1) } ?? "暂无请求"
+    }
+}
+
 struct LiveStrip: View {
     @Environment(\.pixelLength) private var pixel
     let goToBudget: () -> Void
@@ -152,7 +176,7 @@ struct LiveStrip: View {
         GlassCard(padding: 9, spacing: 0) {
             GeometryReader { bounds in
                 HStack(spacing: 0) {
-                    status(width: bounds.size.width >= 880 ? 201 : 154)
+                    status(width: bounds.size.width >= 880 ? 201 : 166)
                     segmentDivider
                     // Keep the status lamp, menu hit regions and pinned header at a constant height.
                     ZStack(alignment: .leading) {
@@ -187,13 +211,12 @@ struct LiveStrip: View {
 
     private func status(width statusWidth: CGFloat) -> some View {
         let p = store.pulse
-        return TimelineView(.periodic(from: p.last?.date ?? .now, by: 10)) { _ in
+        let reading = LiveReading(last: p.last, boost: store.boost)
+        let date = reading.date
+        let model = reading.model
+        return TimelineView(.periodic(from: date ?? .now, by: reading.interval)) { _ in
             let now = Date.now
-            let latest = store.boost.readout.latest
-            let ahead = (latest?.date ?? .distantPast) > (p.last?.date ?? .distantPast)
-            let date = ahead ? latest?.date : p.last?.date
-            let model = ahead ? latest.map { Pricing.displayName($0.model) } : p.last?.model
-            let age = date.map { now.timeIntervalSince($0) } ?? .infinity
+            let age = reading.age(at: now)
             let live = StatusDot.isLive(date, at: now)
             Button {
                 if let last = p.last { openRecentRequest(last) }
@@ -206,14 +229,19 @@ struct LiveStrip: View {
                             LiveStatusLabel(active: live, boosted: store.boost.enabled)
                             Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.secondary)
                         }
-                        Text(model.map { Self.ago(age) + " · " + $0 } ?? "暂无请求")
-                            .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        ViewThatFits(in: .horizontal) {
+                            if let model {
+                                Text(age + " · " + model).fixedSize()
+                                Text(age + " · " + Fmt.compactModelName(model)).fixedSize()
+                            }
+                            Text(age).fixedSize()
+                        }.font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.frame(width: statusWidth, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(p.last == nil)
                 .accessibilityLabel("实时用量，查看最近请求")
-                .accessibilityValue((live ? "活跃，" : "空闲，") + (model.map { Self.ago(age) + "，" + $0 } ?? "暂无请求"))
-                .help(ahead ? "最新请求正在同步，点击查看上一条已入账的请求" : (p.last.map { "在请求流中定位 " + $0.model + " 最近一次请求" } ?? "当前来源暂无请求"))
+                .accessibilityValue((live ? "活跃，" : "空闲，") + (model.map { age + "，" + $0 } ?? "暂无请求"))
+                .help(model.map { $0 + (reading.ahead ? " · 正在同步，点击查看上一条已入账的请求" : " · 点击在请求流中定位") } ?? "当前来源暂无请求")
         }
     }
 
@@ -268,9 +296,13 @@ struct LiveStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    static func ago(_ seconds: TimeInterval) -> String {
-        if !seconds.isFinite { return "—" }
-        let s = Int(seconds)
+    nonisolated static func ago(_ seconds: TimeInterval, precise: Bool = false) -> String {
+        guard seconds.isFinite, seconds < Double(Int.max) else { return "—" }
+        let s = Int(max(0, seconds))
+        if precise && s < 3600 {
+            if s < 60 { return "\(s) 秒前" }
+            return String(format: "%d分%02d秒前", s / 60, s % 60)
+        }
         if s < 10 { return "刚刚" }
         if s < 60 { return "\(s / 10 * 10) 秒前" }
         if s < 3600 { return "\(s / 60) 分钟前" }
@@ -300,10 +332,9 @@ private struct HeroNumbers: View {
                     Text(boosted ? "Token · 实时" : "Token").font(.mono(10)).foregroundStyle(.secondary)
                     ZStack(alignment: .leading) {
                         if boosted {
-                            RollingNumber(Fmt.exact(total), value: Double(total), liftDigits: true, counting: { Fmt.exact(Int($0.rounded())) })
+                            RollingNumber(Fmt.exact(total), value: Double(total), counting: { Fmt.exact(Int($0.rounded())) })
                                 .font(.mono(25, weight: .semibold)).minimumScaleFactor(0.55)
                                 .foregroundStyle(BoostStyle.tint)
-                                .environment(\.boostCounting, true)
                                 .transition(BoostStyle.change)
                         } else {
                             let (number, unit) = Fmt.compactParts(Double(total))
@@ -330,7 +361,6 @@ private struct HeroNumbers: View {
                                   counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) }).font(.mono(17, weight: .semibold))
                         .foregroundStyle(.primary).monospacedDigit().lineLimit(1)
                 }
-                .environment(\.boostCounting, boosted)
                 Spacer(minLength: 0)
             }
         }.frame(height: 53)
@@ -388,152 +418,6 @@ struct HeroCard: View {
         }
     }
 
-}
-
-/// The Claude subscription: the 5-hour and weekly limit windows, and what the usage would cost on the API.
-struct PlanCard: View {
-    let status: PlanStatus
-    var compact = false
-    @Environment(UsageStore.self) private var store
-    @ViewState private var connecting = false
-    @Environment(\.openSettings) private var openSettings
-    @ViewState private var calibrating = false
-
-    var body: some View {
-        GlassCard(padding: 14, spacing: 10) {
-            CardHeader(title: "Claude 套餐", subtitle: subtitle, symbol: "gauge.with.dots.needle.33percent", tag: "plan") {
-                HStack(spacing: 6) {
-                    if let at = status.officialAt {
-                        Text((status.officialFromDesktop ? "桌面快照 · " : "已核对 · ") + LiveStrip.ago(Date().timeIntervalSince(at)))
-                            .font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1)
-                        Button { Task { await store.account.refresh(manual: true) } } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .help("从 claude.ai 刷新")
-                    } else {
-                        Button("连接 claude.ai…") { connecting = true }
-                            .help("显示官方百分比，包括网页端和 App 里的对话")
-                        Button("校准…") { calibrating = true }
-                            .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: status) }
-                    }
-                    Button("设置…") {
-                        UserDefaults.standard.set(SettingsTab.general.rawValue, forKey: "settingsTab")
-                        openSettings()
-                    }
-                }
-                .buttonStyle(.glass).controlSize(.small)
-            }
-            let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                                 : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
-            layout {
-                window(title: "5 小时窗口", w: status.session, resetKnown: true,
-                       idle: "没有进行中的窗口，下一条消息开启新的 5 小时")
-                if !compact { Divider() }
-                window(title: "本周", w: status.week, resetKnown: status.weekResetKnown, idle: "本周还没有用量")
-                if !compact { Divider() }
-                valueColumn
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Text(footnote).font(.mono(10)).foregroundStyle(accountProblem ? AnyShapeStyle(Palette.warning) : AnyShapeStyle(.secondary))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .sheet(isPresented: $connecting) { ConnectClaudeSheet() }
-    }
-
-    private var accountProblem: Bool {
-        switch store.account.status {
-        case .needsLogin, .failed: true
-        default: false
-        }
-    }
-
-    private var footnote: String {
-        switch store.account.status {
-        case .needsLogin: return "claude.ai 登录已过期，现在显示的是本机估算，不含网页端与 App 的对话。点「连接 claude.ai」重新登录。"
-        case .failed(let why): return "\(why)，现在显示的是本机估算，不含网页端与 App 的对话。"
-        default: break
-        }
-        if status.officialFromDesktop {
-            return "标为「官方」的百分比来自 Claude 桌面端快照；其余窗口仍为本机估算。桌面快照没有重置时间，连接 claude.ai 可核对。"
-        }
-        if status.officialAt != nil {
-            var parts = ["标为「官方」的窗口来自 claude.ai；未返回有效读数的窗口仍标明估算来源。费用与 Token 只统计 Claude Code，对话用量见「数据源」。"]
-            if let o = status.opusWeek { parts.append("Opus 周限额 " + Fmt.percent(o, digits: 0) + "。") }
-            if let s = status.sonnetWeek { parts.append("Sonnet 周限额 " + Fmt.percent(s, digits: 0) + "。") }
-            return parts.joined()
-        }
-        return "现在是本机估算：网页端和 App 里的对话也占限额，但只存在 Anthropic 的服务器上。点「连接 claude.ai」显示官方数字，或点「校准」手动填入 /usage 显示的百分比。"
-    }
-
-    private var subtitle: String {
-        status.plan.label + (status.detected ? "（自动检测）" : "") + " · 月费 " + Fmt.money(status.monthlyPrice, digits: 0)
-    }
-
-    /// Same layout for every column: title and reset, big figure with its basis, meter, one line of detail.
-    private func column<Meter: View>(title: String, trailing: String?, big: String, basis: String,
-                                     @ViewBuilder meter: () -> Meter, left: String, right: String?) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(title).font(.mono(11, weight: .semibold)).lineLimit(1)
-                Spacer(minLength: 6)
-                if let trailing {
-                    Text(trailing).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-                }
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                RollingNumber(big).font(.mono(26, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                Text(basis).font(.mono(10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            meter().frame(height: 6)
-            HStack(spacing: 6) {
-                Text(left).lineLimit(1).minimumScaleFactor(0.75)
-                Spacer(minLength: 4)
-                if let right { Text(right).lineLimit(1).fixedSize() }
-            }
-            .font(.mono(10.5).monospacedDigit()).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func window(title: String, w: PlanWindow?, resetKnown: Bool, idle: String) -> some View {
-        let share = w?.share
-        let reset: String? = if let end = w?.end, resetKnown { "重置 " + Self.resetText(end) } else if w != nil { "近 7 天" } else { nil }
-        let basis: String = if let w {
-            if w.source == .official {
-                status.officialFromDesktop ? "官方快照 · 重置估算" : "官方 · 含网页/App"
-            } else {
-                share == nil ? "未校准" : w.source.label
-            }
-        } else {
-            "未开始"
-        }
-        let detail = w.map { Fmt.money($0.cost) + " · " + Fmt.tokens($0.tokens) + " tok · \($0.requests) 次" } ?? idle
-        let remaining = w?.end.map { "剩 " + Fmt.shortDuration(max(0, $0.timeIntervalSinceNow)) }
-        return column(title: title, trailing: reset, big: share.map { Fmt.percent(min($0, 9.99), digits: 0) } ?? "—",
-                      basis: basis, meter: {
-            if let share {
-                MeterBar(fraction: min(1, share), color: share >= 0.9 ? Palette.critical : (share >= 0.7 ? Palette.warning : Palette.accent))
-            } else {
-                MeterBar(fraction: 0, color: Palette.accent)
-            }
-        }, left: detail, right: remaining)
-    }
-
-    private var valueColumn: some View {
-        column(title: "API 等价金额对比", trailing: Fmt.span(status.period),
-               big: status.monthlyPrice > 0 ? String(format: status.multiple >= 1 ? "%.1f×" : "%.2f×", status.multiple) : "—",
-               basis: "订阅费",
-               meter: { MeterBar(fraction: min(1, status.multiple / 30), color: Palette.series(4)) },
-               left: "API 等价 " + Fmt.money(status.periodValue)
-                   + (status.lastHit.map { " · 触顶 " + Fmt.stamp($0.date) } ?? ""),
-               right: "月费 " + Fmt.money(status.monthlyPrice, digits: 0))
-            .frame(maxWidth: compact ? .infinity : 240)
-    }
-
-    static func resetText(_ d: Date) -> String {
-        Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
-            : d.formatted(.dateTime.month(.defaultDigits).day().weekday(.abbreviated).hour().minute())
-    }
 }
 
 /// Enter the percentages Claude shows; the current windows' usage then gives the size of each limit.
@@ -734,7 +618,7 @@ struct ModelMixCard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Swatch(color: m.color, size: 7)
-                            Text(m.name).font(.mono(11.5, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(m.name)
+                            FittingModelName(name: m.name).font(.mono(11.5, weight: .semibold))
                             if snapshot.vendors.count > 1 { TagLabel(text: m.vendor.label) }
                             Spacer(minLength: 2)
                             RollingNumber(Fmt.tokens(m.tokens), value: Double(m.tokens)).font(.mono(11.5, weight: .semibold)).monospacedDigit()
@@ -776,7 +660,7 @@ struct RequestTailCard: View {
                             Text(RequestsPage.stamp(r.date).suffix(8)).foregroundStyle(.secondary)
                             HStack(spacing: 4) {
                                 Circle().fill(r.vendor.color).frame(width: 5, height: 5)
-                                Text(r.model).lineLimit(1)
+                                FittingModelName(name: r.model)
                                 if r.kind.isHidden { KindTag(kind: r.kind) }
                             }
                             RollingNumber(Fmt.tokens(r.prompt), value: Double(r.prompt)).gridColumnAlignment(.trailing)

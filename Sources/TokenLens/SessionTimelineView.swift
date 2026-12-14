@@ -24,6 +24,17 @@ struct TimelinePlotRows: Sendable {
         let upper = rows.partitioningIndex { $0.event.date > domain.upperBound }
         return SessionTimeline.sampled(Array(rows[lower..<upper]))
     }
+
+    func nearest(to date: Date) -> AnalysisRecord? {
+        let index = rows.partitioningIndex { $0.event.date >= date }
+        guard index > 0 else { return rows.first }
+        let before = rows[index - 1].event.date
+        if index < rows.count, rows[index].event.date.timeIntervalSince(date) < date.timeIntervalSince(before) {
+            return rows[index]
+        }
+        // Match the first record on ties, including duplicated timestamps.
+        return rows[rows.partitioningIndex { $0.event.date >= before }]
+    }
 }
 
 struct SessionTimelineView: View {
@@ -295,7 +306,7 @@ struct SessionTimelineView: View {
                         guard let start = dragStart, let end = dragEnd else { return }
                         if let range = TimelineViewport.selection(start: start, end: end, dragWidth: drag.translation.width) {
                             zoom = range
-                        } else if let nearest = requests.min(by: { abs($0.event.date.timeIntervalSince(end)) < abs($1.event.date.timeIntervalSince(end)) }) {
+                        } else if let nearest = prepared.nearest(to: end) {
                             selectedID = nearest.id
                         }
                     })
@@ -339,7 +350,7 @@ struct SessionTimelineView: View {
     private var eventLegend: some View {
         let switches = prepared.switches
         return ScrollView(.horizontal) {
-            HStack(spacing: 12) {
+            LazyHStack(spacing: 12) {
                 ForEach(timeline.compactions) { c in
                     Text("压缩 " + c.date.formatted(.dateTime.month().day().hour().minute()) + " · "
                          + (c.preTokens > 0 ? Fmt.tokens(c.preTokens) : "未知") + " → "

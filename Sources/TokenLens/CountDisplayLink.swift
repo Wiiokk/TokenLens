@@ -54,12 +54,17 @@ struct CountDisplayLink: NSViewRepresentable {
         }
 
         @objc private func tick(_ driver: CADisplayLink) {
-            if frameHandler?(driver.targetTimestamp) != true { stop() }
+            guard driver === link else { return }
+            if frameHandler?(driver.targetTimestamp) != true {
+                frameHandler = nil
+                stop()
+            }
         }
 
         func stop() {
-            link?.invalidate()
+            guard let driver = link else { return }
             link = nil
+            driver.invalidate()
             NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
         }
     }

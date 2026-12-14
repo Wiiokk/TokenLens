@@ -198,35 +198,6 @@ extension CardHeader where Accessory == EmptyView {
     }
 }
 
-/// Compact stat tile: label, value, caption. Identity comes from the mark beside the label.
-struct StatTile: View {
-    let label: String
-    let value: String
-    let numeric: Double
-    var caption: String? = nil
-    var color: Color? = nil
-    var symbol: String? = nil
-
-    var body: some View {
-        GlassCard(padding: 12, spacing: 4) {
-            HStack(spacing: 6) {
-                if let color { Swatch(color: color, size: 7) }
-                if let symbol {
-                    Image(systemName: symbol).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
-                }
-                Text(label).font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            RollingNumber(value, value: numeric)
-                .font(.mono(19, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            if let caption {
-                Text(caption).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
-            }
-        }
-    }
-}
-
 /// One `key ........ value  note` line of a console-style readout.
 struct ReadoutRow: View {
     let key: String
@@ -651,5 +622,17 @@ struct FlowLayout: Layout {
         }
         if !current.items.isEmpty { rows.append(current) }
         return rows
+    }
+}
+
+/// Keep the model family and variant together. Custom names still expose their full text.
+struct FittingModelName: View {
+    let name: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(name).fixedSize()
+            Text(Fmt.compactModelName(name)).minimumScaleFactor(0.86)
+        }.lineLimit(1).help(name).accessibilityLabel(name)
     }
 }

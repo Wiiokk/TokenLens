@@ -18,8 +18,9 @@ enum AntigravityFiles {
     static func records(in product: URL) -> [(URL, Date, Int)] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        let resourceKeys = Set(keys)
         func record(_ url: URL) -> (URL, Date, Int)? {
-            guard let info = try? url.resourceValues(forKeys: Set(keys)), info.isRegularFile == true,
+            guard let info = try? url.resourceValues(forKeys: resourceKeys), info.isRegularFile == true,
                   info.isSymbolicLink != true, let size = info.fileSize, let date = info.contentModificationDate else { return nil }
             return (url, date, size)
         }

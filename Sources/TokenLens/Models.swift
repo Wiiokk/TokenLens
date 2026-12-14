@@ -611,6 +611,29 @@ enum Fmt {
     nonisolated(unsafe) static var currency: Currency = .cny
     nonisolated(unsafe) static var units: UnitStyle = .chinese
 
+    /// A narrow-column alternative to an already formatted model name.
+    /// Keep versions and variant tokens intact. Raw IDs, sorting and pricing
+    /// always use the original strings.
+    static func compactModelName(_ displayName: String) -> String {
+        let prefix: String
+        let short: String
+        if displayName.hasPrefix("GPT-") { (prefix, short) = ("GPT-", "GPT") }
+        else if displayName.hasPrefix("Gemini ") { (prefix, short) = ("Gemini ", "Gem") }
+        else if displayName.hasPrefix("DeepSeek ") { (prefix, short) = ("DeepSeek ", "DS ") }
+        else if displayName.hasPrefix("Claude ") { (prefix, short) = ("Claude ", "") }
+        else { return displayName }
+        let parts = displayName.dropFirst(prefix.count).split(separator: " ").map { part -> String in
+            switch part {
+            case "Preview": "Prev"
+            case "Flash": "Fl"
+            case "Codex": "Cdx"
+            case "Thinking": "Think"
+            default: String(part)
+            }
+        }
+        return parts.isEmpty ? displayName : short + parts.joined(separator: " ")
+    }
+
     /// Splits a value into a number and a magnitude unit: (5.78, "亿").
     static func compactParts(_ v: Double) -> (String, String) {
         let a = abs(v)

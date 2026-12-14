@@ -57,7 +57,8 @@ struct RequestTable: NSViewRepresentable {
         let currency: Currency
     }
 
-    struct Field {
+    struct Field: NativeTableField {
+        var sortable: Bool { true }
         let id: String, title: String
         let minimum: CGFloat, width: CGFloat
         let comparator: KeyPathComparator<FeedItem>
@@ -109,39 +110,21 @@ struct RequestTable: NSViewRepresentable {
     }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
-        let defaults: UserDefaults
-        private weak var table: NSTableView?
+        private let columns: NativeTableColumns
         private var rows: [FeedItem] = []
         private var style: Style?
         private var syncing = false
-        private let layoutKey = "requests.table.layout.v1"
         var setSelection: ((String?) -> Void)?
         var setOrder: (([KeyPathComparator<FeedItem>]) -> Void)?
         var fileForSession: ((String) -> String?)?
 
-        init(defaults: UserDefaults) { self.defaults = defaults }
+        init(defaults: UserDefaults) {
+            columns = NativeTableColumns(defaults: defaults, key: "requests.table.layout.v1")
+        }
 
         func install(_ table: RowsView) {
-            let saved = defaults.data(forKey: layoutKey).flatMap { try? JSONDecoder().decode([NativeTableColumnState].self, from: $0) }
-                ?? NativeTableColumnState.legacy(FeedItem.self, from: defaults, keys: ["columns.requests.v2"],
-                                                 fields: Field.all.map { ($0.id, $0.hidden) })
-            let order = saved.compactMap { Field.byID[$0.id] } + Field.all.filter { f in !saved.contains { $0.id == f.id } }
-            let menu = NSMenu()
-            for field in order {
-                let column = NSTableColumn(identifier: .init(field.id))
-                let state = saved.first { $0.id == field.id }
-                column.title = field.title
-                column.minWidth = field.minimum
-                column.width = max(column.minWidth, state?.width ?? field.width)
-                column.isHidden = state?.hidden ?? field.hidden
-                column.sortDescriptorPrototype = NSSortDescriptor(key: field.id, ascending: true)
-                table.addTableColumn(column)
-                let item = menu.addItem(withTitle: field.title, action: #selector(toggleColumn), keyEquivalent: "")
-                item.target = self; item.representedObject = column; item.state = column.isHidden ? .off : .on
-            }
-            table.headerView?.menu = menu
+            columns.install(in: table, fields: Field.all, row: FeedItem.self, legacyKeys: ["columns.requests.v2"])
             table.rowMenu = { [weak self] row in self?.menu(forRow: row) }
-            self.table = table
             table.delegate = self
             table.dataSource = self
         }
@@ -186,7 +169,7 @@ struct RequestTable: NSViewRepresentable {
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
         func tableViewSelectionDidChange(_ note: Notification) {
-            guard !syncing, let index = table?.selectedRow else { return }
+            guard !syncing, let index = columns.table?.selectedRow else { return }
             setSelection?(rows.indices.contains(index) ? rows[index].id : nil)
         }
 
@@ -243,21 +226,8 @@ struct RequestTable: NSViewRepresentable {
             if let path = sender.representedObject as? String { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
         }
 
-        @objc private func toggleColumn(_ sender: NSMenuItem) {
-            guard let column = sender.representedObject as? NSTableColumn, let table,
-                  column.isHidden || table.tableColumns.filter({ !$0.isHidden }).count > 1 else { return }
-            column.isHidden.toggle()
-            sender.state = column.isHidden ? .off : .on
-            save()
-        }
-
-        func tableViewColumnDidMove(_ notification: Notification) { save() }
-        func tableViewColumnDidResize(_ notification: Notification) { save() }
-        private func save() {
-            guard let table else { return }
-            let layout = table.tableColumns.map { NativeTableColumnState(id: $0.identifier.rawValue, width: $0.width, hidden: $0.isHidden) }
-            if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: layoutKey) }
-        }
+        func tableViewColumnDidMove(_ notification: Notification) { columns.save() }
+        func tableViewColumnDidResize(_ notification: Notification) { columns.save() }
     }
 }
 

@@ -4,6 +4,17 @@ import Testing
 @testable import TokenLens
 
 struct ModelTableTests {
+    @Test func narrowModelLabelsKeepVersionsAndVariantsDistinct() {
+        let names = ["GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.1 Sol", "GPT-6.1 Terra",
+                     "Gemini 3.1 Flash", "Gemini 3.1 Flash Lite", "Gemini 3.1 Pro Preview",
+                     "DeepSeek V4 Pro", "DeepSeek V4 Flash", "Codex 自动审查"]
+        let labels = names.map(Fmt.compactModelName)
+        #expect(Set(labels).count == names.count)
+        #expect(labels[0].contains("6.2") && labels[0].hasSuffix("Astra"))
+        #expect(labels[5].hasSuffix("Lite"))
+        #expect(Fmt.compactModelName("experimental-Q7-special") == "experimental-Q7-special")
+    }
+
     @MainActor @Test func nativeModelTablePreservesValuesSortAndColumnPreferences() throws {
         let _ = NSApplication.shared
         let key = "local.tokenlens.tests.model-table." + UUID().uuidString
