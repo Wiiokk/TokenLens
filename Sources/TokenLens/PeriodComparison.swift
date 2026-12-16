@@ -224,7 +224,7 @@ struct PeriodComparisonSheet: View {
                     entry("Token", Fmt.tokens(x.total), Fmt.tokens(y.total), signed(y.total - x.total))
                     entry(tr("请求"), Fmt.exact(x.requests), Fmt.exact(y.requests), signed(y.requests - x.requests))
                     entry(tr("缓存命中率"), hitRate(x), hitRate(y),
-                          hasInput(x) && hasInput(y) ? String(format: tr("%+.1f 个百分点"), (y.hitRate - x.hitRate) * 100) : "—")
+                          hasInput(x) && hasInput(y) ? String(format: tr("%+.1f 个百分点"), locale: AppLanguage.displayLocale, (y.hitRate - x.hitRate) * 100) : "—")
                     entry(tr("API 等价"), Fmt.coveredMoney(x), Fmt.coveredMoney(y),
                           x.unpriced + y.unpriced > 0 ? tr("价格不全") : (y.cost >= x.cost ? "+" : "−") + Fmt.money(abs(y.cost - x.cost)))
                 }.font(.body.monospacedDigit())

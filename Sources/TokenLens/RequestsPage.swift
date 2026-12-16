@@ -338,7 +338,7 @@ struct RequestInspector: View {
                 if let mode = e?.mode, mode != .unknown {
                     section(tr("运行模式")) {
                         if let effort = mode.effort { row(tr("推理强度"), RequestMode.effortLabel(effort)) }
-                        if let thinking = mode.thinking { row(tr("思考"), thinking == "disabled" ? tr("关闭") : thinking == "adaptive" ? tr("自适应") : tr("开启")) }
+                        if let thinking = mode.thinking { row(tr("思考"), thinking == "disabled" ? tr("未启用") : thinking == "adaptive" ? tr("自适应") : tr("开启")) }
                         if let ms = mode.thinkingMs { row(tr("思考耗时"), "\(ms) ms") }
                         if let speed = mode.speed { row(tr("响应档位"), RequestMode.speedLabel(speed)) }
                         if let requested = mode.requestedSpeed { row(tr("请求档位"), RequestMode.speedLabel(requested)) }

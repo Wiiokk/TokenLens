@@ -397,7 +397,7 @@ struct WindowRecoveryMarks: Sendable {
             windows.compactMapValues { series in
                 guard !series.replenishmentObservations.isEmpty, let changes = series.replenishment,
                       let point = series.points.first else { return nil }
-                let cards = data.resetCards.flatMap { point.poolID == "codex" && $0.scope == point.scope ? $0.history : nil }
+                let cards = data.resetCards.flatMap { CodexQuota.supportsCodexWork(point.poolID) && $0.scope == point.scope ? $0.history : nil }
                 var marks = Self()
                 for event in changes.events {
                     if Task.isCancelled { return nil }

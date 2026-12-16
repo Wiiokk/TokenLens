@@ -13,6 +13,9 @@ struct HomeAllowanceCard: View {
     @ViewState private var calibrating = false
 
     private var isChatGPT: Bool { settings.homeProvider == .chatgpt }
+    private var checkingAccount: Bool {
+        isChatGPT && settings.codexEnabled && (store.verifyingCodexAccount || store.codexSwitchUnconfirmed)
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -20,15 +23,19 @@ struct HomeAllowanceCard: View {
                 AllowanceLayout {
                     identity(now: context.date)
                 } rows: {
-                    quotaRows(now: context.date)
+                    if checkingAccount {
+                        CodexAccountStatus()
+                    } else {
+                        quotaRows(now: context.date)
+                    }
                 } controls: {
                     controls
                 }
-                if isChatGPT, let issue = store.accountLimitError {
+                if isChatGPT, !store.verifyingCodexAccount, let issue = store.accountLimitError {
                     Label(issue, systemImage: "exclamationmark.circle")
                         .font(.mono(10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if expanded {
+                if expanded && !checkingAccount {
                     Divider().opacity(0.5)
                     details
                 }
@@ -38,9 +45,11 @@ struct HomeAllowanceCard: View {
         .lensSheet(isPresented: $showHistory) { QuotaHistoryView(provider: settings.homeProvider) }
         .lensSheet(isPresented: $connecting) { ConnectClaudeSheet() }
         .popover(isPresented: $calibrating, arrowEdge: .bottom) { CalibrationPopover(status: store.plan) }
+        .onChange(of: checkingAccount) { if checkingAccount { showHistory = false } }
     }
 
     private var allowanceTitle: String {
+        guard !checkingAccount else { return tr("OpenAI 额度") }
         let reports = store.reportedQuotas
         return reports.count == 1 ? reports[0].title : tr("OpenAI 额度")
     }
@@ -52,7 +61,12 @@ struct HomeAllowanceCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(isChatGPT ? allowanceTitle : tr("Claude 套餐")).font(.mono(11, weight: .semibold))
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Text(sourceNote(now: now)).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1)
+                if isChatGPT && settings.codexEnabled {
+                    CodexAccountButton(now: now)
+                        .help(checkingAccount ? tr("查看本机账户记录") : sourceNote(now: now))
+                } else {
+                    Text(sourceNote(now: now)).font(.mono(9)).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
         }
     }
@@ -61,10 +75,12 @@ struct HomeAllowanceCard: View {
         HStack(spacing: 11) {
             Button { showHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
                 .buttonStyle(.plain).help(tr("查看额度时间线")).accessibilityLabel(tr("额度时间线"))
+                .disabled(checkingAccount)
             Button { expanded.toggle() } label: {
                 Label(expanded ? tr("收起") : tr("详情"), systemImage: expanded ? "chevron.up" : "chevron.down")
             }.font(.mono(10)).buttonStyle(.plain)
                 .accessibilityLabel(expanded ? tr("收起额度详情") : tr("展开额度详情"))
+                .disabled(checkingAccount)
             Button {
                 Task {
                     if isChatGPT { await store.refreshAccountLimits() }
@@ -77,7 +93,7 @@ struct HomeAllowanceCard: View {
                 }.frame(width: 15, height: 15)
             }
             .buttonStyle(.plain)
-            .disabled(isChatGPT ? store.readingAccountLimits || !settings.codexEnabled || store.isDemo : store.isLoading)
+            .disabled(isChatGPT ? store.readingAccountLimits || store.verifyingCodexAccount || !settings.codexEnabled || store.isDemo : store.isLoading)
             .help(isChatGPT ? tr("通过 Codex 读取当前账户额度") : tr("刷新本机记录"))
             .accessibilityLabel(isChatGPT ? tr("刷新账户额度") : tr("刷新额度记录"))
         }.fixedSize()
@@ -97,7 +113,8 @@ struct HomeAllowanceCard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(expanded ? reports : Array(reports.prefix(1))) { report in
                         if reports.count > 1 {
-                            Text(expanded ? report.label + " · " + report.note(at: now) : report.label).font(.mono(10)).foregroundStyle(.secondary)
+                            let label = report.isShared ? report.title : report.label
+                            Text(expanded ? label + " · " + report.note(at: now) : label).font(.mono(10)).foregroundStyle(.secondary)
                         }
                         let windows = report.snapshot.windows
                         if windows.isEmpty {
@@ -114,6 +131,7 @@ struct HomeAllowanceCard: View {
                         }
                     }
                 }
+                .id(store.currentCodexCard?.id)
             } else {
                 emptyState(settings.codexEnabled ? (store.currentAccountLimits == nil ? tr("暂无快照，可刷新账户额度") : tr("账户未返回额度池")) : tr("Codex 数据源已关闭"))
             }
@@ -219,8 +237,8 @@ struct HomeAllowanceCard: View {
                 let plan = store.reportedQuotas.first?.snapshot.planLabel ?? tr("套餐未识别")
                 let reports = store.reportedQuotas
                 let date = reports.map(\.snapshot.observedAt).max() ?? store.currentAccountLimits?.observedAt
-                let account = store.currentAccountLimits?.accountKey ?? reports.first?.snapshot.accountKey
-                Text(plan + (account.map { tr(" · 账户 ") + String($0.prefix(6)) } ?? "") + (date.map { tr(" · 读取于 ") + $0.formatted(date: .abbreviated, time: .standard) } ?? ""))
+                let account = store.currentCodexCard?.name
+                Text(plan + (account.map { " · " + $0 } ?? "") + (date.map { tr(" · 读取于 ") + $0.formatted(date: .abbreviated, time: .standard) } ?? ""))
                     .font(.mono(10.5, weight: .medium)).foregroundStyle(.secondary)
             } else if store.plan.active {
                 if let usage = store.account.usage, store.plan.opusWeek != nil || store.plan.sonnetWeek != nil {

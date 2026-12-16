@@ -111,9 +111,9 @@ struct QuotaPaceLine: View {
                 let duration = Fmt.duration(seconds)
                 return tr("约 ") + duration + (duration.hasSuffix(tr("分")) ? tr("钟后用尽") : tr("后用尽"))
             case .throughReset(let remaining):
-                let percent = remaining > 0 && remaining < 0.1 ? "<0.1%" :
-                    remaining < 100 && remaining > 99.9 ? ">99.9%" :
-                    remaining.formatted(.number.precision(.fractionLength(0...1))) + "%"
+                let percent = remaining > 0 && remaining < 0.1 ? "<" + Fmt.percent(0.001) :
+                    remaining < 100 && remaining > 99.9 ? ">" + Fmt.percent(0.999) :
+                    remaining.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(0...1))) + "%"
                 return (short ? "↻ " : tr("重置前预计余 ")) + percent
             }
         }
@@ -263,7 +263,7 @@ struct QuotaPaceLine: View {
                             badge.id(comparison?.direction).transition(.opacity)
                         }
                     }
-                    .frame(width: comparison == nil ? nil : (AppLanguage.current == .english ? 56 : 42))
+                    .frame(width: comparison == nil ? nil : Self.badgeWidth)
                     .animation(animated ? .easeInOut(duration: QuotaPaceBars.colorDuration) : nil, value: comparison?.direction)
                 }
                 .quotaSamplingTransition(active: comparison == nil)
@@ -309,6 +309,13 @@ struct QuotaPaceLine: View {
         }
     }
 
+    // Reserve the widest translation once so direction changes never shift the ETA.
+    private static let badgeWidth: CGFloat = {
+        let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        let widths = [tr("加快"), tr("平稳"), tr("放缓")].map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+        return max(42, ceil(widths.max() ?? 0) + 22)
+    }()
+
     private var badge: some View {
         HStack(spacing: 2) {
             Image(systemName: direction.icon).font(.system(size: 9, weight: .bold)).frame(width: 10)
@@ -321,9 +328,9 @@ struct QuotaPaceLine: View {
     }
 
     private func amount(_ value: Double) -> String {
-        if local { return value.formatted(.number.precision(.fractionLength(0))) + " Token" }
+        if local { return value.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(0))) + " Token" }
         if value > 0 && value < 0.005 { return tr("<0.01 个百分点") }
-        return value.formatted(.number.precision(.fractionLength(0...2))) + tr(" 个百分点")
+        return value.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(0...2))) + tr(" 个百分点")
     }
 
     private func delta(_ comparison: QuotaPaceComparison) -> String {

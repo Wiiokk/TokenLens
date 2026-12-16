@@ -72,7 +72,7 @@ struct CodexQuotaLog: Sendable {
 
     /// Without a direct identity, prefer the most recent general pool in this directory.
     private var logAnchor: CodexQuota? {
-        let general = accounts.values.compactMap { $0["codex"] }
+        let general = latestSamples.filter(\.supportsCodexWork)
         return CodexQuota.latest(general) ?? CodexQuota.latest(accounts.values.flatMap { $0.values })
     }
 
@@ -83,6 +83,10 @@ struct CodexQuotaLog: Sendable {
             let logs = accounts[account] ?? [:]
             var reports = direct.buckets
             for (pool, snapshot) in logs.sorted(by: { $0.key < $1.key }) where snapshot.observedAt > direct.observedAt {
+                // Do not manufacture a second meter from an old-format log once
+                // an account read has explicitly identified the sole shared pool.
+                if pool == "codex", reports.contains(where: { $0.id == "shared" }),
+                   !direct.buckets.contains(where: { $0.id == "codex" }) { continue }
                 if let index = reports.firstIndex(where: { $0.id == pool }) {
                     guard !snapshot.isOlderWeek(than: reports[index].snapshot) else { continue }
                     reports[index] = ReportedQuota(id: pool, label: reports[index].label, snapshot: snapshot)

@@ -285,12 +285,16 @@ struct SourceCard: View {
             }
             if source.client == .codex, source.enabled {
                 CodexPermissionSetupRow(settings: store.settings)
-                if store.reportedQuotas.isEmpty {
+                if store.verifyingCodexAccount || store.codexSwitchUnconfirmed {
+                    CodexAccountStatus(showsRetry: true)
+                } else if store.reportedQuotas.isEmpty {
                     Text(tr("额度快照暂无，使用 Codex 后自动读取")).font(.mono(10.5)).foregroundStyle(.secondary)
-                }
-                ForEach(store.reportedQuotas) { report in
-                    Text(report.id + " · " + report.snapshot.planLabel + " · " + report.note(at: .now))
-                        .font(.mono(10.5)).foregroundStyle(.secondary)
+                } else {
+                    CodexAccountButton(now: .now)
+                    ForEach(store.reportedQuotas) { report in
+                        Text(report.title + " · " + report.snapshot.planLabel + " · " + report.note(at: .now))
+                            .font(.mono(10.5)).foregroundStyle(.secondary)
+                    }
                 }
             }
             if source.enabled && !source.locations.isEmpty {

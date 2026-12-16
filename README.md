@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>简体中文</strong>　·　<a href="./README.en.md">English</a>　·　<a href="./README.ko.md">한국어</a>
+  <strong>简体中文</strong> · <a href="./README.en.md">English</a> · <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.ja.md">日本語</a> · <a href="./docs/guide.es.md">Español</a> · <a href="./docs/guide.fr.md">Français</a> · <a href="./docs/guide.de.md">Deutsch</a> · <a href="./docs/guide.pt-BR.md">Português (Brasil)</a>
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@
 2. 打开「数据源」，检查最近使用的客户端是否有可读记录。查看本地用量无需填写 API Key。
 3. 在控制台选择服务和日期。按 **⌘⇧M** 打开菜单栏面板，按 **⌘2** 查看请求流。快捷键在应用内生效。
 
-界面默认跟随系统语言。可在「设置 → 通用 → 语言 → 界面语言」选择简体中文、英语或韩语，重新启动后生效。安装包和应用内更新均无需 GitHub 登录。
+界面默认跟随系统语言。可在「设置 → 通用 → 语言 → 界面语言」选择简体中文、英语、韩语、日语、西班牙语、法语、德语或巴西葡萄牙语（构建 66 起），重新启动后生效。安装包和应用内更新均无需 GitHub 登录。
 
 [连接客户端与查看额度](./docs/guide.zh-CN.md#sources) · [排查缺失记录](./docs/guide.zh-CN.md#troubleshooting) · [更新与验证](./docs/guide.zh-CN.md#updates)
 

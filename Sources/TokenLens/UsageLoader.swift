@@ -1419,7 +1419,7 @@ enum CodexParser {
                case let .reading(quota, receipts)? = owner.observation(limits, info: payload["info"] as? [String: Any], at: date) {
                 out.quotaHistory.append(quota)
                 out.quotaWork.record(receipts)
-                if quota.pool == .codex, st.quota.map({ $0.observedAt <= date }) ?? true { st.quota = quota }
+                if quota.supportsCodexWork, st.quota.map({ $0.observedAt <= date }) ?? true { st.quota = quota }
             }
 
             if type == "token_usage_record" {

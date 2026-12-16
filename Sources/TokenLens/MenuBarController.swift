@@ -45,6 +45,7 @@ final class MenuBarController: NSObject {
             self?.navigate { openSession(destination) }
         }, screen: { [weak self] in self?.item.button?.window?.screen ?? NSScreen.main })
         .environment(store).environment(settings).environment(\.motionDisabled, motionDisabled)
+        .environment(\.locale, AppLanguage.current.locale)
         .onExitCommand { [weak self] in self?.popover.performClose(nil) }
         let host = NSHostingController(rootView: content)
         popover.contentViewController = host

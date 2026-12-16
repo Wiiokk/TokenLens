@@ -236,7 +236,7 @@ struct WeeklyReport: Sendable {
         if !hasPrevious { return tr("上一时段暂无记录") }
         guard previous.total > 0 else { return totals.total > 0 ? tr("新增用量") : tr("与上一时段持平") }
         let delta = Double(totals.total - previous.total) / Double(previous.total) * 100
-        return String(format: tr("较上一等长时段 %@%.1f%%"), delta >= 0 ? "+" : "", delta)
+        return String(format: tr("较上一等长时段 %@%.1f%%"), locale: AppLanguage.displayLocale, delta >= 0 ? "+" : "", delta)
     }
 
     static func build(events: [UsageEvent], costs: [LedgerCharge], metas: [String: SessionMeta],

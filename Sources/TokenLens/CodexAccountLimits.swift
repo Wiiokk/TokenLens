@@ -66,7 +66,10 @@ struct CodexAccountLimits: Sendable, Codable, Equatable {
         var rows = result["rateLimitsByLimitId"] as? [String: Any] ?? [:]
         if let legacy {
             let key = legacy["limitId"] as? String ?? "codex"
-            if rows.isEmpty || (legacy["limitId"] is String && rows[key] == nil) { rows[key] = legacy }
+            // The legacy field can mirror the shared pool under the old Codex ID.
+            // An explicit pair in the authoritative map still represents two streams.
+            let sharedProjection = key == "codex" && rows["shared"] is [String: Any]
+            if rows.isEmpty || (!sharedProjection && legacy["limitId"] is String && rows[key] == nil) { rows[key] = legacy }
         }
         guard !rows.isEmpty || result["rateLimitsByLimitId"] is [String: Any] else { throw LimitReadError.invalid }
         let primary = legacy?["limitId"] as? String ?? "codex"

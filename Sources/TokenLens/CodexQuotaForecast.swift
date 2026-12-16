@@ -7,6 +7,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         let date: Date
         let used: Double
         var direct = false
+        var roundingAllowance: Double { used.rounded() == used ? 0.5 : 0.05 }
 
         static let briefDip: TimeInterval = 6
 
@@ -41,6 +42,8 @@ struct CodexQuotaForecast: Equatable, Sendable {
     var atMeasurement = false
     var waitingReason: CodexQuotaEstimate.WaitingReason?
     var lastActivity: Date?
+    /// Percentage points not explained by local work since the last clean measurement.
+    var unattributedUsage: Double?
 
     static let empty = Self(sampleCount: 0, duration: 0, pointsPerSecond: nil, trace: [])
 
@@ -63,9 +66,10 @@ struct CodexQuotaForecast: Equatable, Sendable {
         var lastWasDirect = false
         var ambiguous = false
         let official = report.direct ? snapshot : accountSnapshot
-        let weeklyAnchor = minutes == 10_080 && report.id == "codex" && official?.accountKey == account
+        let weekly = report.supportsCodexWork && minutes == 10_080
+        let weeklyAnchor = weekly && official?.accountKey == account
             && official.map { $0.observedAt <= snapshot.observedAt } == true
-            && official?.pool == .codex && official?.windows.contains(where: {
+            && official?.poolID == report.id && official?.windows.contains(where: {
                 $0.id == window.id && $0.minutes == minutes && CodexQuota.Window.sameReset($0.resetsAt, reset)
             }) == true
         for (i, row) in readings[first...].enumerated() {
@@ -78,7 +82,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
             // Discard a countdown writer's jittered timestamps while preserving the
             // surrounding calibration. Direct corrections and unverified cycles still reset it.
             let matchesReset = CodexQuota.Window.sameReset(row.reset, reset)
-            if !matchesReset, row.direct != true, report.id == "codex", minutes == 10_080 {
+            if !matchesReset, row.direct != true, weekly {
                 if weeklyAnchor && CodexQuota.Window.matchesWeeklyAccountReset(row.reset, reset, at: row.date) { continue }
                 // Only a still-valid retired window is an identifiable echo.
                 // An already expired date breaks the calibration sequence.
@@ -115,7 +119,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         // Reconcile before training and fitting the pace. At this point the
         // rows already share an account, window, and reset. Discard only an
         // isolated log if the very next observation returns to the same level.
-        if report.id == "codex", minutes == 10_080, points.count >= 3 {
+        if weekly, points.count >= 3 {
             var write = 1
             for i in 1..<(points.count - 1) {
                 if points[i].isRapidWeeklyDip(after: points[write - 1]),
@@ -129,7 +133,10 @@ struct CodexQuotaForecast: Equatable, Sendable {
         // After a confirmed allowance restoration, usage from before the change still
         // belongs to history, but its slope and training intervals no longer describe this balance.
         var activityStart = start
-        if report.id == "codex", zip(points, points.dropFirst()).contains(where: { $0.used - $1.used > 1 }) {
+        let isShared = report.isShared
+        if report.supportsCodexWork, zip(points, points.dropFirst()).contains(where: {
+            $0.used - $1.used > 1 || (isShared && $1.direct && $1.used < $0.used)
+        }) {
             let history = points.map {
                 QuotaReading(source: root, account: account, window: window.id, minutes: minutes,
                              date: $0.date, used: $0.used, reset: reset, poolID: report.id, direct: $0.direct)
@@ -140,12 +147,19 @@ struct CodexQuotaForecast: Equatable, Sendable {
                 points.removeAll { $0.date < restoration.date }
             }
         }
-        let fit: CodexQuotaEstimate.Fit = report.id == "codex"
-            ? CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: now, weekly: minutes == 10_080, boosted: boosted)
+        var shared: CodexQuotaEstimate.SharedUsage? = isShared ? .init() : nil
+        let fit: CodexQuotaEstimate.Fit = report.supportsCodexWork
+            ? CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: now, weekly: weekly,
+                                          boosted: boosted, shared: &shared)
             : .unavailable
-        let cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
+        // Start the pace at the new measured balance, even once estimates resume.
+        // A one-time unexplained debit must not become the projected burn rate.
+        var cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
+        if let boundary = shared?.paceStart {
+            activityStart = max(activityStart, boundary)
+            cutoff = max(cutoff, boundary)
+        }
         let index = points.partitioningIndex { $0.date >= cutoff }
-        let weekly = report.id == "codex" && minutes == 10_080
         guard index < points.count else { return .empty }
         let initial = points[index].date
         points = paceObservations(points[index...], weekly: weekly)
@@ -166,7 +180,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         // Codex, only attributed responses count. Other pools have no local receipts:
         // a measured increase is bounded by the *earlier* of its two observations.
         let activity: Date?
-        if report.id == "codex" {
+        if report.supportsCodexWork {
             activity = work.last { $0.isConfirmed(since: receiptStart, at: now) }?.date
         } else {
             activity = points.indices.dropFirst().reversed().first {
@@ -180,7 +194,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         // Keep the local histogram explicitly in tokens, separate from the ETA.
         let measured = QuotaPaceComparison.shortTrend(points)
         let short: QuotaPaceComparison?
-        if report.id == "codex", weekly || comparison == nil,
+        if report.supportsCodexWork, weekly || comparison == nil,
            measured?.direction == nil || measured?.current(at: now) != true {
             short = QuotaPaceComparison.localTrend(work, since: receiptStart, now: now) ?? measured
         } else {
@@ -188,11 +202,12 @@ struct CodexQuotaForecast: Equatable, Sendable {
         }
         // Compute both display horizons on the same background pass. Neither
         // affects the calibrated estimate, the weighted rate or the ETA.
-        let horizons = QuotaPaceHorizons.adaptive(points, work: report.id == "codex" ? work : [],
+        let horizons = QuotaPaceHorizons.adaptive(points, work: report.supportsCodexWork ? work : [],
                                                    since: receiptStart, now: now)
         return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, comparison: comparison,
                     shortComparison: short, horizons: horizons,
-                    estimate: fit.estimate, atMeasurement: fit == .atMeasurement, waitingReason: fit.waitingReason, lastActivity: activity)
+                    estimate: fit.estimate, atMeasurement: fit == .atMeasurement, waitingReason: fit.waitingReason,
+                    lastActivity: activity, unattributedUsage: shared?.unexplained)
     }
 
     /// Parallel conversations sometimes briefly alternate between adjacent integer readings.
@@ -258,7 +273,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
             projection.outcome = .exhausted
             return projection
         }
-        guard StatusDot.isLive(lastActivity, at: now) else { return projection }
+        guard unattributedUsage == nil, StatusDot.isLive(lastActivity, at: now) else { return projection }
         if remaining == 0 {
             projection.outcome = .beforeReset(now)
             return projection

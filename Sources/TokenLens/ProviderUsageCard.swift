@@ -2,9 +2,10 @@ import SwiftUI
 
 extension Fmt {
     static func quotaPercentage(_ fraction: Double) -> String {
-        if fraction > 0 && fraction < 0.0001 { return "<0.01%" }
-        if fraction < 1 && fraction > 0.9999 { return ">99.99%" }
-        return (fraction * 100).formatted(.number.precision(.fractionLength(0...2))) + "%"
+        let style = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2)).locale(AppLanguage.displayLocale)
+        if fraction > 0 && fraction < 0.0001 { return "<" + 0.01.formatted(style) + "%" }
+        if fraction < 1 && fraction > 0.9999 { return ">" + 99.99.formatted(style) + "%" }
+        return (fraction * 100).formatted(style) + "%"
     }
 
     static func quotaResetText(_ d: Date) -> String {
@@ -20,7 +21,21 @@ struct ReportedQuota: Identifiable, Sendable, Codable, Equatable {
     let snapshot: CodexQuota
     var direct = false
 
-    var title: String { label.hasSuffix(tr("额度")) ? label : label + tr(" 额度") }
+    // A local preference affects presentation and calibration only. Keep the original
+    // account, stream ID and measured history intact when the user changes it.
+    var sharedOverride: Bool? = nil
+    var supportsCodexWork: Bool { CodexQuota.supportsCodexWork(id) }
+    var isShared: Bool {
+        if id == "shared" { return true }
+        guard id == "codex" else { return false }
+        return sharedOverride == true || ["shared", "chatgpt & codex", "chatgpt + codex", "chatgpt and codex",
+                                           "chatgpt / codex shared"].contains(label.lowercased())
+    }
+
+    var title: String {
+        if isShared { return tr("共享额度") }
+        return label.hasSuffix(tr("额度")) ? label : tr("\(label) 额度")
+    }
 
     func note(at now: Date) -> String {
         let origin = direct ? tr("账户直读") : tr("本机快照")
@@ -62,6 +77,7 @@ struct CodexQuotaGauge: View {
 
     private var title: String {
         if window.minutes == 10_080 { return tr("每周剩余") }
+        if window.minutes == 300 { return tr("5 小时剩余") }
         if window.minutes == nil { return window.label + tr("剩余") }
         return window.label.replacingOccurrences(of: tr("窗口"), with: tr("剩余"))
     }

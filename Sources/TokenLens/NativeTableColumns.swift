@@ -40,6 +40,7 @@ protocol NativeTableField {
 @MainActor final class NativeTableColumns: NSObject {
     private let defaults: UserDefaults
     private let key: String
+    private var automaticWidths: [String: CGFloat] = [:]
     private(set) weak var table: NSTableView?
 
     init(defaults: UserDefaults, key: String) {
@@ -59,6 +60,7 @@ protocol NativeTableField {
         let fallback = hasVisible ? nil : (fields.first { !$0.hidden } ?? fields.first)?.id
         var remaining = Dictionary(uniqueKeysWithValues: fields.map { ($0.id, $0) })
         let menu = NSMenu()
+        automaticWidths.removeAll(keepingCapacity: true)
         // Old layouts may contain retired or duplicate IDs. Restore valid fields once,
         // then append new fields in their declared order.
         for id in saved.map(\.id) + fields.map(\.id) {
@@ -66,8 +68,18 @@ protocol NativeTableField {
             let column = NSTableColumn(identifier: .init(id))
             let state = states[id]
             column.title = field.title
+            column.headerToolTip = field.title
             column.minWidth = field.minimum
-            column.width = max(field.minimum, state?.width ?? field.width)
+            if let width = state?.width {
+                column.width = max(field.minimum, width)
+            } else {
+                // Measure once on installation. The original Chinese widths already
+                // include space for sorting in the compact layout.
+                let headerWidth = AppLanguage.current == .chinese ? 0
+                    : ceil(column.headerCell.cellSize.width) + (field.sortable ? 16 : 0)
+                column.width = max(field.minimum, field.width, headerWidth)
+                automaticWidths[id] = column.width
+            }
             column.isHidden = id != fallback && (state?.hidden ?? field.hidden)
             if field.sortable { column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true) }
             table.addTableColumn(column)
@@ -90,8 +102,11 @@ protocol NativeTableField {
 
     func save() {
         guard let table else { return }
-        let layout = table.tableColumns.map {
-            NativeTableColumnState(id: $0.identifier.rawValue, width: $0.width, hidden: $0.isHidden)
+        let layout = table.tableColumns.map { column in
+            let id = column.identifier.rawValue
+            // Reordering or hiding a column must not pin every default width to this language.
+            let width = automaticWidths[id] == column.width ? nil : column.width
+            return NativeTableColumnState(id: id, width: width, hidden: column.isHidden)
         }
         if let data = try? JSONEncoder().encode(layout) { defaults.set(data, forKey: key) }
     }

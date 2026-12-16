@@ -413,7 +413,13 @@ final class UsageStore {
     @ObservationIgnored private var googleQuotaWorker: Task<AntigravityQuota, Error>?
     @ObservationIgnored private var googleQuotaRequest = UUID()
     @ObservationIgnored private var googleQuotaInvalidBefore = Date.distantPast
-    let weeklyOutlooks = ["primary": CodexOutlookSlot(), "secondary": CodexOutlookSlot()]
+    let weeklyOutlooks = [
+        "codex.primary": CodexOutlookSlot(), "codex.secondary": CodexOutlookSlot(),
+        "shared.primary": CodexOutlookSlot(), "shared.secondary": CodexOutlookSlot()
+    ]
+    private var codexAccounts: CodexAccountCatalog
+    private(set) var verifyingCodexAccount = false
+    private(set) var codexSwitchUnconfirmed = false
     private var quotaLog = CodexQuotaLog(root: "")
     private(set) var codexQuotaRevision = 0
     @ObservationIgnored private var liveQuota: [CodexQuotaTail.Update] = []
@@ -458,18 +464,49 @@ final class UsageStore {
         quotaLog.root == quotaRoot ? quotaLog : CodexQuotaLog(root: quotaRoot)
     }
 
-    var reportedQuotas: [ReportedQuota] {
-        guard settings.codexEnabled else { return [] }
+    private var mergedQuotaLog: CodexQuotaLog {
         var log = activeQuotaLog
         if liveQuotaIndex.root == quotaRoot {
             for sample in liveQuotaIndex.latestSamples { log.add(sample, history: false) }
         }
-        return log.reports(direct: currentAccountLimits)
+        return log
+    }
+
+    var currentCodexCard: CodexAccountCard? {
+        guard settings.codexEnabled, !verifyingCodexAccount, !codexSwitchUnconfirmed else { return nil }
+        let direct = currentAccountLimits
+        return codexAccounts.card(root: quotaRoot, direct: direct, reports: mergedQuotaLog.reports(direct: direct), current: true)
+    }
+
+    var codexAccountCards: [CodexAccountCard] {
+        guard settings.codexEnabled else { return [] }
+        return codexAccounts.cards(log: mergedQuotaLog, samples: directQuotaSamples,
+                                   verified: !verifyingCodexAccount && !codexSwitchUnconfirmed)
+    }
+
+    func saveCodexProfile(_ profile: CodexAccountProfile, for card: CodexAccountCard) {
+        guard !demo, settings.codexEnabled, card.root == quotaRoot,
+              let fresh = codexAccountCards.first(where: { $0.id == card.id }) else { return }
+        codexAccounts.save(profile, for: fresh, defaults: settings.defaults)
+        if fresh.isCurrent && fresh.profile.shared != profile.shared { quotaChanged() }
+    }
+
+    var reportedQuotas: [ReportedQuota] {
+        guard settings.codexEnabled else { return [] }
+        let direct = currentAccountLimits
+        let reports = mergedQuotaLog.reports(direct: direct)
+        return codexAccounts.card(root: quotaRoot, direct: direct, reports: reports, current: true)?.reports ?? reports
+    }
+
+    private var singleCodexPool: Bool {
+        let reports = reportedQuotas
+        return reports.filter(\.supportsCodexWork).count == 1 &&
+            reports.allSatisfy { $0.supportsCodexWork || $0.id == "chatgpt" }
     }
 
     func codexLocalUsageAt(for report: ReportedQuota) -> Date? {
-        guard settings.codexEnabled, report.id == "codex", let account = report.snapshot.accountKey,
-              reportedQuotas.allSatisfy({ $0.id == "codex" || $0.id == "chatgpt" }) else { return nil }
+        guard settings.codexEnabled, report.supportsCodexWork, let account = report.snapshot.accountKey,
+              singleCodexPool else { return nil }
         return [activeQuotaLog.lastUsage[account], liveQuotaIndex.root == quotaRoot ? liveQuotaIndex.lastUsage[account] : nil]
             .compactMap { $0 }.max()
     }
@@ -479,8 +516,10 @@ final class UsageStore {
     }
 
     func codexQuotaWorkEvidence(for report: ReportedQuota) async -> [CodexQuotaWork]? {
-        guard settings.codexEnabled, report.id == "codex", let account = report.snapshot.accountKey,
+        guard settings.codexEnabled, report.supportsCodexWork, let account = report.snapshot.accountKey,
               reportedQuotas.contains(where: { $0.id == report.id && $0.snapshot.accountKey == account }) else { return [] }
+        // Receipts identify the account but cannot apportion two Codex-capable pools.
+        guard reportedQuotas.filter(\.supportsCodexWork).count == 1 else { return nil }
         let revision = codexQuotaRevision, root = quotaRoot
         guard quotaLog.root == root,
               !missingQuotaWork.values.contains(where: { $0.account == nil || $0.account == account }) else { return nil }
@@ -490,7 +529,7 @@ final class UsageStore {
         }
         let base = quotaLog.work, updates = quotaSubscriptionRoot == root ? liveQuota : []
         let reader = quotaTail, physical = quotaPhysicalRoot, files = cache
-        let single = reportedQuotas.allSatisfy { $0.id == "codex" || $0.id == "chatgpt" }
+        let single = singleCodexPool
         let task = Task.detached(priority: .utility) { () -> [CodexQuotaWork]? in
             let receipts: [CodexWorkReceipt]
             if let physical, !updates.isEmpty {
@@ -560,20 +599,37 @@ final class UsageStore {
     func refreshAccountLimits(automatic: Bool = false) async {
         guard settings.codexEnabled, !readingAccountLimits, !demo else { return }
         let root = quotaRoot, reader = quotaTail
+        quotaPolicy.observeAuth(root: root, current: currentAccountLimits, at: .now, force: true)
+        let revision = quotaPolicy.authRevision
+        verifyingCodexAccount = quotaPolicy.hasPendingSwitch || codexSwitchUnconfirmed
         readingAccountLimits = true
         accountLimitFailure = nil
         diagnostics?.accountRead(automatic: automatic)
         quotaPolicy.started(at: .now)
         defer {
             readingAccountLimits = false
-            if reader !== quotaTail { requestAutomaticQuota() }
+            if reader !== quotaTail || quotaPolicy.hasPendingSwitch { requestAutomaticQuota() }
         }
         do {
-            let (result, saved) = try await Task.detached(priority: .userInitiated) {
-                let result = try CodexAccountLimits.read(root: root)
-                return (result, try? CodexQuotaJournal.standard.append(result))
+            let result = try await Task.detached(priority: .userInitiated) {
+                try CodexAccountLimits.read(root: root)
             }.value
             guard settings.codexEnabled, root == quotaRoot, reader === quotaTail else { return }
+            // Do not publish an in-flight reply for a previous login. One immediate
+            // retry also accommodates clients that rotate their own credentials.
+            func superseded() -> Bool {
+                quotaPolicy.observeAuth(root: root, current: currentAccountLimits, at: .now, force: true)
+                guard revision != quotaPolicy.authRevision, quotaPolicy.canRetryAuthImmediately else { return false }
+                quotaPolicy.finished(success: true, at: .now)
+                codexSwitchUnconfirmed = true
+                verifyingCodexAccount = settings.autoRefreshCodexQuota && quotaWarm && quotaJournalReady
+                return true
+            }
+            guard !superseded() else { return }
+            let saved = await Task.detached(priority: .utility) { try? CodexQuotaJournal.standard.append(result) }.value
+            guard settings.codexEnabled, root == quotaRoot, reader === quotaTail, !superseded() else { return }
+            verifyingCodexAccount = false
+            codexSwitchUnconfirmed = false
             diagnostics?.accountRead(automatic: automatic, buckets: result.buckets.count, journalSaved: saved != nil)
             for bucket in result.buckets { diagnostics?.sample(bucket.snapshot, direct: true) }
             quotaPolicy.finished(success: true, at: .now)
@@ -585,8 +641,11 @@ final class UsageStore {
             quotaChanged()
         } catch {
             if settings.codexEnabled && root == quotaRoot && reader === quotaTail {
+                quotaPolicy.observeAuth(root: root, current: currentAccountLimits, at: .now, force: true)
                 diagnostics?.accountRead(automatic: automatic, error: error)
                 quotaPolicy.finished(success: false, at: .now)
+                codexSwitchUnconfirmed = verifyingCodexAccount || quotaPolicy.hasPendingSwitch
+                verifyingCodexAccount = false
                 accountLimitFailure = (root, (error as? LimitReadError)?.errorDescription ?? tr("无法启动 Codex 或读取响应"))
             }
         }
@@ -662,6 +721,7 @@ final class UsageStore {
     @ObservationIgnored private let demo: Bool
 
     init(settings: AppSettings, demo: Bool = false, diagnostics: AppDiagnostics? = nil) {
+        self.codexAccounts = CodexAccountCatalog(defaults: settings.defaults)
         self.account = ClaudeAccount(defaults: settings.defaults)
         self.diagnostics = diagnostics
         self.demo = demo
@@ -768,7 +828,7 @@ final class UsageStore {
             Task { @MainActor in
                 self?.requestReload()
                 self?.account.refreshLocalQuota()
-                self?.requestAutomaticQuota()
+                self?.requestAutomaticQuota(force: true)
                 await self?.settings.refreshOnlinePricesIfStale()
                 await self?.account.refresh()
             }
@@ -781,6 +841,10 @@ final class UsageStore {
             guard let self else { timer.invalidate(); return }
             Task { @MainActor in
                 guard self.hasLoaded else { return }
+                if !self.demo, self.settings.codexEnabled, self.settings.autoRefreshCodexQuota {
+                    self.quotaPolicy.observeAuth(root: self.quotaRoot, current: self.currentAccountLimits, at: .now)
+                    if self.quotaPolicy.hasPendingSwitch { self.requestAutomaticQuota() }
+                }
                 await self.advanceClock(to: .now)
                 guard !self.demo, !self.isLoading else { return }
                 if self.settings.claudeEnabled {
@@ -1060,11 +1124,19 @@ final class UsageStore {
         }
     }
 
-    private func requestAutomaticQuota(otherAccountActive: Bool = false) {
-        let recheckAccount = CodexQuotaRefreshPolicy.needsAccountEvidence(currentAccountLimits, reports: reportedQuotas, at: .now)
-            || (otherAccountActive && (currentAccountLimits.map { Date.now.timeIntervalSince($0.observedAt) >= 300 } ?? false))
-        guard !demo, settings.codexEnabled, settings.autoRefreshCodexQuota, quotaWarm, quotaJournalReady, !readingAccountLimits,
-              quotaPolicy.shouldRead(reports: reportedQuotas, at: .now, recheckAccount: recheckAccount) else { return }
+    private func requestAutomaticQuota(force: Bool = false) {
+        guard !demo, settings.codexEnabled else { return }
+        quotaPolicy.observeAuth(root: quotaRoot, current: currentAccountLimits, at: .now, force: force)
+        if quotaPolicy.hasPendingSwitch {
+            // Never flash an error between scheduling a verification and starting it.
+            codexSwitchUnconfirmed = true
+            verifyingCodexAccount = readingAccountLimits || (settings.autoRefreshCodexQuota &&
+                quotaPolicy.shouldRead(reports: [], at: .now))
+        }
+        guard settings.autoRefreshCodexQuota, quotaWarm, quotaJournalReady, !readingAccountLimits else { return }
+        let reports = reportedQuotas
+        let recheckAccount = CodexQuotaRefreshPolicy.needsAccountEvidence(currentAccountLimits, reports: reports, at: .now)
+        guard quotaPolicy.shouldRead(reports: reports, at: .now, recheckAccount: recheckAccount) else { return }
         let root = quotaRoot
         Task { [weak self] in
             guard let self, settings.autoRefreshCodexQuota, root == quotaRoot,
@@ -1088,6 +1160,10 @@ final class UsageStore {
         quotaSubscriptionRoot = root
         quotaPhysicalRoot = root.map { BoostTail.Root(path: $0, client: .codex) }
         restoredQuotaRoot = nil
+        directQuotaSamples.removeAll()
+        verifyingCodexAccount = false
+        codexSwitchUnconfirmed = false
+        accountLimitFailure = nil
         quotaWarm = false
         quotaJournalReady = false
         quotaPolicy = CodexQuotaRefreshPolicy()
@@ -1138,7 +1214,7 @@ final class UsageStore {
     }
 
     private func applyLiveQuota(_ updates: [CodexQuotaTail.Update]) {
-        var changed = false, activity = false, otherAccountActive = false
+        var changed = false, activity = false
         for update in updates {
             if let diagnostics {
                 diagnostics.replaysIgnored(update.replayedSamples)
@@ -1150,7 +1226,7 @@ final class UsageStore {
             }
             if update.recentActivity {
                 activity = true
-                if let active = currentAccountLimits?.accountKey, let account = update.account, active != account { otherAccountActive = true }
+                quotaPolicy.noteActivity(update, current: currentAccountLimits, at: .now)
             }
             guard !update.samples.isEmpty || !update.work.isEmpty || update.usage != nil || update.requiredPrefix > 0 else { continue }
             if let previous = liveQuota.last(where: { $0.path == update.path }), previous.usage == update.usage && update.samples.isEmpty && update.work.isEmpty && update.requiredPrefix == 0 { continue }
@@ -1169,7 +1245,7 @@ final class UsageStore {
         if updates.contains(where: { $0.requiredPrefix > 0 && !$0.covered(by: quotaPhysicalRoot?.cachedFile($0.path, in: cache), through: $0.requiredPrefix) }) {
             requestReload()
         }
-        if activity { requestAutomaticQuota(otherAccountActive: otherAccountActive) }
+        if activity { requestAutomaticQuota() }
     }
 
     private func updateLiveQuotaIndex() {

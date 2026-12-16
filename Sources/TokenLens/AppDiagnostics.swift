@@ -72,7 +72,7 @@ final class AppDiagnostics: @unchecked Sendable {
     }
 
     func sample(_ quota: CodexQuota, direct: Bool) {
-        guard quota.poolID == "codex", let weekly = quota.windows.first(where: { $0.minutes == 10_080 }) else { return }
+        guard quota.supportsCodexWork, let weekly = quota.windows.first(where: { $0.minutes == 10_080 }) else { return }
         queue.async {
             let fields = "source=\(direct ? "account" : "session") remaining=\(self.percentage(weekly.remainingPercent)) reset=\(self.stamp(weekly.resetsAt))"
             self.record("weekly.input", fields + " observed=" + self.stamp(quota.observedAt),
@@ -84,15 +84,15 @@ final class AppDiagnostics: @unchecked Sendable {
     // balance increase. The account key is used only to scope the in-memory check.
     func confirmedWeeklyReset(in rows: [QuotaReading], account: CodexAccountLimits) {
         guard let key = account.accountKey, !key.isEmpty,
-              let report = account.buckets.first(where: { $0.id == "codex" }),
+              let report = account.buckets.first(where: { $0.supportsCodexWork }),
               let window = report.snapshot.windows.first(where: { $0.minutes == 10_080 }),
               let deadline = window.resetsAt, deadline > account.observedAt else { return }
         queue.async {
-            let scope = "reset." + account.root + "|" + key + "|" + window.id
+            let scope = "reset." + account.root + "|" + key + "|" + report.id + "|" + window.id
             let signature = self.stamp(deadline)
             guard self.signatures[scope] != signature else { return }
             let start = account.observedAt.addingTimeInterval(-48 * 3600)
-            let history = rows.filter { $0.source == account.root && $0.account == key && $0.poolID == "codex" &&
+            let history = rows.filter { $0.source == account.root && $0.account == key && $0.poolID == report.id &&
                 $0.window == window.id && $0.minutes == 10_080 && $0.date >= start && $0.date <= account.observedAt }
             let interval = DateInterval(start: start, end: account.observedAt.addingTimeInterval(0.001))
             let changes = QuotaReplenishment(history: history, interval: interval)

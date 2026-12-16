@@ -142,6 +142,7 @@
 "Codex 数据源已停用" = "Codex source disabled";
 "Codex 数据源已关闭" = "Codex source disabled";
 "Codex 自动审查" = "Codex auto-review";
+"Codex 账户" = "Codex accounts";
 "Codex 输入与审批" = "Codex input and approvals";
 "Codex、Antigravity 与 DeepSeek" = "Codex, Antigravity & DeepSeek";
 "Cowork 任务" = "Cowork tasks";
@@ -401,6 +402,7 @@
 "全部项目" = "All projects";
 "六" = "Sat";
 "共享" = "Shared";
+"共享额度" = "Shared quota";
 "共同可计价 " = "Priced for both: ";
 "共同活跃日期" = "Shared active dates";
 "共同活跃的项目" = "Projects active on the same days";
@@ -410,7 +412,8 @@
 "关联独立搜索回执…" = "Link standalone search receipt…";
 "关联记录" = "Related records";
 "关联重试" = "Linked retries";
-"关闭" = "Off";
+"关闭" = "Close";
+"关闭后自动识别，不改变实际额度。" = "Turn off for automatic detection. Your actual quota stays the same.";
 "关闭思考" = "Thinking off";
 "其中思考" = "Of which thinking";
 "其他" = "Other";
@@ -478,6 +481,7 @@
 "即将用尽" = "Nearly depleted";
 "即将重置" = "Reset soon";
 "厂商" = "Provider";
+"历史" = "Previous";
 "历史剩余" = "Previous balance";
 "历史剩余数" = "Previous units left";
 "压缩" = "Compaction";
@@ -576,6 +580,7 @@
 "图片保存在本机，不含文件路径或对话正文" = "Saved locally without file paths or conversation text";
 "在 Claude Code 中接入提问、审批及 MCP 输入提醒，不替你回答或批准。已有终端可重新启动以加载。" = "Show alerts for Claude Code questions, approvals and MCP input. You still answer each request. Restart existing terminals to load the hook.";
 "在 Claude Code 里输入 /usage，或打开 claude.ai › 设置 › 用量，把当前的百分比填进来。" = "Enter /usage in Claude Code or open claude.ai › Settings › Usage, then enter the current percentages here.";
+"在 Codex 中切换登录后，Token Lens 会根据本机活动复核账户。点额度旁的账户名可查看上次实测、修改昵称和颜色。若已确认聊天与 Codex 共用额度，可在该账户的编辑菜单中标记共享。独立上报的额度池始终分开显示。无法用本机请求解释的额外消耗不参与校准。" = "When you switch accounts in Codex, Token Lens uses local activity to trigger a check. Click the name next to the quota to see the last measurement or edit the nickname and color. If chat and Codex share a quota, mark it as shared for that account. Separately reported pools stay separate. Calibration excludes extra usage that local requests cannot explain.";
 "在 Codex 中打开此会话" = "Open this session in Codex";
 "在 GitHub 查看完整更新日志" = "View full changelog on GitHub";
 "在 Token Lens 收起这次提醒" = "Dismiss this alert in Token Lens";
@@ -653,7 +658,6 @@
 "审批回调已接入，可在 Codex 的 /hooks 中审阅。" = "Approval hook connected. Review it in Codex /hooks.";
 "审阅中" = "Reviewing";
 "客户端尚未写入此会话的请求用量。有新记录后会自动显示。" = "The client has not recorded request usage for this session yet. New records appear automatically.";
-"客户端明确上报独立额度池时分别显示。只收到 Codex 读数时，聊天额度是否与它共用仍未知。" = "Separate pools appear when the client explicitly reports them. Codex readings alone cannot tell us whether chat shares the same quota.";
 "客户端返回的额度格式无法识别" = "Unrecognized quota format";
 "对比时段" = "Compare periods";
 "对比模型" = "Comparison model";
@@ -766,6 +770,7 @@
 "归入项目" = "Merge into";
 "归并项目" = "Merge projects";
 "归档" = "Archive";
+"当前" = "Current";
 "当前为本机估算 · 未覆盖网页与 App 对话" = "Local estimate · Excludes web and app chats";
 "当前会话（5 小时）" = "Current session (5 hours)";
 "当前小时" = "Current hour";
@@ -853,6 +858,7 @@
 "指定日期" = "Specific dates";
 "指标" = "Metric";
 "按 API 计费（无套餐）" = "API billing (no plan)";
+"按 ChatGPT 与 Codex 共享额度显示" = "Treat ChatGPT and Codex as sharing a quota";
 "按 Claude 显示的用量校准" = "Calibrate using Claude’s usage reading";
 "按 Claude 账户近 " = "Based on Claude usage over ";
 "按 Token Lens 价格表" = "At Token Lens rates";
@@ -971,6 +977,7 @@
 "暂无已记录的活动区间" = "No activity spans recorded";
 "暂无已记录请求" = "No requests recorded";
 "暂无已记账的新请求" = "No new confirmed requests";
+"暂无已识别的账户" = "No accounts identified yet";
 "暂无快照，可刷新账户额度" = "No snapshot yet. Refresh account quota.";
 "暂无手动归并" = "No manual merges";
 "暂无数据" = "No data yet";
@@ -1046,6 +1053,7 @@
 "未能开启系统通知：" = "Couldn’t enable notifications · ";
 "未能打开日志，可在访达的「资源库/Logs/Token Lens」中查看。" = "Could not open the log. In Finder, go to ~/Library/Logs/Token Lens.";
 "未能替换应用，请检查文件权限后重试。" = "Couldn’t replace the app. Check file permissions and try again.";
+"未能确认当前账户" = "Current account unverified";
 "未能读取账户额度，请检查 Codex 登录状态和网络" = "Cannot read quota. Check your Codex sign-in and network.";
 "未能读取钥匙串中的 API Key" = "Unable to read the API key from Keychain";
 "未能验证官方标准文本价格表的格式。" = "Couldn’t verify the format of the official standard text pricing table.";
@@ -1091,6 +1099,7 @@
 "本机估算已经见底，仍以账户实测为准。" = "The local estimate has reached zero. Check your account for the actual balance.";
 "本机快照" = "Local snapshot";
 "本机快照 · " = "Local snapshot · ";
+"本机昵称" = "Local nickname";
 "本机用量无需密钥。余额查询使用 DeepSeek 的账户接口，密钥保存在 macOS 钥匙串。" = "Local usage requires no key. Balance checks use the DeepSeek account API. The key is stored in macOS Keychain.";
 "本机记录 " = "Local records ";
 "本机诊断" = "Local diagnostics";
@@ -1119,6 +1128,7 @@
 "查看分时新增柱图" = "View new usage by interval as bars";
 "查看各时段用量" = "View usage for each interval";
 "查看数据源" = "View Data Sources";
+"查看本机账户记录" = "See accounts on this Mac";
 "查看消耗对比和预计用尽时间" = "Compare usage and view estimated depletion time";
 "查看缓存写入价" = "View cache write rates";
 "查看详情" = "View details";
@@ -1174,6 +1184,7 @@
 "模型试算" = "Model Comparison";
 "模型试算沿用所选请求的输入、缓存和输出构成，按目标模型已知单价重算。两边都有报价的实测请求进入比较，工具费和快速模式加价另计。调价影响按两个报价版本及同一汇率重算。" = "The comparison applies a target model’s rates to the selected requests’ input, cache and output mix. It includes measured requests with known prices on both sides. Tool fees and fast-mode surcharges are separate. Price changes are compared using two price lists and one exchange rate.";
 "模型：" = "Model:";
+"橙色" = "Orange";
 "次/会话" = "requests/session";
 "正在下载 {0}" = "Downloading {0}";
 "正在从 GitHub 获取正式版本信息。" = "Checking GitHub for the latest stable release.";
@@ -1197,6 +1208,7 @@
 "正在校验签名和安装包" = "Verifying signature and package";
 "正在核对 claude.ai 账户" = "Checking claude.ai account";
 "正在核对用量…" = "Checking usage…";
+"正在核对账户…" = "Checking account…";
 "正在核对账户额度…" = "Checking account quota…";
 "正在检查更新…" = "Checking for updates…";
 "正在生成周报…" = "Creating weekly report…";
@@ -1392,9 +1404,11 @@
 "管理" = "Manage";
 "类型" = "Type";
 "类型 / 档位" = "Type / Tier";
+"粉色" = "Pink";
 "系列" = "Series";
 "系统指令变化" = "System instructions changed";
 "系统提示变化" = "System prompt changed";
+"紫色" = "Purple";
 "累计" = "Cumulative";
 "累计 Token" = "Cumulative tokens";
 "累计 Token 走势与分时新增柱图" = "Cumulative tokens and usage by interval";
@@ -1406,6 +1420,7 @@
 "累计走势读数" = "Cumulative reading";
 "累计金额" = "Cumulative cost";
 "约 " = "~";
+"约 {0} 个百分点无法与本机请求对应，已暂停估算。" = "Estimates paused. Local requests do not explain about {0} percentage points of usage.";
 "约多久后用尽" = "Time to Exhaustion";
 "线" = "Line";
 "细节" = "Details";
@@ -1438,6 +1453,7 @@
 "缓存账本 · 正在核对" = "Cached data · Checking";
 "缓存重建" = "Cache rebuilds";
 "编辑" = "Edits";
+"编辑账户标记" = "Edit account label";
 "缺价请求 · 基准 " = "Unpriced requests · Baseline ";
 "缺口明细" = "Missing data";
 "缺少价格" = "Missing price";
@@ -1480,6 +1496,7 @@
 "菜单栏操作" = "Menu bar actions";
 "菜单栏显示" = "Menu bar display";
 "菜单面板的品牌图标切换今日、近 7 天、实时速率与额度。系统菜单栏上的用量数字和本月预算汇总全部来源。运行中的会话列表显示所有已接入的会话。" = "Choose a service icon in the menu bar panel to filter today, the last seven days, live rate and quota. The menu bar number and monthly budget cover all sources. The active sessions list includes all connected clients.";
+"蓝色" = "Blue";
 "虚线 · 预算进度参考" = "Dashed · Budget pace";
 "补回压缩与后台" = "Compaction and background usage recovered";
 "要跟踪 CLI 的运行与待确认状态，可将下方命令接入 statusLine。已有状态栏脚本可以转发同一份 JSON。" = "Add the command below to statusLine to track running CLI tasks and pending approvals. An existing status line script can forward the same JSON.";
@@ -1516,6 +1533,7 @@
 "请从可写的「应用程序」目录运行 Token Lens，并确认磁盘空间充足。" = "Run Token Lens from a writable Applications folder and check available disk space.";
 "请你自己在下面登录。Token Lens 不接触密码，只读取账户的用量页。若 Google 登录被拦截，请改用邮箱验证码。" = "Sign in below. Token Lens does not read your password. If Google sign-in is blocked, try an email code.";
 "请先在 Antigravity CLI 中登录要查询的 Google 账户。" = "Sign in to the Google account you want to check in Antigravity CLI.";
+"请在 Codex 中切换登录。昵称、颜色和共享标记仅保存在本机。" = "Switch accounts in Codex. Nicknames, colors and sharing preferences stay on this Mac.";
 "请在系统设置 → 通知中允许 Token Lens 发送提醒。" = "Allow notifications for Token Lens in System Settings → Notifications.";
 "请求" = "Requests";
 "请求 " = "Request ";
@@ -1547,6 +1565,7 @@
 "调整" = "Revised";
 "调用工具" = "Using tools";
 "账单日" = "Billing day";
+"账户 " = "Account ";
 "账户可用" = "Account available";
 "账户当前不可用" = "Account unavailable";
 "账户恢复额度后会重新计算。" = "The estimate will update when your account quota is restored.";
@@ -1687,6 +1706,7 @@
 "重复记录 {0}" = "Duplicates {0}";
 "重新扫描" = "Rescan";
 "重新扫描本机日志，不会主动请求新的服务端额度" = "Rescan local logs without requesting a new quota reading from the server";
+"重新核对" = "Retry";
 "重置" = "Reset";
 "重置 " = "Resets ";
 "重置与累计" = "Resets & Totals";
@@ -1724,6 +1744,8 @@
 "限流" = "Rate-limited";
 "隐藏用量" = "Hidden usage";
 "需要两个有价格的模型" = "Two priced models required";
+"青色" = "Teal";
+"靛色" = "Indigo";
 "非零退出 {0} 次；文件操作 {1} 次" = "{0} nonzero exits · {1} file operations";
 "面积 · Token　颜色 · 主要模型　连线 · 同日活跃" = "Area · Tokens　Color · Top model　Links · Shared days";
 "韩文" = "Korean";
@@ -1754,6 +1776,7 @@
 "预计接近用尽" = "Likely near depletion";
 "预计用尽时间 " = "Estimated depletion ";
 "预计重置 " = "Est. reset ";
+"额外消耗 · 以实测为准" = "Extra usage · Measured";
 "额外目录" = "Extra folders";
 "额度" = "Quota";
 "额度与预测" = "Quota & Forecasts";
@@ -1792,3 +1815,5 @@
 "，每小时消耗 " = ", hourly use ";
 "；上次更新 " = " · Last updated ";
 "；当前为内置默认值。" = ". Using the built-in default.";
+"5 小时剩余" = "5h left";
+"{0} 额度" = "{0} quota";

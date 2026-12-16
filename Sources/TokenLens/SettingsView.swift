@@ -330,6 +330,16 @@ struct PathRow: View {
     }
 }
 
+/// Align each price with its heading in both lists. Language is fixed for this launch.
+@MainActor private enum PriceColumns {
+    static let cacheRead: CGFloat = {
+        guard AppLanguage.current != .chinese else { return 64 }
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let width = (tr("缓存读") as NSString).size(withAttributes: [.font: font]).width
+        return min(136, max(64, ceil(width) + 8))
+    }()
+}
+
 struct PriceSettings: View {
     @Environment(AppSettings.self) private var settings
     @ViewState private var vendor: Vendor? = nil
@@ -344,27 +354,17 @@ struct PriceSettings: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 GlassSegments(tr("价格来源"), selection: $showOnline, values: [true, false]) { $0 ? tr("OpenAI 官方报价") : tr("本地规则") }
-                    .frame(width: 250)
+                    .frame(width: AppLanguage.current == .chinese ? 250 : nil)
+                    .fixedSize()
                 Spacer()
                 TextField(tr("搜索模型 ID"), text: $query)
                     .textFieldStyle(.roundedBorder).frame(maxWidth: 220)
             }
             if showOnline {
-                HStack {
-                    Button {
-                        Task { await settings.refreshOnlinePrices() }
-                    } label: {
-                        Label(settings.onlinePricesLoading ? tr("正在查价…") : tr("在线查价"), systemImage: "arrow.clockwise")
-                    }.disabled(settings.onlinePricesLoading)
-                    Toggle(tr("每日自动检查"), isOn: $settings.autoUpdatePrices)
-                        .toggleStyle(.switch).controlSize(.small)
-                        .onChange(of: settings.autoUpdatePrices) { _, enabled in
-                            if enabled { Task { await settings.refreshOnlinePricesIfStale() } }
-                        }
-                    Spacer()
-                    Button(tr("调价影响…")) { showImpact = true }
-                    Link(tr("官方价格表 ↗"), destination: OnlinePricing.sourceURL.deletingPathExtension())
-                }
+                actionRow(onlineChecks, onlineLinks)
+                    .onChange(of: settings.autoUpdatePrices) { _, enabled in
+                        if enabled { Task { await settings.refreshOnlinePricesIfStale() } }
+                    }
                 if let error = settings.onlinePricesError {
                     Text(error).font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -376,20 +376,12 @@ struct PriceSettings: View {
                 }
                 OnlinePriceList(query: query)
             } else {
-                HStack {
-                    GlassSegments(tr("厂商"), selection: $vendor, values: [nil] + Vendor.allCases.map(Optional.some)) { $0?.label ?? tr("全部") }
-                        .fixedSize()
-                    Spacer()
-                    Menu {
-                        ForEach(Vendor.allCases) { v in Button(tr("新增 ") + v.label + tr(" 规则")) { add(v) } }
-                    } label: { Label(tr("新增"), systemImage: "plus") }.fixedSize()
-                    Button(tr("恢复默认")) { confirmReset = true }.disabled(!settings.hasCustomRules)
-                }
+                actionRow(vendorFilter, ruleActions)
                 HStack(spacing: 0) {
                     header(tr("模型 ID · 每百万 Token"), width: nil)
                     header(tr("货币"), width: 64)
                     header(tr("输入"), width: 64)
-                    header(tr("缓存读"), width: 64)
+                    header(tr("缓存读"), width: PriceColumns.cacheRead)
                     header(tr("输出"), width: 64)
                     header("", width: 26)
                 }.padding(.horizontal, 10)
@@ -418,8 +410,59 @@ struct PriceSettings: View {
         }
     }
 
+    private func actionRow(_ leading: some View, _ trailing: some View) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                leading.fixedSize()
+                Spacer()
+                trailing.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                leading.fixedSize()
+                trailing
+            }
+        }
+    }
+
+    private var onlineChecks: some View {
+        @Bindable var settings = settings
+        return HStack {
+            Button {
+                Task { await settings.refreshOnlinePrices() }
+            } label: {
+                Label(settings.onlinePricesLoading ? tr("正在查价…") : tr("在线查价"), systemImage: "arrow.clockwise")
+            }.disabled(settings.onlinePricesLoading)
+            Toggle(tr("每日自动检查"), isOn: $settings.autoUpdatePrices)
+                .toggleStyle(.switch).controlSize(.small)
+        }
+    }
+
+    private var onlineLinks: some View {
+        HStack {
+            Button(tr("调价影响…")) { showImpact = true }
+            Link(tr("官方价格表 ↗"), destination: OnlinePricing.sourceURL.deletingPathExtension())
+        }
+    }
+
+    private var vendorFilter: some View {
+        GlassSegments(tr("厂商"), selection: $vendor, values: [nil] + Vendor.allCases.map(Optional.some)) { $0?.label ?? tr("全部") }
+    }
+
+    private var ruleActions: some View {
+        HStack {
+            Menu {
+                ForEach(Vendor.allCases) { v in
+                    Button(AppLanguage.current == .chinese ? tr("新增 ") + v.label + tr(" 规则") : v.label) { add(v) }
+                }
+            } label: { Label(tr("新增"), systemImage: "plus") }
+            Button(tr("恢复默认")) { confirmReset = true }.disabled(!settings.hasCustomRules)
+        }
+    }
+
     private func header(_ s: String, width: CGFloat?) -> some View {
         Text(s).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+            .multilineTextAlignment(width == nil ? .leading : .trailing)
+            .help(s)
             .frame(width: width, alignment: width == nil ? .leading : .trailing)
             .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
     }
@@ -447,7 +490,9 @@ private struct OnlinePriceList: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(tr("模型 · USD / 百万 Token")).frame(maxWidth: .infinity, alignment: .leading)
-                ForEach([tr("输入"), tr("缓存读"), tr("输出")], id: \.self) { Text($0).frame(width: 64, alignment: .trailing) }
+                Text(tr("输入")).frame(width: 64, alignment: .trailing)
+                Text(tr("缓存读")).frame(width: PriceColumns.cacheRead, alignment: .trailing)
+                Text(tr("输出")).frame(width: 64, alignment: .trailing)
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10)
             if rows.isEmpty {
                 ContentUnavailableView {
@@ -479,20 +524,18 @@ private struct OnlinePriceList: View {
                             }
                             Spacer()
                             rate(rule.input)
-                            rate(rule.cacheReadUnavailable == true ? nil : rule.cacheRead)
+                            rate(rule.cacheReadUnavailable == true ? nil : rule.cacheRead, width: PriceColumns.cacheRead)
                             rate(rule.output)
                         }
                         if let threshold = rule.longThreshold, let input = rule.longInput,
                            let read = rule.longCacheRead, let output = rule.longOutput {
-                            Text(tr("超过 ") + threshold.formatted() + tr(" 输入 Token")).font(.caption).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .overlay(alignment: .trailing) {
-                                    HStack {
-                                        rate(input)
-                                        rate(rule.longCacheReadUnavailable == true ? nil : read)
-                                        rate(output)
-                                    }.foregroundStyle(.secondary)
-                                }
+                            HStack {
+                                Text(tr("超过 ") + threshold.formatted() + tr(" 输入 Token")).font(.caption)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                rate(input)
+                                rate(rule.longCacheReadUnavailable == true ? nil : read, width: PriceColumns.cacheRead)
+                                rate(output)
+                            }.foregroundStyle(.secondary)
                         }
                     }.padding(.vertical, 2)
                     .accessibilityElement(children: .contain)
@@ -501,9 +544,9 @@ private struct OnlinePriceList: View {
         }
     }
 
-    private func rate(_ value: Double?) -> some View {
+    private func rate(_ value: Double?, width: CGFloat = 64) -> some View {
         RollingNumber(value?.formatted(.number.precision(.fractionLength(0...8))) ?? "—", value: value)
-            .font(.mono(11)).monospacedDigit().frame(width: 64, alignment: .trailing)
+            .font(.mono(11)).monospacedDigit().frame(width: width, alignment: .trailing)
     }
 
     private func writePrices(_ rule: PriceRule) -> some View {
@@ -545,7 +588,7 @@ struct PriceRuleRow: View {
             .labelsHidden()
             .frame(width: 64)
             priceField($rule.input)
-            priceField($rule.cacheRead)
+            priceField($rule.cacheRead, width: PriceColumns.cacheRead)
             priceField($rule.output)
             Button(role: .destructive, action: onDelete) { Image(systemName: "minus.circle") }
                 .buttonStyle(.borderless)
@@ -564,12 +607,12 @@ struct PriceRuleRow: View {
         return parts.joined(separator: " · ")
     }
 
-    private func priceField(_ value: Binding<Double>) -> some View {
+    private func priceField(_ value: Binding<Double>, width: CGFloat = 64) -> some View {
         TextField("", value: value, format: .number.precision(.fractionLength(0...4)))
             .textFieldStyle(.roundedBorder)
             .multilineTextAlignment(.trailing)
             .font(.system(size: 11.5).monospacedDigit())
-            .frame(width: 60)
+            .frame(width: width - 4)
             .padding(.leading, 4)
     }
 }

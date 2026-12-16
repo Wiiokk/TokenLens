@@ -11,15 +11,18 @@ struct CodexQuotaDisplay: Equatable {
         let direct: Bool
         let lastDirect: Date?
         var lastDirectUsed: Double? = nil
+        var isShared = false
 
-        var isAccountWeekly: Bool { account != nil && pool == "codex" && window.minutes == 10_080 }
+        var isAccountWeekly: Bool {
+            account != nil && CodexQuota.supportsCodexWork(pool) && window.minutes == 10_080
+        }
 
         var point: CodexQuotaForecast.Point {
             .init(date: observed, used: window.usedPercent, direct: direct)
         }
 
         func sameCycle(as old: Self, anchor: Date?) -> Bool {
-            root == old.root && account == old.account && pool == old.pool &&
+            root == old.root && account == old.account && pool == old.pool && isShared == old.isShared &&
             window.id == old.window.id && window.minutes == old.window.minutes &&
             CodexQuota.Window.sameReset(window.resetsAt, anchor)
         }
@@ -66,7 +69,8 @@ struct CodexQuotaDisplay: Equatable {
             return self
         }
         if !next.direct, next.isAccountWeekly, reading.isAccountWeekly,
-           next.root == reading.root, next.account == reading.account, next.window.id == reading.window.id,
+           next.root == reading.root, next.account == reading.account, next.pool == reading.pool,
+           next.isShared == reading.isShared, next.window.id == reading.window.id,
            CodexQuota.Window.isOlderWeek(next.window.resetsAt, than: resetAnchor, at: next.observed),
            !(next.lastDirect.map { $0 > reading.observed && next.lastDirectUsed != nil } ?? false) {
             return self

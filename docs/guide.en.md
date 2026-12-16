@@ -1,4 +1,4 @@
-[← Token Lens](../README.en.md)　·　[简体中文](guide.zh-CN.md)　·　**English**　·　[한국어](guide.ko.md)
+[← Token Lens](../README.en.md) · [简体中文](guide.zh-CN.md) · **English** · [한국어](guide.ko.md) · [日本語](guide.ja.md) · [Español](guide.es.md) · [Français](guide.fr.md) · [Deutsch](guide.de.md) · [Português (Brasil)](guide.pt-BR.md)
 
 # Token Lens user guide
 
@@ -9,7 +9,7 @@
 
 On an Apple silicon Mac running macOS 26 or later, download the file ending in `macOS-arm64.zip` from the [latest release](https://github.com/Wiiokk/TokenLens/releases/latest). Unzip it and move `Token Lens.app` to Applications. The release is signed locally and has not been notarized by Apple. Check the source first. If macOS displays a warning, see [updates and verification](#updates).
 
-Open Settings → General → Language. Follow the system language or choose English, Simplified Chinese or Korean, then relaunch the app. The first scan of compressed logs can take time. Open Data Sources to see discovered folders, record counts and recent activity. The dashboard follows the selected service and date range. The icons inside the menu bar panel filter its service views. The number in the macOS menu bar and the monthly budget cover all sources.
+Open Settings → General → Language. Follow the system language or choose English, Simplified Chinese, Korean, Japanese, Spanish, French, German or Brazilian Portuguese (build 66 or later), then relaunch the app. The first scan of compressed logs can take time. Open Data Sources to see discovered folders, record counts and recent activity. The dashboard follows the selected service and date range. The icons inside the menu bar panel filter its service views. The number in the macOS menu bar and the monthly budget cover all sources.
 
 | With Token Lens active | Action |
 | --- | --- |
@@ -28,6 +28,10 @@ Enable each client and set its path in Settings → Data Sources. Open Data Sour
 Token Lens scans `sessions` and `archived_sessions` under `~/.codex` or `$CODEX_HOME`. Response IDs prevent double counting. Enable compressed sessions and install `zstd` to read `.zst` or `.zstd` files. These local records come from Codex. Separate chat quota appears only when the client explicitly reports a separate pool.
 
 Quota readings come from session snapshots or the signed-in Codex account. Turn off automatic account checks in Settings → General if you prefer. For approval reminders, connect the relevant callback in Data Sources and enable alerts in General. When a session needs your input, open it and respond in the original client.
+
+**Switching accounts**　Sign in to the other account in Codex. With automatic checks enabled, changes to sign-in file metadata or new activity from a different account trigger verification. Token Lens hides the previous reading while checking. If verification fails, click Refresh to retry. Click the account name beside the quota in the dashboard or menu bar to see the last reading, observation time and reset time for each account. Use the pencil to choose a local nickname and color. Viewing history does not sign you in to other accounts.
+
+**Shared usage**　An explicit shared quota appears once. If the client only reports Codex and you confirmed sharing in ChatGPT, edit that account and choose “Treat ChatGPT and Codex as sharing a quota”. This does not change your subscription. Separately reported pools stay separate. When the measured drop exceeds what local requests can explain, Token Lens shows the measurement, excludes that interval from calibration and resumes forecasting with new evidence. It cannot identify whether the extra usage came from chat or another device. [How OpenAI counts shared usage](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits)
 
 ### Claude
 

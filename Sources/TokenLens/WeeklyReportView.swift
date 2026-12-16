@@ -109,7 +109,7 @@ struct WeeklyReportCard: View {
                     reportStat(tr("请求"), tr("\(report.totals.requests) 次"))
                     reportStat(tr("缓存读取占输入"), report.totals.input + report.totals.cacheWrite + report.totals.cacheRead > 0 ? Fmt.percent(report.totals.hitRate) : "—")
                     if report.previous.promptSum > 0 && report.totals.promptSum > 0 {
-                        reportStat(tr("命中率变化"), String(format: tr("%+.1f 个百分点"), 100 * (report.totals.hitRate - report.previous.hitRate)))
+                        reportStat(tr("命中率变化"), String(format: tr("%+.1f 个百分点"), locale: AppLanguage.displayLocale, 100 * (report.totals.hitRate - report.previous.hitRate)))
                     } else if let hour = report.busiestHour { reportStat(tr("最活跃时段"), String(format: "%02d:00–%02d:00", hour, hour + 1)) }
                     if let money = presentation.money { reportStat(tr("API 等价"), money) }
                 }

@@ -4,19 +4,20 @@ import Foundation
 /// reports and cached summaries in sync, including windows reopened from the menu bar.
 enum AppLanguage: String, CaseIterable, Sendable {
     case system, chinese = "zh-Hans", english = "en", korean = "ko"
+    case japanese = "ja", spanish = "es", french = "fr", german = "de", brazilianPortuguese = "pt-BR"
     static let preference = "interfaceLanguage"
 
     static func resolve(_ preference: String?, preferred: [String]) -> AppLanguage {
-        if let choice = preference.flatMap(Self.init(rawValue:)), choice != .system { return choice }
-        for name in preferred {
-            switch name.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first {
-            case "zh": return .chinese
-            case "en": return .english
-            case "ko": return .korean
-            default: continue
-            }
+        func match(_ identifier: String) -> AppLanguage? {
+            let components = identifier.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" })
+            // Prefer an exact regional match. Use the available variant for other
+            // regions, including pt-PT when Brazilian Portuguese is the only catalog.
+            let tag = components.joined(separator: "-")
+            let languages = Self.allCases.dropFirst()
+            return languages.first { $0.rawValue.lowercased() == tag }
+                ?? languages.first { $0.rawValue.split(separator: "-").first == components.first }
         }
-        return .english
+        return preference.flatMap(match) ?? preferred.lazy.compactMap(match).first ?? .english
     }
 
     static let current: Self = {
@@ -34,27 +35,37 @@ enum AppLanguage: String, CaseIterable, Sendable {
         case .chinese: "简体中文"
         case .english: "English"
         case .korean: "한국어"
+        case .japanese: "日本語"
+        case .spanish: "Español"
+        case .french: "Français"
+        case .german: "Deutsch"
+        case .brazilianPortuguese: "Português (Brasil)"
+        }
+    }
+
+    var defaultUnits: UnitStyle {
+        switch self {
+        case .chinese, .japanese, .korean: .chinese
+        default: .western
         }
     }
 
     var locale: Locale { Locale(identifier: rawValue) }
+    static let displayLocale = current.locale
 
     func catalog() -> [String:String] {
-        let name = rawValue + ".lproj"
-        let app = Bundle.main.resourceURL?.appendingPathComponent(name)
-        let path: URL
-        if let app, FileManager.default.fileExists(atPath: app.appendingPathComponent("Localizable.strings").path) {
-            path = app
-        } else {
-            // SwiftPM's resources live in a sidecar for swift run and swift test.
-            guard Bundle.main.bundleURL.pathExtension != "app",
-                  let resources = Bundle.module.resourceURL else { return [:] }
-            path = resources.appendingPathComponent(name)
+        // SwiftPM lowercases localization directories. The app copy preserves
+        // BCP 47 casing, which matters on case-sensitive volumes.
+        let resources = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL : Bundle.module.resourceURL
+        guard let resources else { return [:] }
+        for tag in [rawValue, rawValue.lowercased()] {
+            let path = resources.appendingPathComponent(tag + ".lproj/Localizable.strings")
+            if let data = try? Data(contentsOf: path),
+               let catalog = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String:String] {
+                return catalog
+            }
         }
-        guard let data = try? Data(contentsOf: path.appendingPathComponent("Localizable.strings")),
-              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String:String]
-        else { return [:] }
-        return dict
+        return [:]
     }
 
     static let strings = current == .chinese ? [:] : current.catalog()

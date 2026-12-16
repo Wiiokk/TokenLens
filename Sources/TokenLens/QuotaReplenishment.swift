@@ -88,7 +88,7 @@ struct QuotaReplenishment: Sendable {
 
             func matchesAnchor(_ reset: Date?, at sampleDate: Date) -> Bool {
                 Self.sameReset(reset, cycle) || (
-                    pool == CodexQuota.Pool.codex.rawValue && minutes == 10_080 && (cycleWasDirect || direct) &&
+                    CodexQuota.supportsCodexWork(pool) && minutes == 10_080 && (cycleWasDirect || direct) &&
                     CodexQuota.Window.matchesWeeklyAccountReset(reset, cycle, at: sampleDate)
                 )
             }
@@ -100,7 +100,7 @@ struct QuotaReplenishment: Sendable {
             if !matches && !direct {
                 let stale = retired.contains { deadline, wasDirect in
                     deadline > date && (Self.sameReset(next.reset, deadline) ||
-                        (pool == CodexQuota.Pool.codex.rawValue && minutes == 10_080 && wasDirect &&
+                        (CodexQuota.supportsCodexWork(pool) && minutes == 10_080 && wasDirect &&
                          CodexQuota.Window.matchesWeeklyAccountReset(next.reset, deadline, at: date)))
                 }
                 if stale {
@@ -165,7 +165,7 @@ struct QuotaReplenishment: Sendable {
                 let confirmed = pending.flatMap { lower -> QuotaReading? in
                     // A matching account response can immediately confirm the
                     // first new-cycle snapshot, even when its countdown drifted.
-                    if direct, !matches, pool == "codex", minutes == 10_080,
+                    if direct, !matches, CodexQuota.supportsCodexWork(pool), minutes == 10_080,
                        lower.used == next.used,
                        CodexQuota.Window.matchesWeeklyAccountReset(lower.reset, next.reset, at: lower.date) {
                         return lower

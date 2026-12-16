@@ -61,7 +61,7 @@ struct CodexCreditBalance: Equatable, Sendable, Codable {
 /// Server-reported limits preserved as one atomic snapshot. `primary` is NOT always five hours:
 /// Pro can report its weekly limit there, with no secondary limit at all.
 struct CodexQuota: Equatable, Sendable, Codable {
-    enum Pool: String, Codable, Sendable { case codex, chatgpt }
+    enum Pool: String, Codable, Sendable { case codex, chatgpt, shared }
 
     struct Window: Equatable, Identifiable, Sendable, Codable {
         let id: String
@@ -115,8 +115,11 @@ struct CodexQuota: Equatable, Sendable, Codable {
     var poolID: String { limitID ?? Pool.codex.rawValue }
     var pool: Pool? { Pool(rawValue: poolID) }
 
+    static func supportsCodexWork(_ id: String?) -> Bool { id == "codex" || id == "shared" }
+    var supportsCodexWork: Bool { Self.supportsCodexWork(poolID) }
+
     func isOlderWeek(than other: Self) -> Bool {
-        guard pool == .codex, other.pool == .codex, let accountKey, accountKey == other.accountKey,
+        guard supportsCodexWork, other.poolID == poolID, let accountKey, accountKey == other.accountKey,
               let local = windows.first(where: { $0.minutes == 10_080 }),
               let active = other.windows.first(where: { $0.id == local.id && $0.minutes == 10_080 }) else { return false }
         return Window.isOlderWeek(local.resetsAt, than: active.resetsAt, at: max(observedAt, other.observedAt))
@@ -125,7 +128,7 @@ struct CodexQuota: Equatable, Sendable, Codable {
     /// Caller selected this account and pool. Keep the log's measured usage and
     /// timestamp, with the account's fixed reset as the identity of the weekly fit.
     func anchoredWeeklyWindow(_ window: Window, accountSnapshot: Self?) -> Window {
-        guard pool == .codex, window.minutes == 10_080, let accountKey, let accountSnapshot,
+        guard supportsCodexWork, window.minutes == 10_080, let accountKey, let accountSnapshot,
               accountSnapshot.pool == pool, accountSnapshot.accountKey == accountKey,
               accountSnapshot.observedAt <= observedAt,
               let official = accountSnapshot.windows.first(where: { $0.id == window.id && $0.minutes == window.minutes }),

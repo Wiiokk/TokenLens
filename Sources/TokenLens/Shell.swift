@@ -167,10 +167,12 @@ final class NativeRangeSegments: NSSegmentedControl {
         #endif
         control.setAccessibilityLabel(tr("时间范围"))
         control.controlSize = .extraLarge
-        control.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
-        // AppKit adds the native segment insets, placing consecutive labels 60 pt apart.
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+        control.font = font
+        // Preserve the original capsule width unless a localized title needs more space.
         for (index, range) in TimeRange.allCases.enumerated() {
-            control.setWidth(55, forSegment: index)
+            let title = (range.label as NSString).size(withAttributes: [.font: font]).width
+            control.setWidth(max(55, ceil(title) + 2), forSegment: index)
             control.setToolTip(range == .custom ? tr("选择或修改日期范围") : range.longLabel, forSegment: index)
         }
         return control

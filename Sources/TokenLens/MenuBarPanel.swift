@@ -9,9 +9,11 @@ struct MenuBarPanel: View {
     var screen: () -> NSScreen? = { NSScreen.main }
     @ViewState private var height = preferredHeight
     static let preferredHeight: CGFloat = 510
-    static let width: CGFloat = 370
+    // Reserve room for longer labels without moving the panel when the model or cost changes.
+    static let width: CGFloat = AppLanguage.current.defaultUnits == .western ? 414 : 370
     @ViewState private var presentedAt = Date.now
     @ViewState private var quotaDetails = false
+    @ViewState private var viewingCodexAccounts = false
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @ViewState private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -45,7 +47,13 @@ struct MenuBarPanel: View {
                             }
                         }
                         panelSection { quotaBlock }
-                            .onChange(of: settings.homeProvider) { quotaDetails = false }
+                            .interactionMotion(value: viewingCodexAccounts)
+                            .onChange(of: settings.homeProvider) {
+                                quotaDetails = false
+                                viewingCodexAccounts = false
+                            }
+                            .onChange(of: settings.codexEnabled) { viewingCodexAccounts = false }
+                            .onDisappear { viewingCodexAccounts = false }
                             .task(id: settings.homeProvider) {
                                 if settings.homeProvider == .deepseek { await settings.refreshDeepSeekBalance(manual: false) }
                             }
@@ -107,7 +115,15 @@ struct MenuBarPanel: View {
     @ViewBuilder
     private var quotaBlock: some View {
         switch settings.homeProvider {
-        case .chatgpt: codexPlanBlock
+        case .chatgpt:
+            // The status item already owns a transient NSPopover. Keep editing in
+            // its key window and reuse its scroll view instead of opening a child.
+            if settings.codexEnabled && viewingCodexAccounts {
+                CodexAccountPopover(onClose: { viewingCodexAccounts = false })
+                    .transition(.opacity)
+            } else {
+                codexPlanBlock.transition(.opacity)
+            }
         case .claude:
             if store.plan.active { planBlock }
             else { emptyState(tr("暂无 Claude 套餐额度"), symbol: "gauge.with.dots.needle.50percent") }
@@ -262,13 +278,13 @@ struct MenuBarPanel: View {
                 // A whole day vs part of today reads as a drop every morning; show yesterday's total instead.
                 if let y = yesterday, y.total > 0 {
                     RollingNumber(tr("昨天 ") + Fmt.tokens(y.total) + " · " + Fmt.coveredMoney(y))
-                        .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
             Spacer(minLength: 8)
             Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 3) {
                 stat(tr("费用"), Fmt.coveredMoney(t), t.amount.entirelyUnpriced ? nil : t.cost) { Fmt.coveredMoney(t, value: $0) }
-                stat(tr("请求"), tr("\(t.requests) 次"), Double(t.requests)) { String(Int($0.rounded())) + tr(" 次") }
+                stat(tr("请求"), Fmt.exact(t.requests), Double(t.requests)) { Fmt.exact(Int($0.rounded())) }
                 stat(tr("命中"), Fmt.percent(t.hitRate, digits: 0), t.hitRate) { Fmt.percent($0, digits: 0) }
                 stat(tr("节省"), Fmt.coveredMoney(t, value: t.saved), t.amount.entirelyUnpriced ? nil : t.saved) { Fmt.coveredMoney(t, value: $0) }
             }
@@ -277,8 +293,10 @@ struct MenuBarPanel: View {
 
     private func stat(_ label: String, _ value: String, _ numeric: Double?, counting: @escaping (Double) -> String) -> some View {
         GridRow {
-            Text(label).font(.mono(10)).foregroundStyle(.secondary)
-            RollingNumber(value, value: numeric, counting: counting).font(.mono(11.5, weight: .semibold)).monospacedDigit().lineLimit(1)
+            Text(label).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.83)
+            RollingNumber(value, value: numeric, counting: counting)
+                .font(.mono(11.5, weight: .semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.82).layoutPriority(1).help(value)
         }
     }
 
@@ -335,36 +353,56 @@ struct MenuBarPanel: View {
     private var codexPlanBlock: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let reports = store.reportedQuotas
-            if settings.codexEnabled && !reports.isEmpty {
+            if settings.codexEnabled && (store.verifyingCodexAccount || store.codexSwitchUnconfirmed) {
+                VStack(alignment: .leading, spacing: 6) {
+                    CodexAccountButton(now: context.date) { viewingCodexAccounts = true }
+                    CodexAccountStatus(showsRetry: true)
+                }
+            } else if settings.codexEnabled && !reports.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(reports) { report in
                         VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                sectionTitle(report.title, trailing: [report.snapshot.planLabel, report.note(at: context.date)]
-                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                            HStack(spacing: 6) {
                                 if report.id == reports.first?.id {
+                                    Text(report.title).font(.mono(10, weight: .semibold))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 0)
+                                    CodexAccountButton(now: context.date) { viewingCodexAccounts = true }
+                                        .help(report.note(at: context.date))
                                     Button { quotaDetails.toggle() } label: {
                                         Image(systemName: quotaDetails ? "chevron.up" : "chevron.down")
                                     }.buttonStyle(.plain).accessibilityLabel(quotaDetails ? tr("收起额度详情") : tr("展开额度详情"))
+                                } else {
+                                    sectionTitle(report.title, trailing: report.note(at: context.date))
                                 }
+                            }
+                            if quotaDetails && report.id == reports.first?.id {
+                                Text([report.snapshot.planLabel, report.note(at: context.date)]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.mono(10)).foregroundStyle(.secondary)
                             }
                             if report.snapshot.windows.isEmpty {
                                 Text(tr("未返回有效窗口")).font(.mono(10)).foregroundStyle(.secondary)
                             } else {
                                 // Retain every reported window and wrap extra pools inside the popover.
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 154), spacing: 10, alignment: .topLeading)],
+                                let columns = report.snapshot.windows.count == 1 ? GridItem.Size.flexible() : .adaptive(minimum: 154)
+                                LazyVGrid(columns: [GridItem(columns, spacing: 10, alignment: .topLeading)],
                                           alignment: .leading, spacing: 8) {
                                     ForEach(report.snapshot.windows) { window in
                                         CodexQuotaOutlook(report: report, window: window, now: context.date,
                                                           compact: true, expanded: quotaDetails, explainsForecast: false, menu: true)
                                     }
                                 }
+                                .id(report.snapshot.accountKey)
                             }
                         }
                     }
                 }
                 .interactionMotion(value: quotaDetails)
             } else {
+                if settings.codexEnabled {
+                    CodexAccountButton(now: context.date) { viewingCodexAccounts = true }
+                }
                 emptyState(settings.codexEnabled ? tr("暂无 Codex 额度快照") : tr("Codex 数据源已停用"),
                            symbol: "gauge.with.dots.needle.50percent")
             }
@@ -374,7 +412,7 @@ struct MenuBarPanel: View {
     private var planBlock: some View {
         let p = store.plan
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("CLAUDE " + p.label.uppercased(), trailing: p.multiple >= 1 ? String(format: tr("本期 %.1f× 订阅费"), p.multiple) : nil, numeric: p.multiple)
+            sectionTitle("CLAUDE " + p.label.uppercased(), trailing: p.multiple >= 1 ? String(format: tr("本期 %.1f× 订阅费"), locale: AppLanguage.displayLocale, p.multiple) : nil, numeric: p.multiple)
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 ClaudePaceGroup { session, weekly in
                     HStack(alignment: .top, spacing: 12) {
@@ -483,7 +521,7 @@ struct MenuBarPanel: View {
             .chartYAxis(.hidden)
             .chartXAxis {
                 AxisMarks(values: .stride(by: .day)) { _ in
-                    AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true).font(.mono(9))
+                    AxisValueLabel(format: .dateTime.weekday(.narrow).locale(AppLanguage.displayLocale), centered: true).font(.mono(9))
                 }
             }
             .frame(height: 48)
@@ -498,6 +536,7 @@ struct MenuBarPanel: View {
             HStack {
                 Text(tr("本月 · ") + store.scope.label).font(.mono(10)).foregroundStyle(.secondary)
                 RollingNumber(Fmt.coveredMoney(m.amount), value: m.amount.entirelyUnpriced ? nil : m.spent).font(.mono(12, weight: .semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                 if budget > 0 {
                     RollingNumber("/ " + Fmt.money(budget, digits: 0), value: budget).font(.mono(10.5)).foregroundStyle(.secondary)
                 }
@@ -523,7 +562,7 @@ struct MenuBarPanel: View {
                 Group {
                     if let numeric { RollingNumber(trailing, value: numeric) }
                     else { Text(trailing) }
-                }.font(.mono(10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                }.font(.mono(10).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             }
         }
     }

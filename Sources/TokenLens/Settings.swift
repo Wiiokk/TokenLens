@@ -167,7 +167,7 @@ final class AppSettings {
         exchangeRate = savedRate.isFinite && savedRate >= 0.0001 ? savedRate : 6.6774
         autoUpdateRate = d.object(forKey: "autoUpdateRate") as? Bool ?? true
         rateUpdatedAt = d.object(forKey: "rateUpdatedAt") as? Date
-        units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? (AppLanguage.current == .english ? .western : .chinese)
+        units = UnitStyle(rawValue: d.string(forKey: "units") ?? "") ?? AppLanguage.current.defaultUnits
         quotaPaceWindow = QuotaPaceWindow(rawValue: d.string(forKey: "quotaPaceWindow") ?? "") ?? .automatic
         refreshSeconds = d.object(forKey: "refreshSeconds") as? Int ?? 300
         claudeEnabled = d.object(forKey: "claudeEnabled") as? Bool ?? true

@@ -69,8 +69,8 @@ struct CodexResetCardHistory: Sendable {
               let missing = oldCards.values.first(where: { cards[$0.id] == nil }),
               missing.resetType == "codexRateLimits",
               (missing.expiresAt.map { $0 > next.observedAt } ?? (missing.neverExpires == true)),
-              let before = prior.buckets.first(where: { $0.direct && $0.id == "codex" })?.snapshot,
-              let after = next.buckets.first(where: { $0.direct && $0.id == "codex" })?.snapshot,
+              let before = prior.buckets.first(where: { $0.direct && $0.supportsCodexWork })?.snapshot,
+              let after = next.buckets.first(where: { $0.direct && $0.id == before.poolID })?.snapshot,
               before.accountKey == prior.accountKey, after.accountKey == next.accountKey,
               before.planType == after.planType else { return nil }
         let recovered = [300, 10_080].contains { duration in

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./README.md">简体中文</a>　·　<strong>English</strong>　·　<a href="./README.ko.md">한국어</a>
+  <a href="./README.md">简体中文</a> · <strong>English</strong> · <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.ja.md">日本語</a> · <a href="./docs/guide.es.md">Español</a> · <a href="./docs/guide.fr.md">Français</a> · <a href="./docs/guide.de.md">Deutsch</a> · <a href="./docs/guide.pt-BR.md">Português (Brasil)</a>
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@ Coverage depends on the fields each client supplies. Codex logs alone cannot tel
 2. Open Data Sources and check that your client has readable records. Local usage works without an API key.
 3. Select a service and date range on the dashboard. With Token Lens active, press **⌘⇧M** for the menu bar panel or **⌘2** for the request feed.
 
-Token Lens follows your system language by default. Choose English, Simplified Chinese or Korean under Language in Settings → General, then relaunch. Downloads and in-app updates work without a GitHub account.
+Token Lens follows your system language by default. Choose English, Simplified Chinese, Korean, Japanese, Spanish, French, German or Brazilian Portuguese (build 66 or later) under Language in Settings → General, then relaunch. Downloads and in-app updates work without a GitHub account.
 
 [Connect clients](./docs/guide.en.md#sources) · [Find missing records](./docs/guide.en.md#troubleshooting) · [Verify updates](./docs/guide.en.md#updates)
 

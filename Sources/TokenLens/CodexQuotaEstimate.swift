@@ -245,9 +245,7 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             // Subtract an uncertainty band from each error. Two quantized endpoints can
             // differ by up to a full point from the underlying change. An exact repeat
             // inside this band supplies no information on which predictor is better.
-            let uncertainty = [start.used, end.used].reduce(0.0) {
-                $0 + ($1.rounded() == $1 ? 0.5 : 0.05)
-            }
+            let uncertainty = start.roundingAllowance + end.roundingAllowance
             func error(_ rate: Double) -> Double { max(0, abs(rate * work.total - change) - uncertainty) }
             let check = Check(trainedRate: rates.long, work: work, longError: error(rates.long), recentError: error(rates.recent),
                               frozenError: max(0, change - uncertainty))
@@ -335,11 +333,38 @@ struct CodexQuotaEstimate: Equatable, Sendable {
 
     static func evaluate(points rawPoints: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
                     reset: Date, now: Date, weekly: Bool = false, boosted: Bool = false) -> Fit {
+        var shared: SharedUsage?
+        return evaluate(points: rawPoints, work: work, reset: reset, now: now, weekly: weekly, boosted: boosted,
+                        shared: &shared)
+    }
+
+    /// Per-replay only. Never carry an attribution decision across accounts or reset cycles.
+    struct SharedUsage {
+        var unexplained: Double?
+        var paceStart: Date?
+    }
+
+    /// Compare against *preceding* compatible steps. Whole-point endpoints alone can
+    /// contribute one point of rounding error. We cannot infer which client spent the excess.
+    private static func excess(from start: CodexQuotaForecast.Point, to end: CodexQuotaForecast.Point,
+                               volume: Volume, history: [Calibration], weekly: Bool, since correction: Date?) -> Double? {
+        let change = end.used - start.used
+        guard change > 0, !volume.unknown, volume.provisionalUntil == nil else { return nil }
+        if volume.requests == 0 { return change }
+        guard let rates = Rates(history: history, matching: volume, weekly: weekly, since: correction) else { return nil }
+        let expected = max(rates.long, rates.recent) * volume.total
+        let uncertainty = start.roundingAllowance + end.roundingAllowance
+        guard change > expected + uncertainty, !Rates.comparable(change, to: expected) else { return nil }
+        return change - expected
+    }
+
+    static func evaluate(points rawPoints: [CodexQuotaForecast.Point], work: [CodexQuotaWork],
+                         reset: Date, now: Date, weekly: Bool, boosted: Bool, shared: inout SharedUsage?) -> Fit {
         let points = weekly ? reconciledWeeklyPoints(rawPoints) : rawPoints
-        guard points.count >= (weekly ? 2 : 3), let first = points.first, let latest = points.last else { return .waiting(.insufficientSteps) }
-        guard latest.used < 100 else { return .unavailable }
+        guard points.count >= (weekly || shared != nil ? 2 : 3), let first = points.first, let latest = points.last else { return .waiting(.insufficientSteps) }
+        guard latest.used < 100 || shared != nil else { return .unavailable }
         guard latest.date <= now, now < reset, now.timeIntervalSince(latest.date) <= 7_200 else { return .waiting(.staleMeasurement) }
-        guard !work.isEmpty else { return .waiting(.awaitingConfirmedWork) }
+        guard !work.isEmpty || shared != nil else { return .waiting(.awaitingConfirmedWork) }
         var hist: [Calibration] = []
         var start: CodexQuotaForecast.Point? = first
         var highWater = first.used
@@ -358,11 +383,19 @@ struct CodexQuotaEstimate: Equatable, Sendable {
                 validation.accumulated.add(work[cursor])
                 cursor += 1
             }
+            // Neither fit nor score a local predictor on spending we cannot account for.
+            // Keep the good training prefix, then wait for a clean measured step to resume.
+            let extra: Double?
+            if shared != nil, let start, point.used > previous.used {
+                extra = excess(from: start, to: point, volume: volume, history: hist, weekly: weekly, since: lastCorrection)
+            } else {
+                extra = nil
+            }
             // A reversal or its recovery makes this entire validation span ambiguous.
             let confirmedDip = weekly && point.direct && start == nil && point.used < highWater
             let interrupted = point.used < previous.used || start == nil
-            let closeCheck = interrupted || validation.ready(at: point)
-            if closeCheck && !interrupted { validation.finish(at: point, rows: work[validation.cursor..<cursor]) }
+            let closeCheck = interrupted || extra != nil || validation.ready(at: point)
+            if closeCheck && !interrupted && extra == nil { validation.finish(at: point, rows: work[validation.cursor..<cursor]) }
             defer {
                 if closeCheck {
                     validation.start = point
@@ -409,6 +442,13 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             }
             highWater = max(highWater, point.used)
             guard let baseline = start else { continue }
+            if let extra {
+                let total = (shared?.unexplained ?? 0) + extra
+                shared = SharedUsage(unexplained: total, paceStart: point.date)
+                start = point
+                volume = Volume()
+                continue
+            }
             let change = point.used - baseline.used
             guard change >= 1 else { continue }
             // Concurrent streams can acknowledge a boundary request a moment after
@@ -427,12 +467,16 @@ struct CodexQuotaEstimate: Equatable, Sendable {
             }
             if !volume.unknown, volume.provisionalUntil == nil, volume.requests >= 2, change <= 10,
                volume.latestConfirmation.map({ $0 <= point.date }) ?? true {
+                shared?.unexplained = nil
                 if hist.count == 64 { hist.removeFirst() }
                 hist.append(Calibration(volume: volume, points: change, duration: point.date.timeIntervalSince(baseline.date), end: point.date))
             }
             start = point
             volume = Volume()
         }
+        guard latest.used < 100 else { return .unavailable }
+        if shared?.unexplained != nil { return .atMeasurement }
+        guard !work.isEmpty else { return .waiting(.awaitingConfirmedWork) }
         guard hist.count >= (weekly ? 1 : 2) else { return .waiting(.insufficientSteps) }
 
         var pending = Volume(), beforeLatest = Volume()

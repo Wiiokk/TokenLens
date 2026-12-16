@@ -104,6 +104,7 @@ struct Entry {
         for scheme in [ColorScheme.dark, .light] {
             let panel = MenuBarPanel()
                 .environment(store).environment(settings)
+                .environment(\.locale, AppLanguage.displayLocale)
                 .environment(\.colorScheme, scheme).environment(\.motionDisabled, true)
             guard let png = MenuBarDiagnostics.capture(panel, scheme: scheme) else { continue }
             let base = url.deletingPathExtension()

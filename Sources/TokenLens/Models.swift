@@ -729,7 +729,7 @@ enum Fmt {
     /// Splits a value into a number and a magnitude unit: (5.78, "亿").
     static func compactParts(_ v: Double) -> (String, String) {
         let a = abs(v)
-        let sig = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...3))
+        let sig = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...3)).locale(AppLanguage.displayLocale)
         switch units {
         case .chinese:
             if a >= 1e8 { return ((v / 1e8).formatted(sig), tr("亿")) }
@@ -739,7 +739,7 @@ enum Fmt {
             if a >= 1e6 { return ((v / 1e6).formatted(sig), "M") }
             if a >= 1e3 { return ((v / 1e3).formatted(sig), "K") }
         }
-        return (Int(v.rounded()).formatted(), "")
+        return (Int(v.rounded()).formatted(.number.locale(AppLanguage.displayLocale)), "")
     }
 
     static func compact(_ v: Double) -> String {
@@ -749,22 +749,22 @@ enum Fmt {
 
     static func tokens(_ v: Int) -> String { compact(Double(v)) }
 
-    static func exact(_ v: Int) -> String { v.formatted() }
+    static func exact(_ v: Int) -> String { v.formatted(.number.locale(AppLanguage.displayLocale)) }
 
     static func billingMoney(_ value: Double, currency: Currency? = nil) -> String {
-        (currency ?? Self.currency).symbol + value.formatted(.number.precision(.fractionLength(2...8)))
+        (currency ?? Self.currency).symbol + value.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(2...8)))
     }
 
     static func money(_ v: Double, digits: Int? = nil, currency: Currency? = nil) -> String {
         let s = (currency ?? Self.currency).symbol
-        if v != 0 && abs(v) < 0.01 { return "<" + s + "0.01" }
+        if v != 0 && abs(v) < 0.01 { return "<" + s + 0.01.formatted(.number.locale(AppLanguage.displayLocale)) }
         // Keep amounts to ~8 characters so they fit tiles and table cells at any size.
         if digits == nil, abs(v) >= 1_000_000 {
             let (n, u) = compactParts(v)
             return s + n + u
         }
         let d = digits ?? (abs(v) >= 1_000 ? 0 : 2)
-        return s + v.formatted(.number.precision(.fractionLength(d)))
+        return s + v.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(d)))
     }
 
     static func coveredMoney(_ totals: Totals, value: Double? = nil, digits: Int? = nil,
@@ -789,14 +789,14 @@ enum Fmt {
     /// "11/1" for a one-day range, "10/3–11/1" otherwise (the interval's end is exclusive).
     static func span(_ i: DateInterval) -> String {
         guard i.duration > 0 else { return "" }
-        let f = Date.FormatStyle().month(.defaultDigits).day()
+        let f = Date.FormatStyle().month(.defaultDigits).day().locale(AppLanguage.displayLocale)
         let last = i.end.addingTimeInterval(-1)
         let a = i.start.formatted(f), b = last.formatted(f)
         return a == b ? a : a + "–" + b
     }
 
     static func percent(_ v: Double, digits: Int = 1) -> String {
-        (v * 100).formatted(.number.precision(.fractionLength(digits))) + "%"
+        (v * 100).formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(digits))) + "%"
     }
 
     /// Compact duration for table cells: "45m", "3h08m", "1d19h".

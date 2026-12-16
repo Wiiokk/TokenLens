@@ -119,7 +119,7 @@ struct CodexQuotaOwner: Sendable, Codable {
     }
 
     mutating func confirm(_ quota: CodexQuota, info: [String: Any]?) -> [CodexWorkReceipt] {
-        let general = ownSegment && quota.accountKey != nil && quota.accountKey == account && quota.pool == .codex
+        let general = ownSegment && quota.accountKey != nil && quota.accountKey == account && quota.supportsCodexWork
         generalPoolAt = general ? quota.observedAt : nil
         defer { pending = nil }
         guard let account else { return [] }
@@ -426,8 +426,25 @@ actor CodexQuotaTail {
 struct CodexQuotaRefreshPolicy {
     private var nextAttempt = Date.distantPast
     private var failures = 0
+    private var switching = CodexAccountSwitch()
+
+    var authRevision: Int { switching.authRevision }
+    var hasPendingSwitch: Bool { switching.hasPendingSwitch }
+    var canRetryAuthImmediately: Bool { switching.canRetryAuthImmediately }
+
+    @discardableResult
+    mutating func observeAuth(root: String, current: CodexAccountLimits?, at now: Date, force: Bool = false) -> Bool {
+        switching.observeAuth(root: root, current: current, at: now, force: force)
+    }
+
+    mutating func noteActivity(_ update: CodexQuotaTail.Update, current: CodexAccountLimits?, at now: Date) {
+        switching.noteActivity(update, current: current, at: now)
+    }
 
     func shouldRead(reports: [ReportedQuota], at now: Date, recheckAccount: Bool = false) -> Bool {
+        guard !switching.reading else { return false }
+        // Account changes bypass the normal successful-read cooldown, never failure backoff.
+        if hasPendingSwitch { return failures == 0 || now >= nextAttempt }
         guard now >= nextAttempt else { return false }
         guard !recheckAccount, !reports.isEmpty else { return true }
         return reports.contains { report in
@@ -455,8 +472,12 @@ struct CodexQuotaRefreshPolicy {
         }
     }
 
-    mutating func started(at now: Date) { nextAttempt = now.addingTimeInterval(120) }
+    mutating func started(at now: Date) {
+        switching.started(at: now)
+        nextAttempt = now.addingTimeInterval(120)
+    }
     mutating func finished(success: Bool, at now: Date) {
+        switching.finished(success: success)
         failures = success ? 0 : min(failures + 1, 4)
         nextAttempt = now.addingTimeInterval(failures == 0 ? 120 : min(900, 60 * pow(2, Double(failures))))
     }

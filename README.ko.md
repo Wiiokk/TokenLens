@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="./README.md">简体中文</a>　·　<a href="./README.en.md">English</a>　·　<strong>한국어</strong>
+  <a href="./README.md">简体中文</a> · <a href="./README.en.md">English</a> · <strong>한국어</strong> · <a href="./docs/guide.ja.md">日本語</a> · <a href="./docs/guide.es.md">Español</a> · <a href="./docs/guide.fr.md">Français</a> · <a href="./docs/guide.de.md">Deutsch</a> · <a href="./docs/guide.pt-BR.md">Português (Brasil)</a>
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@
 2. 데이터 소스에서 사용 중인 클라이언트의 기록을 읽을 수 있는지 확인하세요. 로컬 사용량 확인에는 API 키가 필요하지 않습니다.
 3. 대시보드에서 서비스와 기간을 선택하세요. Token Lens가 활성화된 상태에서 **⌘⇧M**을 누르면 메뉴 막대 패널이, **⌘2**를 누르면 요청 내역이 열립니다.
 
-기본 언어는 시스템 설정을 따릅니다. 설정 → 일반 → 언어 → 표시 언어에서 한국어, 중국어 간체 또는 영어를 선택하고 앱을 다시 여세요. 다운로드와 앱 내 업데이트에는 GitHub 계정이 필요하지 않습니다.
+기본 언어는 시스템 설정을 따릅니다. 설정 → 일반 → 언어 → 표시 언어에서 한국어, 중국어 간체, 영어, 일본어, 스페인어, 프랑스어, 독일어 또는 포르투갈어(브라질) 중 하나를 선택하고 앱을 다시 여세요. 다운로드와 앱 내 업데이트에는 GitHub 계정이 필요하지 않습니다.
 
 [클라이언트 연결](./docs/guide.ko.md#sources) · [누락된 기록 확인](./docs/guide.ko.md#troubleshooting) · [업데이트 검증](./docs/guide.ko.md#updates)
 
