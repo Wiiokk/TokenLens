@@ -1,0 +1,41 @@
+name: 故障反馈 · Bug report
+description: 报告显示异常、统计偏差或崩溃。Report a display issue, incorrect total or crash.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **提交后内容公开。** 安全问题请[私下报告](https://github.com/Wiiokk/TokenLens/security/advisories/new)。请使用虚构数据，勿上传原始日志、会话、导出文件或凭据。截图请遮盖账号、路径、项目名和提示词。
+
+        **This issue will be public.** [Report security issues privately](https://github.com/Wiiokk/TokenLens/security/advisories/new). Use sample data. Omit raw logs, sessions, exports and credentials. Redact accounts, paths, project names and prompts in screenshots.
+  - type: input
+    id: versions
+    attributes:
+      label: 应用与系统版本 · App and macOS versions
+      placeholder: Token Lens 0.24.0 (65) · macOS 26.2
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: 涉及的客户端 · Affected client
+      multiple: true
+      options:
+        - ChatGPT / Codex
+        - Claude
+        - Google Antigravity
+        - DeepSeek
+        - 其他或无关 · Other or not applicable
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 · Steps to reproduce
+      description: 请写明所在页面、所选时间范围和操作。Include the screen, date range and actions.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果 · Expected and actual results
+      description: 如果问题偶尔出现，请说明频率。If it happens intermittently, mention how often.
+    validations:
+      required: true

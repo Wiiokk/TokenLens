@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 私下报告安全问题 · Report a vulnerability privately
+    url: https://github.com/Wiiokk/TokenLens/security/advisories/new
+    about: 请勿在公开 Issue 中披露漏洞细节。Keep vulnerability details out of public issues.
+  - name: 使用指南 · User guides
+    url: https://github.com/Wiiokk/TokenLens/blob/main/docs/guide.zh-CN.md
+    about: 查阅八种语言的安装、数据源与额度说明。Find setup, data source and quota guidance in eight languages.

@@ -1,4 +1,4 @@
-[← Token Lens](../README.en.md) · [简体中文](guide.zh-CN.md) · [English](guide.en.md) · [한국어](guide.ko.md) · [日本語](guide.ja.md) · [Español](guide.es.md) · [Français](guide.fr.md) · [Deutsch](guide.de.md) · **Português (Brasil)**
+[← Token Lens](../README.pt-BR.md) · [简体中文](guide.zh-CN.md) · [English](guide.en.md) · [한국어](guide.ko.md) · [日本語](guide.ja.md) · [Español](guide.es.md) · [Français](guide.fr.md) · [Deutsch](guide.de.md) · **Português (Brasil)**
 
 # Guia do Token Lens
 

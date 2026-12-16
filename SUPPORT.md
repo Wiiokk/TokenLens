@@ -4,7 +4,7 @@
 
 # 支持 Token Lens · Support Token Lens · Token Lens 후원
 
-[简体中文](README.md)　·　[English](README.en.md)　·　[한국어](README.ko.md)
+[简体中文](README.md) · [English](README.en.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
 如果 Token Lens 帮你看清了用量，欢迎请开发者喝杯咖啡。<br>
 If Token Lens made your usage easier to understand, you can buy the developer a coffee.<br>

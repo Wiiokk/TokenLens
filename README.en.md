@@ -1,49 +1,60 @@
 <p align="center">
-  <img src="docs/images/icon.png" width="88" height="88" alt="">
-</p>
-
-<h1 align="center">Token Lens</h1>
-
-<p align="center">
-  <strong>Trace AI usage on your Mac, from a weekly limit down to a single request.</strong><br>
-  ChatGPT / Codex · Claude · Google Antigravity · DeepSeek
+  <img src="docs/images/banner.png" width="1100" alt="Token Lens">
 </p>
 
 <p align="center">
-  <a href="./README.md">简体中文</a> · <strong>English</strong> · <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.ja.md">日本語</a> · <a href="./docs/guide.es.md">Español</a> · <a href="./docs/guide.fr.md">Français</a> · <a href="./docs/guide.de.md">Deutsch</a> · <a href="./docs/guide.pt-BR.md">Português (Brasil)</a>
+  <a href="./README.md">简体中文</a> · <strong>English</strong> · <a href="./README.ko.md">한국어</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.es.md">Español</a> · <a href="./README.fr.md">Français</a> · <a href="./README.de.md">Deutsch</a> · <a href="./README.pt-BR.md">Português (Brasil)</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/latest"><strong>Download for Mac ↗</strong></a>　·　<a href="./docs/guide.en.md">User guide</a>　·　<a href="./CHANGELOG.md">Changelog</a>　·　<a href="./SUPPORT.md">Support the project</a>
+  <strong>Track AI usage on your Mac, from your weekly quota down to a single request.</strong><br>
+  Codex · Claude · Antigravity · DeepSeek
+</p>
+
+<p align="center">
+  <a href="https://github.com/Wiiokk/TokenLens/releases/latest"><strong>↓ Download for Mac</strong></a> · <a href="./docs/guide.en.md">User guide</a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="./SUPPORT.md">Support</a><br>
+  <sub>macOS 26+ · Apple silicon · SwiftUI · Liquid Glass</sub>
 </p>
 
 <p align="center">
   <img src="docs/images/overview-en.png" width="1120" alt="Token Lens dashboard with sample activity, remaining quota and usage trends">
-  <br><sub>macOS 26+ · Apple silicon · Native SwiftUI and Liquid Glass · Sample data</sub>
+  <br><sub>Dashboard · Sample data</sub>
 </p>
 
-## Where did today’s quota go?
+<p align="center">
+  <strong>Download</strong> <a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.24.0">v0.24.0 (65)</a> 简体中文 · English · 한국어<br>
+  <strong>Source preview</strong> <a href="./CHANGELOG.md">main (66)</a> Eight languages · Multiple accounts & shared quotas
+</p>
 
-Two projects ran all morning and your quota took a dip. Check the pace in the menu bar, then click live usage in the dashboard. Follow the requests through the flow chart to see which model read the most cached tokens and which project sent the most fresh input.
+## Usage at a glance
+
+<table>
+<tr>
+<td width="40%" align="center" valign="middle">
+  <a href="./docs/images/menu-en-light.png"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/menu-en-dark.png">
+    <img src="./docs/images/menu-en-light.png" width="320" alt="Token Lens · Menu bar · Sample data">
+  </picture></a>
+  <br><sub>Menu bar · Sample data</sub>
+</td>
+<td width="60%" valign="middle">
+  <p><strong>Will your quota last until reset?</strong><br>Check the pace in the menu bar. Once there’s enough history, compare the projected time left with your provider’s latest reading.</p>
+  <p><strong>Which project used the most?</strong><br>Follow a request from the dashboard to its model, cache reads, writes and output. Compare prices using the same requests with another model.</p>
+  <p><strong>Switching accounts?</strong><br>Build 66 detects your active Codex account. Assign a local nickname and color, and mark a quota as shared with ChatGPT when you’ve confirmed it.</p>
+</td>
+</tr>
+</table>
+
+<details>
+<summary>More ways to use Token Lens</summary>
 
 | Question | Where to look |
 | --- | --- |
-| Will my quota last until reset? | The **quota card** puts the latest reading beside a local estimate. With enough data, check the trend, projected time to exhaustion and calibration history. |
 | How much has this task used? | Turn on **Boost** and pick a project. Track new tokens and requests as the client writes them. |
 | Why did the task take so long? | **Execution** lines up model responses, tool calls and approval waits so you can spot overlapping work. |
-| What would another model cost? | **Model comparison** applies a different model’s known prices to the same mix of input, cache and output. |
 | What changed this week? | Compare equal periods and export a **weekly PNG report**. Choose whether to include project names, session titles and amounts. |
 
-## What connects?
-
-| Service | Local records | Account data |
-| --- | --- | --- |
-| **ChatGPT / Codex** | Codex sessions and archives | Reported quota windows, reset history and weekly estimates |
-| **Claude** | Claude Code, Cowork and optional claude.ai chat sync (off by default) | Limits reported by the client or account, plus manual calibration |
-| **Google Antigravity** | Desktop, IDE and CLI steps with token counts | Model quotas via a compatible CLI signed in with Google |
-| **DeepSeek** | DeepSeek Harness and identifiable DeepSeek requests in other clients | Optional balance check with an API key |
-
-Coverage depends on the fields each client supplies. Codex logs alone cannot tell you how much ChatGPT web chat quota remains. **≈** marks an estimate. API-equivalent cost applies unit prices to observed usage. Check your provider’s bill for actual charges.
+</details>
 
 ## Get started
 
@@ -54,6 +65,17 @@ Coverage depends on the fields each client supplies. Codex logs alone cannot tel
 Token Lens follows your system language by default. Choose English, Simplified Chinese, Korean, Japanese, Spanish, French, German or Brazilian Portuguese (build 66 or later) under Language in Settings → General, then relaunch. Downloads and in-app updates work without a GitHub account.
 
 [Connect clients](./docs/guide.en.md#sources) · [Find missing records](./docs/guide.en.md#troubleshooting) · [Verify updates](./docs/guide.en.md#updates)
+
+## Supported clients
+
+| Service | Local records | Account data |
+| --- | --- | --- |
+| <img src="Sources/TokenLens/ProviderMarks/chatgpt.png" width="18" height="18" alt=""> **ChatGPT / Codex** | Codex sessions and archives | Reported quota windows, reset history and weekly estimates |
+| <img src="Sources/TokenLens/ProviderMarks/claude.png" width="18" height="18" alt=""> **Claude** | Claude Code, Cowork and optional claude.ai chat sync (off by default) | Limits reported by the client or account, plus manual calibration |
+| <img src="Sources/TokenLens/ProviderMarks/antigravity.png" width="18" height="18" alt=""> **Google Antigravity** | Desktop, IDE and CLI steps with token counts | Model quotas via a compatible CLI signed in with Google |
+| <img src="Sources/TokenLens/ProviderMarks/deepseek.png" width="18" height="18" alt=""> **DeepSeek** | DeepSeek Harness and identifiable DeepSeek requests in other clients | Optional balance check with an API key |
+
+Coverage depends on the fields each client supplies. Codex logs alone cannot tell you how much ChatGPT web chat quota remains. **≈** marks an estimate. API-equivalent cost applies unit prices to observed usage. Check your provider’s bill for actual charges.
 
 ## Data and privacy
 
@@ -66,3 +88,7 @@ To report an issue, share the app version, steps to reproduce and a redacted scr
 If Token Lens helped you explain a spike in usage, you can [support the project via Alipay or WeChat Pay](./SUPPORT.md). You can also open Help → Support Token Lens in the app.
 
 All rights reserved. The source is available for inspection. Unmodified official releases are for personal, noncommercial use only. Adaptation, redistribution and commercial use require prior written permission. See the [license](./LICENSE).
+
+---
+
+[Report an issue](https://github.com/Wiiokk/TokenLens/issues/new?template=01-bug.yml) · [Request a feature](https://github.com/Wiiokk/TokenLens/issues/new?template=02-feature.yml) · [Report a security issue privately](https://github.com/Wiiokk/TokenLens/security/advisories/new) · [License](./LICENSE)
