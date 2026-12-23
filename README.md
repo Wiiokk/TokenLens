@@ -23,8 +23,16 @@
 
 <p align="center">
   <strong>下载版</strong> <a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.24.0">v0.24.0 (65)</a> 简体中文 · English · 한국어<br>
-  <strong>源码预览</strong> <a href="./CHANGELOG.md">main (66)</a> 八种语言 · 多账号 · 共享额度
+  <strong>源码预览</strong> <a href="./CHANGELOG.md">main (71)</a> 八种语言 · 多账号 · 共享额度
 </p>
+
+## 让小绫留意工作进度
+
+<img src="Sources/TokenLens/PetArt/face.png" width="76" align="left" alt="小绫">
+
+在主窗口左下角点 **小绫**，查看今日消耗、额度和等待回应的会话。可按需开启桌面陪伴、专注倒计时和动作预览。小绫复用本机账本，锁屏时停止绘制。
+
+[桌面伙伴使用指南](docs/companion.md) · 源码构建 71，尚未包含在上方下载版中。
 
 ## 在菜单栏掌握用量
 

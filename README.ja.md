@@ -18,7 +18,7 @@
 
 <p align="center">
   <strong>配布版</strong> <a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.24.0">v0.24.0 (65)</a> 简体中文 · English · 한국어<br>
-  <strong>開発版</strong> <a href="./CHANGELOG.md">main (66)</a> 8 言語対応 · 複数アカウントと共有利用枠
+  <strong>開発版</strong> <a href="./CHANGELOG.md">main (71)</a> 8 言語対応 · 複数アカウントと共有利用枠
 </p>
 
 ## メニューバーで使用量を確認

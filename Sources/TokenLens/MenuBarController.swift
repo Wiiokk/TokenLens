@@ -6,6 +6,7 @@ import Observation
 /// Owning its lifecycle also lets navigation close it before activating another window.
 @MainActor
 final class MenuBarController: NSObject {
+    let pet: PetController
     private let store: UsageStore
     private let settings: AppSettings
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -16,6 +17,7 @@ final class MenuBarController: NSObject {
     private static let waitingIcon = NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: tr("会话等你确认"))
 
     init(store: UsageStore, settings: AppSettings) {
+        pet = PetController(store: store)
         self.store = store
         self.settings = settings
         notices = store.isDemo ? nil : ConsentNotifications()
@@ -36,6 +38,9 @@ final class MenuBarController: NSObject {
                  openSession: @escaping (ConsentSession) -> Void) {
         guard !installed else { return }
         installed = true
+        pet.install(openDashboard: { [weak self] in self?.navigate(openDashboard) }, openSession: { [weak self] session in
+            self?.navigate { openSession(session) }
+        })
         notices?.openSession = { [weak self] destination in self?.navigate { openSession(destination) } }
         let content = MenuBarPanel(onOpen: { [weak self] in
             self?.navigate(openDashboard)

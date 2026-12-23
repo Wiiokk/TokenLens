@@ -23,7 +23,7 @@
 
 <p align="center">
   <strong>Download</strong> <a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.24.0">v0.24.0 (65)</a> 简体中文 · English · 한국어<br>
-  <strong>Source preview</strong> <a href="./CHANGELOG.md">main (66)</a> Eight languages · Multiple accounts & shared quotas
+  <strong>Source preview</strong> <a href="./CHANGELOG.md">main (71)</a> Eight languages · Multiple accounts & shared quotas
 </p>
 
 ## Usage at a glance

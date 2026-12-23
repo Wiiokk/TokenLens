@@ -19,6 +19,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/TokenLens"
 cp -R "Sources/TokenLens/ProviderMarks" "$APP/Contents/Resources/"
+cp -R "Sources/TokenLens/PetArt" "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Helpers"
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx$MIN_MACOS" scripts/PetWake.swift -o "$APP/Contents/Helpers/PetWake"
+codesign --force --sign - "$APP/Contents/Helpers/PetWake"
 cp -R Sources/TokenLens/Translations/*.lproj "$APP/Contents/Resources/"
 # Drop local symbols only from the shipping copy. SwiftPM retains the matching binary and dSYM.
 xcrun strip -x "$APP/Contents/MacOS/TokenLens"
@@ -40,7 +44,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.24.0</string>
-    <key>CFBundleVersion</key><string>66</string>
+    <key>CFBundleVersion</key><string>71</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>

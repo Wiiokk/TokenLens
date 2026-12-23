@@ -632,6 +632,7 @@ private struct DashboardDocument: View {
 struct Sidebar: View {
     @Binding var page: Page
     @Environment(UsageStore.self) private var store
+    @Environment(PetShortcut.self) private var companion: PetShortcut?
 
     var body: some View {
         List(selection: Binding(get: { page }, set: { if let p = $0 { page = p } })) {
@@ -652,7 +653,15 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) { SidebarSummary().environment(\.boostCounting, store.boost.enabled).padding(10) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 8) {
+                if let companion, companion.available {
+                    PetSidebarButton(shortcut: companion)
+                }
+                SidebarSummary().environment(\.boostCounting, store.boost.enabled)
+            }
+            .padding(10)
+        }
     }
 }
 

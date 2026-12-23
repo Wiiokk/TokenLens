@@ -18,7 +18,7 @@
 
 <p align="center">
   <strong>Version publiée</strong> <a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.24.0">v0.24.0 (65)</a> 简体中文 · English · 한국어<br>
-  <strong>Code en développement</strong> <a href="./CHANGELOG.md">main (66)</a> 8 langues · Comptes multiples et quotas partagés
+  <strong>Code en développement</strong> <a href="./CHANGELOG.md">main (71)</a> 8 langues · Comptes multiples et quotas partagés
 </p>
 
 ## La consommation en un coup d’œil

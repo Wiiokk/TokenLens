@@ -55,7 +55,7 @@ struct MenuBarPanel: View {
                             .onChange(of: settings.codexEnabled) { viewingCodexAccounts = false }
                             .onDisappear { viewingCodexAccounts = false }
                             .task(id: settings.homeProvider) {
-                                if settings.homeProvider == .deepseek { await settings.refreshDeepSeekBalance(manual: false) }
+                                if !store.isDemo, settings.homeProvider == .deepseek { await settings.refreshDeepSeekBalance(manual: false) }
                             }
                         panelSection { trendSummary }
                         panelSection { sessionsBlock }.id("menu-sessions")
@@ -132,7 +132,7 @@ struct MenuBarPanel: View {
         case .deepseek:
             HStack {
                 sectionTitle(tr("DeepSeek 余额"), trailing: settings.deepSeekBalanceAt?.formatted(date: .omitted, time: .shortened))
-                if settings.hasDeepSeekKey {
+                if !store.isDemo, settings.hasDeepSeekKey {
                     Button { Task { await settings.refreshDeepSeekBalance() } } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless).disabled(settings.refreshingDeepSeekBalance).accessibilityLabel(tr("刷新 DeepSeek 余额"))
                 }

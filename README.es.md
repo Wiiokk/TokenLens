@@ -18,7 +18,7 @@
 
 <p align="center">
   <strong>Descarga</strong> <a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.24.0">v0.24.0 (65)</a> 简体中文 · English · 한국어<br>
-  <strong>Código en desarrollo</strong> <a href="./CHANGELOG.md">main (66)</a> 8 idiomas · Varias cuentas y cuotas compartidas
+  <strong>Código en desarrollo</strong> <a href="./CHANGELOG.md">main (71)</a> 8 idiomas · Varias cuentas y cuotas compartidas
 </p>
 
 ## El consumo de un vistazo

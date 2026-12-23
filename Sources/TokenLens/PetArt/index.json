@@ -1,0 +1,3053 @@
+[
+  {
+    "key": "pounce",
+    "name": "扑指针",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "pounce-0.png",
+        "ms": 190,
+        "w": 0.5642458100558659,
+        "h": 0.9804469273743017,
+        "dy": 0,
+        "sourceWidth": 202,
+        "sourceHeight": 351
+      },
+      {
+        "file": "pounce-1.png",
+        "ms": 140,
+        "w": 0.5782122905027933,
+        "h": 0.9581005586592178,
+        "dy": 0,
+        "sourceWidth": 207,
+        "sourceHeight": 343
+      },
+      {
+        "file": "pounce-2.png",
+        "ms": 135,
+        "w": 0.5865921787709497,
+        "h": 0.8910614525139665,
+        "dy": 0,
+        "sourceWidth": 210,
+        "sourceHeight": 319
+      },
+      {
+        "file": "pounce-3.png",
+        "ms": 170,
+        "w": 0.6229050279329609,
+        "h": 0.8072625698324022,
+        "dy": 0,
+        "sourceWidth": 223,
+        "sourceHeight": 289
+      },
+      {
+        "file": "pounce-4.png",
+        "ms": 95,
+        "w": 0.664804469273743,
+        "h": 0.9748603351955307,
+        "dy": 0,
+        "sourceWidth": 238,
+        "sourceHeight": 349
+      },
+      {
+        "file": "pounce-5.png",
+        "ms": 100,
+        "w": 0.6284916201117319,
+        "h": 0.9581005586592178,
+        "dy": 0,
+        "sourceWidth": 225,
+        "sourceHeight": 343
+      },
+      {
+        "file": "pounce-6.png",
+        "ms": 120,
+        "w": 0.611731843575419,
+        "h": 0.9553072625698324,
+        "dy": 0,
+        "sourceWidth": 219,
+        "sourceHeight": 342
+      },
+      {
+        "file": "pounce-7.png",
+        "ms": 125,
+        "w": 0.6089385474860335,
+        "h": 0.9413407821229051,
+        "dy": 0,
+        "sourceWidth": 218,
+        "sourceHeight": 337
+      },
+      {
+        "file": "pounce-8.png",
+        "ms": 180,
+        "w": 0.6145251396648045,
+        "h": 0.9776536312849162,
+        "dy": 0,
+        "sourceWidth": 220,
+        "sourceHeight": 350
+      },
+      {
+        "file": "pounce-9.png",
+        "ms": 390,
+        "w": 0.6229050279329609,
+        "h": 0.9860335195530726,
+        "dy": 0,
+        "sourceWidth": 223,
+        "sourceHeight": 353
+      },
+      {
+        "file": "pounce-10.png",
+        "ms": 175,
+        "w": 0.6145251396648045,
+        "h": 0.9972067039106145,
+        "dy": 0,
+        "sourceWidth": 220,
+        "sourceHeight": 357
+      },
+      {
+        "file": "pounce-11.png",
+        "ms": 220,
+        "w": 0.61731843575419,
+        "h": 1.0,
+        "dy": 0,
+        "sourceWidth": 221,
+        "sourceHeight": 358
+      }
+    ]
+  },
+  {
+    "key": "idle",
+    "name": "待机",
+    "group": "日常",
+    "frames": [
+      {
+        "file": "idle-0.png",
+        "ms": 1800,
+        "w": 0.6039783001808319,
+        "h": 0.9927667269439421,
+        "dy": 0.0,
+        "sourceWidth": 334,
+        "sourceHeight": 549
+      },
+      {
+        "file": "idle-1.png",
+        "ms": 90,
+        "w": 0.6003616636528029,
+        "h": 0.9529837251356239,
+        "dy": 0.0,
+        "sourceWidth": 332,
+        "sourceHeight": 527
+      },
+      {
+        "file": "idle-2.png",
+        "ms": 115,
+        "w": 0.6057866184448463,
+        "h": 0.9294755877034359,
+        "dy": 0.0,
+        "sourceWidth": 335,
+        "sourceHeight": 514
+      },
+      {
+        "file": "idle-3.png",
+        "ms": 90,
+        "w": 0.6039783001808319,
+        "h": 0.9656419529837251,
+        "dy": 0.0,
+        "sourceWidth": 334,
+        "sourceHeight": 534
+      },
+      {
+        "file": "idle-4.png",
+        "ms": 220,
+        "w": 0.6039783001808319,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 334,
+        "sourceHeight": 553
+      },
+      {
+        "file": "idle-5.png",
+        "ms": 1550,
+        "w": 0.6021699819168174,
+        "h": 0.9891500904159132,
+        "dy": 0.0,
+        "sourceWidth": 333,
+        "sourceHeight": 547
+      }
+    ]
+  },
+  {
+    "key": "running-right",
+    "name": "向右跑",
+    "group": "日常",
+    "frames": [
+      {
+        "file": "running-right-0.png",
+        "ms": 85,
+        "w": 0.665,
+        "h": 0.9525,
+        "dy": 0.0475,
+        "sourceWidth": 266,
+        "sourceHeight": 381
+      },
+      {
+        "file": "running-right-1.png",
+        "ms": 85,
+        "w": 0.6075,
+        "h": 0.995,
+        "dy": 0.005,
+        "sourceWidth": 243,
+        "sourceHeight": 398
+      },
+      {
+        "file": "running-right-2.png",
+        "ms": 85,
+        "w": 0.5925,
+        "h": 0.99,
+        "dy": 0.005,
+        "sourceWidth": 237,
+        "sourceHeight": 396
+      },
+      {
+        "file": "running-right-3.png",
+        "ms": 85,
+        "w": 0.585,
+        "h": 0.985,
+        "dy": 0.02,
+        "sourceWidth": 234,
+        "sourceHeight": 394
+      },
+      {
+        "file": "running-right-4.png",
+        "ms": 85,
+        "w": 0.66,
+        "h": 0.9675,
+        "dy": 0.03,
+        "sourceWidth": 264,
+        "sourceHeight": 387
+      },
+      {
+        "file": "running-right-5.png",
+        "ms": 85,
+        "w": 0.5975,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 239,
+        "sourceHeight": 400
+      },
+      {
+        "file": "running-right-6.png",
+        "ms": 85,
+        "w": 0.59,
+        "h": 0.9825,
+        "dy": 0.0125,
+        "sourceWidth": 236,
+        "sourceHeight": 393
+      },
+      {
+        "file": "running-right-7.png",
+        "ms": 85,
+        "w": 0.5875,
+        "h": 0.98,
+        "dy": 0.0275,
+        "sourceWidth": 235,
+        "sourceHeight": 392
+      }
+    ]
+  },
+  {
+    "key": "running-left",
+    "name": "向左跑",
+    "group": "日常",
+    "frames": [
+      {
+        "file": "running-left-0.png",
+        "ms": 85,
+        "w": 0.665,
+        "h": 0.9525,
+        "dy": 0.0475,
+        "sourceWidth": 266,
+        "sourceHeight": 381
+      },
+      {
+        "file": "running-left-1.png",
+        "ms": 85,
+        "w": 0.6075,
+        "h": 0.995,
+        "dy": 0.005,
+        "sourceWidth": 243,
+        "sourceHeight": 398
+      },
+      {
+        "file": "running-left-2.png",
+        "ms": 85,
+        "w": 0.5925,
+        "h": 0.99,
+        "dy": 0.005,
+        "sourceWidth": 237,
+        "sourceHeight": 396
+      },
+      {
+        "file": "running-left-3.png",
+        "ms": 85,
+        "w": 0.585,
+        "h": 0.985,
+        "dy": 0.02,
+        "sourceWidth": 234,
+        "sourceHeight": 394
+      },
+      {
+        "file": "running-left-4.png",
+        "ms": 85,
+        "w": 0.66,
+        "h": 0.9675,
+        "dy": 0.03,
+        "sourceWidth": 264,
+        "sourceHeight": 387
+      },
+      {
+        "file": "running-left-5.png",
+        "ms": 85,
+        "w": 0.5975,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 239,
+        "sourceHeight": 400
+      },
+      {
+        "file": "running-left-6.png",
+        "ms": 85,
+        "w": 0.59,
+        "h": 0.9825,
+        "dy": 0.0125,
+        "sourceWidth": 236,
+        "sourceHeight": 393
+      },
+      {
+        "file": "running-left-7.png",
+        "ms": 85,
+        "w": 0.5875,
+        "h": 0.98,
+        "dy": 0.0275,
+        "sourceWidth": 235,
+        "sourceHeight": 392
+      }
+    ]
+  },
+  {
+    "key": "waving",
+    "name": "挥手",
+    "group": "日常",
+    "frames": [
+      {
+        "file": "waving-0.png",
+        "ms": 115,
+        "w": 0.625,
+        "h": 0.998546511627907,
+        "dy": 0.0,
+        "sourceWidth": 430,
+        "sourceHeight": 687
+      },
+      {
+        "file": "waving-1.png",
+        "ms": 145,
+        "w": 0.6133720930232558,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 422,
+        "sourceHeight": 688
+      },
+      {
+        "file": "waving-2.png",
+        "ms": 325,
+        "w": 0.6119186046511628,
+        "h": 0.998546511627907,
+        "dy": 0.0,
+        "sourceWidth": 421,
+        "sourceHeight": 687
+      },
+      {
+        "file": "waving-3.png",
+        "ms": 150,
+        "w": 0.622093023255814,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 428,
+        "sourceHeight": 688
+      }
+    ]
+  },
+  {
+    "key": "jumping",
+    "name": "蹦高",
+    "group": "日常",
+    "frames": [
+      {
+        "file": "jumping-0.png",
+        "ms": 155,
+        "w": 0.613128368230409,
+        "h": 0.9223429631592897,
+        "dy": 0.003533881084901493,
+        "sourceWidth": 347,
+        "sourceHeight": 522
+      },
+      {
+        "file": "jumping-1.png",
+        "ms": 100,
+        "w": 0.6201961304002119,
+        "h": 0.9417793091262479,
+        "dy": 0.09188090820743881,
+        "sourceWidth": 351,
+        "sourceHeight": 533
+      },
+      {
+        "file": "jumping-2.png",
+        "ms": 180,
+        "w": 0.6307977736549165,
+        "h": 0.8711016874282179,
+        "dy": 0.2473716759431045,
+        "sourceWidth": 357,
+        "sourceHeight": 493
+      },
+      {
+        "file": "jumping-3.png",
+        "ms": 115,
+        "w": 0.6184291898577612,
+        "h": 0.9435462496686986,
+        "dy": 0.09011396766498807,
+        "sourceWidth": 350,
+        "sourceHeight": 534
+      },
+      {
+        "file": "jumping-4.png",
+        "ms": 190,
+        "w": 0.6184291898577612,
+        "h": 0.9523809523809523,
+        "dy": 0.0,
+        "sourceWidth": 350,
+        "sourceHeight": 539
+      }
+    ]
+  },
+  {
+    "key": "failed",
+    "name": "垂耳",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "failed-0.png",
+        "ms": 220,
+        "w": 0.6064073226544623,
+        "h": 0.9496567505720824,
+        "dy": 0.0,
+        "sourceWidth": 265,
+        "sourceHeight": 415
+      },
+      {
+        "file": "failed-1.png",
+        "ms": 220,
+        "w": 0.5881006864988558,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 257,
+        "sourceHeight": 437
+      },
+      {
+        "file": "failed-2.png",
+        "ms": 190,
+        "w": 0.5881006864988558,
+        "h": 0.9382151029748284,
+        "dy": 0.0,
+        "sourceWidth": 257,
+        "sourceHeight": 410
+      },
+      {
+        "file": "failed-3.png",
+        "ms": 200,
+        "w": 0.5903890160183066,
+        "h": 0.9016018306636155,
+        "dy": 0.0,
+        "sourceWidth": 258,
+        "sourceHeight": 394
+      },
+      {
+        "file": "failed-4.png",
+        "ms": 300,
+        "w": 0.5903890160183066,
+        "h": 0.8901601830663616,
+        "dy": 0.0,
+        "sourceWidth": 258,
+        "sourceHeight": 389
+      },
+      {
+        "file": "failed-5.png",
+        "ms": 500,
+        "w": 0.5949656750572082,
+        "h": 0.8352402745995423,
+        "dy": 0.0,
+        "sourceWidth": 260,
+        "sourceHeight": 365
+      },
+      {
+        "file": "failed-6.png",
+        "ms": 200,
+        "w": 0.5903890160183066,
+        "h": 0.8649885583524027,
+        "dy": 0.0,
+        "sourceWidth": 258,
+        "sourceHeight": 378
+      },
+      {
+        "file": "failed-7.png",
+        "ms": 300,
+        "w": 0.585812356979405,
+        "h": 0.9016018306636155,
+        "dy": 0.0,
+        "sourceWidth": 256,
+        "sourceHeight": 394
+      }
+    ]
+  },
+  {
+    "key": "waiting",
+    "name": "等回应",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "waiting-0.png",
+        "ms": 300,
+        "w": 0.5626043405676127,
+        "h": 0.9499165275459098,
+        "dy": 0.0,
+        "sourceWidth": 337,
+        "sourceHeight": 569
+      },
+      {
+        "file": "waiting-1.png",
+        "ms": 235,
+        "w": 0.5659432387312187,
+        "h": 0.9499165275459098,
+        "dy": 0.0,
+        "sourceWidth": 339,
+        "sourceHeight": 569
+      },
+      {
+        "file": "waiting-2.png",
+        "ms": 285,
+        "w": 0.5692821368948247,
+        "h": 0.989983305509182,
+        "dy": 0.0,
+        "sourceWidth": 341,
+        "sourceHeight": 593
+      },
+      {
+        "file": "waiting-3.png",
+        "ms": 480,
+        "w": 0.5943238731218697,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 356,
+        "sourceHeight": 599
+      },
+      {
+        "file": "waiting-4.png",
+        "ms": 255,
+        "w": 0.5525876460767947,
+        "h": 0.9415692821368948,
+        "dy": 0.0,
+        "sourceWidth": 331,
+        "sourceHeight": 564
+      },
+      {
+        "file": "waiting-5.png",
+        "ms": 300,
+        "w": 0.5609348914858097,
+        "h": 0.9415692821368948,
+        "dy": 0.0,
+        "sourceWidth": 336,
+        "sourceHeight": 564
+      }
+    ]
+  },
+  {
+    "key": "running",
+    "name": "掐诀",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "running-0.png",
+        "ms": 245,
+        "w": 0.5683333333333334,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 341,
+        "sourceHeight": 600
+      },
+      {
+        "file": "running-1.png",
+        "ms": 190,
+        "w": 0.5633333333333334,
+        "h": 0.9983333333333333,
+        "dy": 0.0,
+        "sourceWidth": 338,
+        "sourceHeight": 599
+      },
+      {
+        "file": "running-2.png",
+        "ms": 175,
+        "w": 0.5616666666666666,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 337,
+        "sourceHeight": 600
+      },
+      {
+        "file": "running-3.png",
+        "ms": 195,
+        "w": 0.5633333333333334,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 338,
+        "sourceHeight": 600
+      },
+      {
+        "file": "running-4.png",
+        "ms": 205,
+        "w": 0.565,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 339,
+        "sourceHeight": 600
+      },
+      {
+        "file": "running-5.png",
+        "ms": 190,
+        "w": 0.5633333333333334,
+        "h": 0.9983333333333333,
+        "dy": 0.0,
+        "sourceWidth": 338,
+        "sourceHeight": 599
+      }
+    ]
+  },
+  {
+    "key": "review",
+    "name": "托腮检查",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "review-0.png",
+        "ms": 310,
+        "w": 0.6018348623853211,
+        "h": 0.9871559633027523,
+        "dy": 0.0,
+        "sourceWidth": 328,
+        "sourceHeight": 538
+      },
+      {
+        "file": "review-1.png",
+        "ms": 260,
+        "w": 0.6,
+        "h": 0.9871559633027523,
+        "dy": 0.0,
+        "sourceWidth": 327,
+        "sourceHeight": 538
+      },
+      {
+        "file": "review-2.png",
+        "ms": 375,
+        "w": 0.6091743119266055,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 332,
+        "sourceHeight": 545
+      },
+      {
+        "file": "review-3.png",
+        "ms": 200,
+        "w": 0.6,
+        "h": 0.9871559633027523,
+        "dy": 0.0,
+        "sourceWidth": 327,
+        "sourceHeight": 538
+      },
+      {
+        "file": "review-4.png",
+        "ms": 265,
+        "w": 0.6055045871559633,
+        "h": 0.9174311926605505,
+        "dy": 0.0,
+        "sourceWidth": 330,
+        "sourceHeight": 500
+      },
+      {
+        "file": "review-5.png",
+        "ms": 250,
+        "w": 0.6018348623853211,
+        "h": 0.9871559633027523,
+        "dy": 0.0,
+        "sourceWidth": 328,
+        "sourceHeight": 538
+      }
+    ]
+  },
+  {
+    "key": "bonus1-0",
+    "name": "比心",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus1-0-0.png",
+        "ms": 155,
+        "w": 0.6269113149847095,
+        "h": 0.9969418960244648,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 326
+      },
+      {
+        "file": "bonus1-0-1.png",
+        "ms": 150,
+        "w": 0.6269113149847095,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 327
+      },
+      {
+        "file": "bonus1-0-2.png",
+        "ms": 320,
+        "w": 0.6238532110091743,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 204,
+        "sourceHeight": 327
+      },
+      {
+        "file": "bonus1-0-3.png",
+        "ms": 195,
+        "w": 0.6330275229357798,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 207,
+        "sourceHeight": 327
+      }
+    ]
+  },
+  {
+    "key": "bonus1-1",
+    "name": "击掌",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus1-1-0.png",
+        "ms": 155,
+        "w": 0.6017699115044248,
+        "h": 0.9823008849557522,
+        "dy": 0.0,
+        "sourceWidth": 204,
+        "sourceHeight": 333
+      },
+      {
+        "file": "bonus1-1-1.png",
+        "ms": 150,
+        "w": 0.6253687315634219,
+        "h": 0.9882005899705014,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 335
+      },
+      {
+        "file": "bonus1-1-2.png",
+        "ms": 320,
+        "w": 0.6312684365781711,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 339
+      },
+      {
+        "file": "bonus1-1-3.png",
+        "ms": 195,
+        "w": 0.6135693215339233,
+        "h": 0.9852507374631269,
+        "dy": 0.0,
+        "sourceWidth": 208,
+        "sourceHeight": 334
+      }
+    ]
+  },
+  {
+    "key": "bonus1-2",
+    "name": "作揖",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus1-2-0.png",
+        "ms": 155,
+        "w": 0.6101190476190477,
+        "h": 0.9940476190476191,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 334
+      },
+      {
+        "file": "bonus1-2-1.png",
+        "ms": 150,
+        "w": 0.6190476190476191,
+        "h": 0.9880952380952381,
+        "dy": 0.0,
+        "sourceWidth": 208,
+        "sourceHeight": 332
+      },
+      {
+        "file": "bonus1-2-2.png",
+        "ms": 320,
+        "w": 0.6339285714285714,
+        "h": 0.9077380952380952,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 305
+      },
+      {
+        "file": "bonus1-2-3.png",
+        "ms": 195,
+        "w": 0.6130952380952381,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 206,
+        "sourceHeight": 336
+      }
+    ]
+  },
+  {
+    "key": "bonus2-0",
+    "name": "捧茶",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus2-0-0.png",
+        "ms": 205,
+        "w": 0.621301775147929,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 210,
+        "sourceHeight": 338
+      },
+      {
+        "file": "bonus2-0-1.png",
+        "ms": 175,
+        "w": 0.621301775147929,
+        "h": 0.9970414201183432,
+        "dy": 0.0,
+        "sourceWidth": 210,
+        "sourceHeight": 337
+      },
+      {
+        "file": "bonus2-0-2.png",
+        "ms": 380,
+        "w": 0.6242603550295858,
+        "h": 0.9970414201183432,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 337
+      },
+      {
+        "file": "bonus2-0-3.png",
+        "ms": 265,
+        "w": 0.6242603550295858,
+        "h": 0.9970414201183432,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 337
+      }
+    ]
+  },
+  {
+    "key": "bonus2-1",
+    "name": "吃包子",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus2-1-0.png",
+        "ms": 205,
+        "w": 0.6209912536443148,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 343
+      },
+      {
+        "file": "bonus2-1-1.png",
+        "ms": 175,
+        "w": 0.6209912536443148,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 343
+      },
+      {
+        "file": "bonus2-1-2.png",
+        "ms": 380,
+        "w": 0.6239067055393586,
+        "h": 0.9970845481049563,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 342
+      },
+      {
+        "file": "bonus2-1-3.png",
+        "ms": 265,
+        "w": 0.6268221574344023,
+        "h": 0.9941690962099126,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 341
+      }
+    ]
+  },
+  {
+    "key": "bonus2-2",
+    "name": "糖葫芦",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus2-2-0.png",
+        "ms": 205,
+        "w": 0.6198830409356725,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 342
+      },
+      {
+        "file": "bonus2-2-1.png",
+        "ms": 175,
+        "w": 0.6198830409356725,
+        "h": 0.9970760233918129,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 341
+      },
+      {
+        "file": "bonus2-2-2.png",
+        "ms": 380,
+        "w": 0.6257309941520468,
+        "h": 0.9970760233918129,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 341
+      },
+      {
+        "file": "bonus2-2-3.png",
+        "ms": 265,
+        "w": 0.6198830409356725,
+        "h": 0.9970760233918129,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 341
+      }
+    ]
+  },
+  {
+    "key": "bonus3-0",
+    "name": "读书",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "bonus3-0-0.png",
+        "ms": 205,
+        "w": 0.6397694524495677,
+        "h": 0.9971181556195965,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus3-0-1.png",
+        "ms": 175,
+        "w": 0.6282420749279539,
+        "h": 0.9971181556195965,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus3-0-2.png",
+        "ms": 380,
+        "w": 0.6311239193083573,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 219,
+        "sourceHeight": 347
+      },
+      {
+        "file": "bonus3-0-3.png",
+        "ms": 265,
+        "w": 0.6657060518731989,
+        "h": 0.9971181556195965,
+        "dy": 0.0,
+        "sourceWidth": 231,
+        "sourceHeight": 346
+      }
+    ]
+  },
+  {
+    "key": "bonus3-1",
+    "name": "写字",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "bonus3-1-0.png",
+        "ms": 205,
+        "w": 0.6257142857142857,
+        "h": 0.9942857142857143,
+        "dy": 0.0,
+        "sourceWidth": 219,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus3-1-1.png",
+        "ms": 175,
+        "w": 0.6285714285714286,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus3-1-2.png",
+        "ms": 380,
+        "w": 0.6228571428571429,
+        "h": 0.9971428571428571,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus3-1-3.png",
+        "ms": 265,
+        "w": 0.6457142857142857,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 226,
+        "sourceHeight": 350
+      }
+    ]
+  },
+  {
+    "key": "bonus3-2",
+    "name": "打算盘",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "bonus3-2-0.png",
+        "ms": 205,
+        "w": 0.6353276353276354,
+        "h": 0.9943019943019943,
+        "dy": 0.0,
+        "sourceWidth": 223,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus3-2-1.png",
+        "ms": 175,
+        "w": 0.6324786324786325,
+        "h": 0.9971509971509972,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus3-2-2.png",
+        "ms": 380,
+        "w": 0.6239316239316239,
+        "h": 0.9971509971509972,
+        "dy": 0.0,
+        "sourceWidth": 219,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus3-2-3.png",
+        "ms": 265,
+        "w": 0.6410256410256411,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 225,
+        "sourceHeight": 351
+      }
+    ]
+  },
+  {
+    "key": "bonus4-0",
+    "name": "打哈欠",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus4-0-0.png",
+        "ms": 420,
+        "w": 0.6306306306306306,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 210,
+        "sourceHeight": 333
+      },
+      {
+        "file": "bonus4-0-1.png",
+        "ms": 350,
+        "w": 0.6276276276276276,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 209,
+        "sourceHeight": 333
+      },
+      {
+        "file": "bonus4-0-2.png",
+        "ms": 730,
+        "w": 0.6336336336336337,
+        "h": 0.993993993993994,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 331
+      },
+      {
+        "file": "bonus4-0-3.png",
+        "ms": 450,
+        "w": 0.6426426426426426,
+        "h": 0.996996996996997,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 332
+      }
+    ]
+  },
+  {
+    "key": "bonus4-1",
+    "name": "伸懒腰",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus4-1-0.png",
+        "ms": 420,
+        "w": 0.6323529411764706,
+        "h": 0.9794117647058823,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 333
+      },
+      {
+        "file": "bonus4-1-1.png",
+        "ms": 350,
+        "w": 0.6647058823529411,
+        "h": 0.9882352941176471,
+        "dy": 0.0,
+        "sourceWidth": 226,
+        "sourceHeight": 336
+      },
+      {
+        "file": "bonus4-1-2.png",
+        "ms": 730,
+        "w": 0.6794117647058824,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 231,
+        "sourceHeight": 340
+      },
+      {
+        "file": "bonus4-1-3.png",
+        "ms": 450,
+        "w": 0.638235294117647,
+        "h": 0.9794117647058823,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 333
+      }
+    ]
+  },
+  {
+    "key": "bonus4-2",
+    "name": "抱枕打盹",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus4-2-0.png",
+        "ms": 680,
+        "w": 0.5839571056962362,
+        "h": 0.8414291022986676,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 317
+      },
+      {
+        "file": "bonus4-2-1.png",
+        "ms": 870,
+        "w": 0.6184636619419229,
+        "h": 0.8547008547008548,
+        "dy": 0.0,
+        "sourceWidth": 233,
+        "sourceHeight": 322
+      },
+      {
+        "file": "bonus4-2-2.png",
+        "ms": 1050,
+        "w": 0.698094176355046,
+        "h": 0.8520465042204174,
+        "dy": 0.0,
+        "sourceWidth": 263,
+        "sourceHeight": 321
+      },
+      {
+        "file": "bonus4-2-3.png",
+        "ms": 980,
+        "w": 0.7034028773159209,
+        "h": 0.825502999416043,
+        "dy": 0.0,
+        "sourceWidth": 265,
+        "sourceHeight": 311
+      }
+    ]
+  },
+  {
+    "key": "bonus5-0",
+    "name": "偷笑",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus5-0-0.png",
+        "ms": 155,
+        "w": 0.625,
+        "h": 0.9829545454545454,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus5-0-1.png",
+        "ms": 150,
+        "w": 0.625,
+        "h": 0.9829545454545454,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus5-0-2.png",
+        "ms": 320,
+        "w": 0.6164772727272727,
+        "h": 0.9857954545454546,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 347
+      },
+      {
+        "file": "bonus5-0-3.png",
+        "ms": 195,
+        "w": 0.6164772727272727,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 352
+      }
+    ]
+  },
+  {
+    "key": "bonus5-1",
+    "name": "生闷气",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus5-1-0.png",
+        "ms": 155,
+        "w": 0.6242937853107344,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 354
+      },
+      {
+        "file": "bonus5-1-1.png",
+        "ms": 150,
+        "w": 0.6384180790960452,
+        "h": 0.9971751412429378,
+        "dy": 0.0,
+        "sourceWidth": 226,
+        "sourceHeight": 353
+      },
+      {
+        "file": "bonus5-1-2.png",
+        "ms": 320,
+        "w": 0.6242937853107344,
+        "h": 0.9943502824858758,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 352
+      },
+      {
+        "file": "bonus5-1-3.png",
+        "ms": 195,
+        "w": 0.6214689265536724,
+        "h": 0.9943502824858758,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 352
+      }
+    ]
+  },
+  {
+    "key": "bonus5-2",
+    "name": "吓一跳",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus5-2-0.png",
+        "ms": 155,
+        "w": 0.6186440677966102,
+        "h": 0.9887005649717514,
+        "dy": 0.0,
+        "sourceWidth": 219,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus5-2-1.png",
+        "ms": 150,
+        "w": 0.6610169491525424,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 234,
+        "sourceHeight": 354
+      },
+      {
+        "file": "bonus5-2-2.png",
+        "ms": 320,
+        "w": 0.6299435028248588,
+        "h": 0.9858757062146892,
+        "dy": 0.0,
+        "sourceWidth": 223,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus5-2-3.png",
+        "ms": 195,
+        "w": 0.6186440677966102,
+        "h": 0.9858757062146892,
+        "dy": 0.0,
+        "sourceWidth": 219,
+        "sourceHeight": 349
+      }
+    ]
+  },
+  {
+    "key": "bonus6-0",
+    "name": "摇团扇",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus6-0-0.png",
+        "ms": 205,
+        "w": 0.6577380952380952,
+        "h": 0.9851190476190477,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 331
+      },
+      {
+        "file": "bonus6-0-1.png",
+        "ms": 175,
+        "w": 0.6458333333333334,
+        "h": 0.9880952380952381,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 332
+      },
+      {
+        "file": "bonus6-0-2.png",
+        "ms": 380,
+        "w": 0.6220238095238095,
+        "h": 0.9880952380952381,
+        "dy": 0.0,
+        "sourceWidth": 209,
+        "sourceHeight": 332
+      },
+      {
+        "file": "bonus6-0-3.png",
+        "ms": 265,
+        "w": 0.7380952380952381,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 248,
+        "sourceHeight": 336
+      }
+    ]
+  },
+  {
+    "key": "bonus6-1",
+    "name": "吹笛子",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus6-1-0.png",
+        "ms": 205,
+        "w": 0.6314199395770392,
+        "h": 0.9969788519637462,
+        "dy": 0.0,
+        "sourceWidth": 209,
+        "sourceHeight": 330
+      },
+      {
+        "file": "bonus6-1-1.png",
+        "ms": 175,
+        "w": 0.6374622356495468,
+        "h": 0.9969788519637462,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 330
+      },
+      {
+        "file": "bonus6-1-2.png",
+        "ms": 380,
+        "w": 0.6404833836858006,
+        "h": 0.9939577039274925,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 329
+      },
+      {
+        "file": "bonus6-1-3.png",
+        "ms": 265,
+        "w": 0.6344410876132931,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 210,
+        "sourceHeight": 331
+      }
+    ]
+  },
+  {
+    "key": "bonus6-2",
+    "name": "提灯笼",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus6-2-0.png",
+        "ms": 205,
+        "w": 0.6246418338108882,
+        "h": 0.9742120343839542,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 340
+      },
+      {
+        "file": "bonus6-2-1.png",
+        "ms": 175,
+        "w": 0.6790830945558739,
+        "h": 0.9742120343839542,
+        "dy": 0.0,
+        "sourceWidth": 237,
+        "sourceHeight": 340
+      },
+      {
+        "file": "bonus6-2-2.png",
+        "ms": 380,
+        "w": 0.7277936962750716,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 254,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus6-2-3.png",
+        "ms": 265,
+        "w": 0.6389684813753582,
+        "h": 0.9713467048710601,
+        "dy": 0.0,
+        "sourceWidth": 223,
+        "sourceHeight": 339
+      }
+    ]
+  },
+  {
+    "key": "bonus7-0",
+    "name": "打太极",
+    "group": "武艺",
+    "frames": [
+      {
+        "file": "bonus7-0-0.png",
+        "ms": 155,
+        "w": 0.7333333333333333,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 242,
+        "sourceHeight": 330
+      },
+      {
+        "file": "bonus7-0-1.png",
+        "ms": 150,
+        "w": 0.6484848484848484,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 330
+      },
+      {
+        "file": "bonus7-0-2.png",
+        "ms": 320,
+        "w": 0.7424242424242424,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 245,
+        "sourceHeight": 330
+      },
+      {
+        "file": "bonus7-0-3.png",
+        "ms": 195,
+        "w": 0.6666666666666666,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 330
+      }
+    ]
+  },
+  {
+    "key": "bonus7-1",
+    "name": "金鸡独立",
+    "group": "武艺",
+    "frames": [
+      {
+        "file": "bonus7-1-0.png",
+        "ms": 155,
+        "w": 0.5669515669515669,
+        "h": 0.9914529914529915,
+        "dy": 0.0,
+        "sourceWidth": 199,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus7-1-1.png",
+        "ms": 150,
+        "w": 0.7293447293447294,
+        "h": 0.9914529914529915,
+        "dy": 0.0,
+        "sourceWidth": 256,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus7-1-2.png",
+        "ms": 320,
+        "w": 0.7549857549857549,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 265,
+        "sourceHeight": 351
+      },
+      {
+        "file": "bonus7-1-3.png",
+        "ms": 195,
+        "w": 0.7037037037037037,
+        "h": 0.9943019943019943,
+        "dy": 0.0,
+        "sourceWidth": 247,
+        "sourceHeight": 349
+      }
+    ]
+  },
+  {
+    "key": "bonus7-2",
+    "name": "出拳",
+    "group": "武艺",
+    "frames": [
+      {
+        "file": "bonus7-2-0.png",
+        "ms": 125,
+        "w": 0.6242774566473989,
+        "h": 0.9971098265895953,
+        "dy": 0.0,
+        "sourceWidth": 216,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus7-2-1.png",
+        "ms": 110,
+        "w": 0.638728323699422,
+        "h": 0.9971098265895953,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus7-2-2.png",
+        "ms": 140,
+        "w": 0.6416184971098265,
+        "h": 0.9971098265895953,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus7-2-3.png",
+        "ms": 115,
+        "w": 0.638728323699422,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 346
+      }
+    ]
+  },
+  {
+    "key": "bonus8-0",
+    "name": "跳舞",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus8-0-0.png",
+        "ms": 150,
+        "w": 0.6171428571428571,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 216,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus8-0-1.png",
+        "ms": 160,
+        "w": 0.6085714285714285,
+        "h": 0.9885714285714285,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus8-0-2.png",
+        "ms": 205,
+        "w": 0.64,
+        "h": 0.9942857142857143,
+        "dy": 0.0,
+        "sourceWidth": 224,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus8-0-3.png",
+        "ms": 160,
+        "w": 0.6457142857142857,
+        "h": 0.9942857142857143,
+        "dy": 0.0,
+        "sourceWidth": 226,
+        "sourceHeight": 348
+      }
+    ]
+  },
+  {
+    "key": "bonus8-1",
+    "name": "打鼓",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus8-1-0.png",
+        "ms": 125,
+        "w": 0.6666666666666666,
+        "h": 0.9943502824858758,
+        "dy": 0.0,
+        "sourceWidth": 236,
+        "sourceHeight": 352
+      },
+      {
+        "file": "bonus8-1-1.png",
+        "ms": 110,
+        "w": 0.635593220338983,
+        "h": 0.9943502824858758,
+        "dy": 0.0,
+        "sourceWidth": 225,
+        "sourceHeight": 352
+      },
+      {
+        "file": "bonus8-1-2.png",
+        "ms": 140,
+        "w": 0.6384180790960452,
+        "h": 0.9971751412429378,
+        "dy": 0.0,
+        "sourceWidth": 226,
+        "sourceHeight": 353
+      },
+      {
+        "file": "bonus8-1-3.png",
+        "ms": 115,
+        "w": 0.6497175141242938,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 230,
+        "sourceHeight": 354
+      }
+    ]
+  },
+  {
+    "key": "bonus8-2",
+    "name": "欢呼",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus8-2-0.png",
+        "ms": 150,
+        "w": 0.6142857142857143,
+        "h": 0.9942857142857143,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus8-2-1.png",
+        "ms": 160,
+        "w": 0.6142857142857143,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus8-2-2.png",
+        "ms": 205,
+        "w": 0.6285714285714286,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus8-2-3.png",
+        "ms": 160,
+        "w": 0.6028571428571429,
+        "h": 0.9885714285714285,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 346
+      }
+    ]
+  },
+  {
+    "key": "bonus9-0",
+    "name": "摸摸头",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus9-0-0.png",
+        "ms": 155,
+        "w": 0.6222910216718266,
+        "h": 0.9876160990712074,
+        "dy": 0.0,
+        "sourceWidth": 201,
+        "sourceHeight": 319
+      },
+      {
+        "file": "bonus9-0-1.png",
+        "ms": 150,
+        "w": 0.628482972136223,
+        "h": 0.9876160990712074,
+        "dy": 0.0,
+        "sourceWidth": 203,
+        "sourceHeight": 319
+      },
+      {
+        "file": "bonus9-0-2.png",
+        "ms": 320,
+        "w": 0.6625386996904025,
+        "h": 0.978328173374613,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 316
+      },
+      {
+        "file": "bonus9-0-3.png",
+        "ms": 195,
+        "w": 0.6377708978328174,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 206,
+        "sourceHeight": 323
+      }
+    ]
+  },
+  {
+    "key": "bonus9-1",
+    "name": "送花",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus9-1-0.png",
+        "ms": 155,
+        "w": 0.5958702064896755,
+        "h": 0.9941002949852508,
+        "dy": 0.0,
+        "sourceWidth": 202,
+        "sourceHeight": 337
+      },
+      {
+        "file": "bonus9-1-1.png",
+        "ms": 150,
+        "w": 0.6047197640117994,
+        "h": 0.9970501474926253,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 338
+      },
+      {
+        "file": "bonus9-1-2.png",
+        "ms": 320,
+        "w": 0.6047197640117994,
+        "h": 0.9941002949852508,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 337
+      },
+      {
+        "file": "bonus9-1-3.png",
+        "ms": 195,
+        "w": 0.6283185840707964,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 339
+      }
+    ]
+  },
+  {
+    "key": "bonus9-2",
+    "name": "贴贴",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus9-2-0.png",
+        "ms": 155,
+        "w": 0.5890804597701149,
+        "h": 0.9913793103448276,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus9-2-1.png",
+        "ms": 150,
+        "w": 0.6063218390804598,
+        "h": 0.9885057471264368,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus9-2-2.png",
+        "ms": 320,
+        "w": 0.6235632183908046,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus9-2-3.png",
+        "ms": 195,
+        "w": 0.5919540229885057,
+        "h": 0.9971264367816092,
+        "dy": 0.0,
+        "sourceWidth": 206,
+        "sourceHeight": 347
+      }
+    ]
+  },
+  {
+    "key": "bonus10-0",
+    "name": "桃花糕",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus10-0-0.png",
+        "ms": 155,
+        "w": 0.6303724928366762,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus10-0-1.png",
+        "ms": 150,
+        "w": 0.6361031518624641,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus10-0-2.png",
+        "ms": 320,
+        "w": 0.6361031518624641,
+        "h": 0.997134670487106,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus10-0-3.png",
+        "ms": 195,
+        "w": 0.6303724928366762,
+        "h": 0.997134670487106,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 348
+      }
+    ]
+  },
+  {
+    "key": "bonus10-1",
+    "name": "大西瓜",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus10-1-0.png",
+        "ms": 155,
+        "w": 0.6332378223495702,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus10-1-1.png",
+        "ms": 150,
+        "w": 0.6361031518624641,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus10-1-2.png",
+        "ms": 320,
+        "w": 0.6475644699140402,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 226,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus10-1-3.png",
+        "ms": 195,
+        "w": 0.6361031518624641,
+        "h": 0.994269340974212,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 347
+      }
+    ]
+  },
+  {
+    "key": "bonus10-2",
+    "name": "珍珠奶茶",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "bonus10-2-0.png",
+        "ms": 155,
+        "w": 0.625,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 352
+      },
+      {
+        "file": "bonus10-2-1.png",
+        "ms": 150,
+        "w": 0.6335227272727273,
+        "h": 0.9943181818181818,
+        "dy": 0.0,
+        "sourceWidth": 223,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus10-2-2.png",
+        "ms": 320,
+        "w": 0.6306818181818182,
+        "h": 0.9971590909090909,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 351
+      },
+      {
+        "file": "bonus10-2-3.png",
+        "ms": 195,
+        "w": 0.6448863636363636,
+        "h": 0.9943181818181818,
+        "dy": 0.0,
+        "sourceWidth": 227,
+        "sourceHeight": 350
+      }
+    ]
+  },
+  {
+    "key": "bonus11-0",
+    "name": "执黑子",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus11-0-0.png",
+        "ms": 155,
+        "w": 0.6127167630057804,
+        "h": 0.9942196531791907,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus11-0-1.png",
+        "ms": 150,
+        "w": 0.615606936416185,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus11-0-2.png",
+        "ms": 320,
+        "w": 0.6184971098265896,
+        "h": 0.9826589595375722,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 340
+      },
+      {
+        "file": "bonus11-0-3.png",
+        "ms": 195,
+        "w": 0.6213872832369942,
+        "h": 0.9971098265895953,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 345
+      }
+    ]
+  },
+  {
+    "key": "bonus11-1",
+    "name": "折纸鹤",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus11-1-0.png",
+        "ms": 220,
+        "w": 0.6104651162790697,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 210,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus11-1-1.png",
+        "ms": 215,
+        "w": 0.6162790697674418,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus11-1-2.png",
+        "ms": 315,
+        "w": 0.622093023255814,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus11-1-3.png",
+        "ms": 320,
+        "w": 0.6802325581395349,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 234,
+        "sourceHeight": 344
+      }
+    ]
+  },
+  {
+    "key": "bonus11-2",
+    "name": "看星星",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus11-2-0.png",
+        "ms": 155,
+        "w": 0.6167146974063401,
+        "h": 0.9913544668587896,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus11-2-1.png",
+        "ms": 150,
+        "w": 0.6167146974063401,
+        "h": 0.9884726224783862,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 343
+      },
+      {
+        "file": "bonus11-2-2.png",
+        "ms": 320,
+        "w": 0.659942363112392,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 229,
+        "sourceHeight": 347
+      },
+      {
+        "file": "bonus11-2-3.png",
+        "ms": 195,
+        "w": 0.6570605187319885,
+        "h": 0.9971181556195965,
+        "dy": 0.0,
+        "sourceWidth": 228,
+        "sourceHeight": 346
+      }
+    ]
+  },
+  {
+    "key": "bonus12-0",
+    "name": "揪耳朵",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus12-0-0.png",
+        "ms": 155,
+        "w": 0.6538461538461539,
+        "h": 0.9970414201183432,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 337
+      },
+      {
+        "file": "bonus12-0-1.png",
+        "ms": 150,
+        "w": 0.7514792899408284,
+        "h": 0.9704142011834319,
+        "dy": 0.0,
+        "sourceWidth": 254,
+        "sourceHeight": 328
+      },
+      {
+        "file": "bonus12-0-2.png",
+        "ms": 320,
+        "w": 0.8076923076923077,
+        "h": 0.9704142011834319,
+        "dy": 0.0,
+        "sourceWidth": 273,
+        "sourceHeight": 328
+      },
+      {
+        "file": "bonus12-0-3.png",
+        "ms": 195,
+        "w": 0.6420118343195266,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 338
+      }
+    ]
+  },
+  {
+    "key": "bonus12-1",
+    "name": "躲猫猫",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus12-1-0.png",
+        "ms": 155,
+        "w": 0.6403508771929824,
+        "h": 0.97953216374269,
+        "dy": 0.0,
+        "sourceWidth": 219,
+        "sourceHeight": 335
+      },
+      {
+        "file": "bonus12-1-1.png",
+        "ms": 150,
+        "w": 0.6374269005847953,
+        "h": 0.9824561403508771,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 336
+      },
+      {
+        "file": "bonus12-1-2.png",
+        "ms": 320,
+        "w": 0.6374269005847953,
+        "h": 0.9970760233918129,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 341
+      },
+      {
+        "file": "bonus12-1-3.png",
+        "ms": 195,
+        "w": 0.7397660818713451,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 253,
+        "sourceHeight": 342
+      }
+    ]
+  },
+  {
+    "key": "bonus12-2",
+    "name": "扮鬼脸",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus12-2-0.png",
+        "ms": 155,
+        "w": 0.632768361581921,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 224,
+        "sourceHeight": 354
+      },
+      {
+        "file": "bonus12-2-1.png",
+        "ms": 150,
+        "w": 0.6638418079096046,
+        "h": 0.9971751412429378,
+        "dy": 0.0,
+        "sourceWidth": 235,
+        "sourceHeight": 353
+      },
+      {
+        "file": "bonus12-2-2.png",
+        "ms": 320,
+        "w": 0.6779661016949152,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 240,
+        "sourceHeight": 354
+      },
+      {
+        "file": "bonus12-2-3.png",
+        "ms": 195,
+        "w": 0.6468926553672316,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 229,
+        "sourceHeight": 354
+      }
+    ]
+  },
+  {
+    "key": "bonus13-0",
+    "name": "弹琵琶",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus13-0-0.png",
+        "ms": 155,
+        "w": 0.5571428571428572,
+        "h": 0.98,
+        "dy": 0.0,
+        "sourceWidth": 195,
+        "sourceHeight": 343
+      },
+      {
+        "file": "bonus13-0-1.png",
+        "ms": 150,
+        "w": 0.5771428571428572,
+        "h": 0.9828571428571429,
+        "dy": 0.0,
+        "sourceWidth": 202,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus13-0-2.png",
+        "ms": 320,
+        "w": 0.62,
+        "h": 0.9857142857142858,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus13-0-3.png",
+        "ms": 195,
+        "w": 0.6028571428571429,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 350
+      }
+    ]
+  },
+  {
+    "key": "bonus13-1",
+    "name": "舞绸带",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus13-1-0.png",
+        "ms": 155,
+        "w": 0.6231884057971014,
+        "h": 0.9884057971014493,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 341
+      },
+      {
+        "file": "bonus13-1-1.png",
+        "ms": 150,
+        "w": 0.7681159420289855,
+        "h": 0.9884057971014493,
+        "dy": 0.0,
+        "sourceWidth": 265,
+        "sourceHeight": 341
+      },
+      {
+        "file": "bonus13-1-2.png",
+        "ms": 320,
+        "w": 0.8463768115942029,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 292,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus13-1-3.png",
+        "ms": 195,
+        "w": 0.6521739130434783,
+        "h": 0.9884057971014493,
+        "dy": 0.0,
+        "sourceWidth": 225,
+        "sourceHeight": 341
+      }
+    ]
+  },
+  {
+    "key": "bonus13-2",
+    "name": "抖空竹",
+    "group": "雅趣",
+    "frames": [
+      {
+        "file": "bonus13-2-0.png",
+        "ms": 125,
+        "w": 0.6045845272206304,
+        "h": 0.9914040114613181,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus13-2-1.png",
+        "ms": 110,
+        "w": 0.6332378223495702,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus13-2-2.png",
+        "ms": 140,
+        "w": 0.7163323782234957,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 250,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus13-2-3.png",
+        "ms": 115,
+        "w": 0.6160458452722063,
+        "h": 0.994269340974212,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 347
+      }
+    ]
+  },
+  {
+    "key": "bonus14-0",
+    "name": "接福",
+    "group": "节日",
+    "frames": [
+      {
+        "file": "bonus14-0-0.png",
+        "ms": 155,
+        "w": 0.6408045977011494,
+        "h": 0.9942528735632183,
+        "dy": 0.0,
+        "sourceWidth": 223,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus14-0-1.png",
+        "ms": 150,
+        "w": 0.6149425287356322,
+        "h": 0.9885057471264368,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus14-0-2.png",
+        "ms": 320,
+        "w": 0.6091954022988506,
+        "h": 0.9885057471264368,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus14-0-3.png",
+        "ms": 195,
+        "w": 0.6695402298850575,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 233,
+        "sourceHeight": 348
+      }
+    ]
+  },
+  {
+    "key": "bonus14-1",
+    "name": "舞狮",
+    "group": "节日",
+    "frames": [
+      {
+        "file": "bonus14-1-0.png",
+        "ms": 155,
+        "w": 0.5977011494252874,
+        "h": 0.9712643678160919,
+        "dy": 0.0,
+        "sourceWidth": 208,
+        "sourceHeight": 338
+      },
+      {
+        "file": "bonus14-1-1.png",
+        "ms": 150,
+        "w": 0.7212643678160919,
+        "h": 0.9913793103448276,
+        "dy": 0.0,
+        "sourceWidth": 251,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus14-1-2.png",
+        "ms": 320,
+        "w": 0.7126436781609196,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 248,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus14-1-3.png",
+        "ms": 195,
+        "w": 0.6120689655172413,
+        "h": 0.9568965517241379,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 333
+      }
+    ]
+  },
+  {
+    "key": "bonus14-2",
+    "name": "捧元宝",
+    "group": "节日",
+    "frames": [
+      {
+        "file": "bonus14-2-0.png",
+        "ms": 220,
+        "w": 0.6083333333333333,
+        "h": 0.9944444444444445,
+        "dy": 0.0,
+        "sourceWidth": 219,
+        "sourceHeight": 358
+      },
+      {
+        "file": "bonus14-2-1.png",
+        "ms": 215,
+        "w": 0.6027777777777777,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 217,
+        "sourceHeight": 360
+      },
+      {
+        "file": "bonus14-2-2.png",
+        "ms": 315,
+        "w": 0.6166666666666667,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 222,
+        "sourceHeight": 360
+      },
+      {
+        "file": "bonus14-2-3.png",
+        "ms": 320,
+        "w": 0.6138888888888889,
+        "h": 0.9944444444444445,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 358
+      }
+    ]
+  },
+  {
+    "key": "bonus15-0",
+    "name": "撑小伞",
+    "group": "节日",
+    "frames": [
+      {
+        "file": "bonus15-0-0.png",
+        "ms": 220,
+        "w": 0.5771428571428572,
+        "h": 0.9885714285714285,
+        "dy": 0.0,
+        "sourceWidth": 202,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus15-0-1.png",
+        "ms": 215,
+        "w": 0.8057142857142857,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 282,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus15-0-2.png",
+        "ms": 315,
+        "w": 0.8114285714285714,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 284,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus15-0-3.png",
+        "ms": 320,
+        "w": 0.7628571428571429,
+        "h": 0.9971428571428571,
+        "dy": 0.0,
+        "sourceWidth": 267,
+        "sourceHeight": 349
+      }
+    ]
+  },
+  {
+    "key": "bonus15-1",
+    "name": "堆雪团",
+    "group": "节日",
+    "frames": [
+      {
+        "file": "bonus15-1-0.png",
+        "ms": 155,
+        "w": 0.5754985754985755,
+        "h": 0.9886039886039886,
+        "dy": 0.0,
+        "sourceWidth": 202,
+        "sourceHeight": 347
+      },
+      {
+        "file": "bonus15-1-1.png",
+        "ms": 150,
+        "w": 0.5783475783475783,
+        "h": 0.9971509971509972,
+        "dy": 0.0,
+        "sourceWidth": 203,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus15-1-2.png",
+        "ms": 320,
+        "w": 0.5783475783475783,
+        "h": 0.9971509971509972,
+        "dy": 0.0,
+        "sourceWidth": 203,
+        "sourceHeight": 350
+      },
+      {
+        "file": "bonus15-1-3.png",
+        "ms": 195,
+        "w": 0.5868945868945868,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 206,
+        "sourceHeight": 351
+      }
+    ]
+  },
+  {
+    "key": "bonus15-2",
+    "name": "吹风车",
+    "group": "节日",
+    "frames": [
+      {
+        "file": "bonus15-2-0.png",
+        "ms": 155,
+        "w": 0.5706214689265536,
+        "h": 0.9830508474576272,
+        "dy": 0.0,
+        "sourceWidth": 202,
+        "sourceHeight": 348
+      },
+      {
+        "file": "bonus15-2-1.png",
+        "ms": 150,
+        "w": 0.5988700564971752,
+        "h": 0.9858757062146892,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus15-2-2.png",
+        "ms": 320,
+        "w": 0.6101694915254238,
+        "h": 0.9858757062146892,
+        "dy": 0.0,
+        "sourceWidth": 216,
+        "sourceHeight": 349
+      },
+      {
+        "file": "bonus15-2-3.png",
+        "ms": 195,
+        "w": 0.6892655367231638,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 244,
+        "sourceHeight": 354
+      }
+    ]
+  },
+  {
+    "key": "bonus16-0",
+    "name": "戴耳机",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "bonus16-0-0.png",
+        "ms": 155,
+        "w": 0.6340057636887608,
+        "h": 0.9711815561959655,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 337
+      },
+      {
+        "file": "bonus16-0-1.png",
+        "ms": 150,
+        "w": 0.6657060518731989,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 231,
+        "sourceHeight": 347
+      },
+      {
+        "file": "bonus16-0-2.png",
+        "ms": 320,
+        "w": 0.654178674351585,
+        "h": 0.9596541786743515,
+        "dy": 0.0,
+        "sourceWidth": 227,
+        "sourceHeight": 333
+      },
+      {
+        "file": "bonus16-0-3.png",
+        "ms": 195,
+        "w": 0.6512968299711815,
+        "h": 0.9711815561959655,
+        "dy": 0.0,
+        "sourceWidth": 226,
+        "sourceHeight": 337
+      }
+    ]
+  },
+  {
+    "key": "bonus16-1",
+    "name": "敲键盘",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "bonus16-1-0.png",
+        "ms": 125,
+        "w": 0.6086956521739131,
+        "h": 0.9942028985507246,
+        "dy": 0.0,
+        "sourceWidth": 210,
+        "sourceHeight": 343
+      },
+      {
+        "file": "bonus16-1-1.png",
+        "ms": 110,
+        "w": 0.6318840579710145,
+        "h": 0.9942028985507246,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 343
+      },
+      {
+        "file": "bonus16-1-2.png",
+        "ms": 140,
+        "w": 0.6376811594202898,
+        "h": 0.9942028985507246,
+        "dy": 0.0,
+        "sourceWidth": 220,
+        "sourceHeight": 343
+      },
+      {
+        "file": "bonus16-1-3.png",
+        "ms": 115,
+        "w": 0.6202898550724638,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 214,
+        "sourceHeight": 345
+      }
+    ]
+  },
+  {
+    "key": "bonus16-2",
+    "name": "拍照片",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "bonus16-2-0.png",
+        "ms": 155,
+        "w": 0.6109510086455331,
+        "h": 0.9942363112391931,
+        "dy": 0.0,
+        "sourceWidth": 212,
+        "sourceHeight": 345
+      },
+      {
+        "file": "bonus16-2-1.png",
+        "ms": 150,
+        "w": 0.6282420749279539,
+        "h": 0.9971181556195965,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus16-2-2.png",
+        "ms": 320,
+        "w": 0.6368876080691642,
+        "h": 0.9971181556195965,
+        "dy": 0.0,
+        "sourceWidth": 221,
+        "sourceHeight": 346
+      },
+      {
+        "file": "bonus16-2-3.png",
+        "ms": 195,
+        "w": 0.6195965417867435,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 215,
+        "sourceHeight": 347
+      }
+    ]
+  },
+  {
+    "key": "bonus17-0",
+    "name": "打招呼",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus17-0-0.png",
+        "ms": 155,
+        "w": 0.6097560975609756,
+        "h": 0.9969512195121951,
+        "dy": 0.0,
+        "sourceWidth": 200,
+        "sourceHeight": 327
+      },
+      {
+        "file": "bonus17-0-1.png",
+        "ms": 150,
+        "w": 0.625,
+        "h": 0.9969512195121951,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 327
+      },
+      {
+        "file": "bonus17-0-2.png",
+        "ms": 320,
+        "w": 0.6189024390243902,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 203,
+        "sourceHeight": 328
+      },
+      {
+        "file": "bonus17-0-3.png",
+        "ms": 195,
+        "w": 0.6189024390243902,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 203,
+        "sourceHeight": 328
+      }
+    ]
+  },
+  {
+    "key": "bonus17-1",
+    "name": "捧爱心",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus17-1-0.png",
+        "ms": 155,
+        "w": 0.6119402985074627,
+        "h": 0.991044776119403,
+        "dy": 0.0,
+        "sourceWidth": 205,
+        "sourceHeight": 332
+      },
+      {
+        "file": "bonus17-1-1.png",
+        "ms": 150,
+        "w": 0.6149253731343284,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 206,
+        "sourceHeight": 335
+      },
+      {
+        "file": "bonus17-1-2.png",
+        "ms": 320,
+        "w": 0.6358208955223881,
+        "h": 0.9940298507462687,
+        "dy": 0.0,
+        "sourceWidth": 213,
+        "sourceHeight": 333
+      },
+      {
+        "file": "bonus17-1-3.png",
+        "ms": 195,
+        "w": 0.6208955223880597,
+        "h": 0.991044776119403,
+        "dy": 0.0,
+        "sourceWidth": 208,
+        "sourceHeight": 332
+      }
+    ]
+  },
+  {
+    "key": "bonus17-2",
+    "name": "放大镜",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus17-2-0.png",
+        "ms": 155,
+        "w": 0.5965417867435159,
+        "h": 0.9913544668587896,
+        "dy": 0.0,
+        "sourceWidth": 207,
+        "sourceHeight": 344
+      },
+      {
+        "file": "bonus17-2-1.png",
+        "ms": 150,
+        "w": 0.6080691642651297,
+        "h": 0.9827089337175793,
+        "dy": 0.0,
+        "sourceWidth": 211,
+        "sourceHeight": 341
+      },
+      {
+        "file": "bonus17-2-2.png",
+        "ms": 320,
+        "w": 0.6282420749279539,
+        "h": 0.9855907780979827,
+        "dy": 0.0,
+        "sourceWidth": 218,
+        "sourceHeight": 342
+      },
+      {
+        "file": "bonus17-2-3.png",
+        "ms": 195,
+        "w": 0.6051873198847262,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 210,
+        "sourceHeight": 347
+      }
+    ]
+  },
+  {
+    "key": "look",
+    "name": "追视",
+    "group": "方向",
+    "frames": [
+      {
+        "file": "look-0.png",
+        "ms": 150,
+        "w": 0.6330935251798561,
+        "h": 0.9928057553956835,
+        "dy": 0.0,
+        "sourceWidth": 264,
+        "sourceHeight": 414
+      },
+      {
+        "file": "look-1.png",
+        "ms": 150,
+        "w": 0.60431654676259,
+        "h": 0.9928057553956835,
+        "dy": 0.0,
+        "sourceWidth": 252,
+        "sourceHeight": 414
+      },
+      {
+        "file": "look-2.png",
+        "ms": 150,
+        "w": 0.565947242206235,
+        "h": 0.9928057553956835,
+        "dy": 0.0,
+        "sourceWidth": 236,
+        "sourceHeight": 414
+      },
+      {
+        "file": "look-3.png",
+        "ms": 150,
+        "w": 0.5467625899280576,
+        "h": 0.9904076738609112,
+        "dy": 0.0,
+        "sourceWidth": 228,
+        "sourceHeight": 413
+      },
+      {
+        "file": "look-4.png",
+        "ms": 150,
+        "w": 0.539568345323741,
+        "h": 0.9904076738609112,
+        "dy": 0.0,
+        "sourceWidth": 225,
+        "sourceHeight": 413
+      },
+      {
+        "file": "look-5.png",
+        "ms": 150,
+        "w": 0.5635491606714629,
+        "h": 0.9904076738609112,
+        "dy": 0.0,
+        "sourceWidth": 235,
+        "sourceHeight": 413
+      },
+      {
+        "file": "look-6.png",
+        "ms": 150,
+        "w": 0.5683453237410072,
+        "h": 0.9760191846522782,
+        "dy": 0.0,
+        "sourceWidth": 237,
+        "sourceHeight": 407
+      },
+      {
+        "file": "look-7.png",
+        "ms": 150,
+        "w": 0.580335731414868,
+        "h": 0.9520383693045563,
+        "dy": 0.0,
+        "sourceWidth": 242,
+        "sourceHeight": 397
+      },
+      {
+        "file": "look-8.png",
+        "ms": 150,
+        "w": 0.580335731414868,
+        "h": 0.9616306954436451,
+        "dy": 0.0,
+        "sourceWidth": 242,
+        "sourceHeight": 401
+      },
+      {
+        "file": "look-9.png",
+        "ms": 150,
+        "w": 0.565947242206235,
+        "h": 0.9832134292565947,
+        "dy": 0.0,
+        "sourceWidth": 236,
+        "sourceHeight": 410
+      },
+      {
+        "file": "look-10.png",
+        "ms": 150,
+        "w": 0.5539568345323741,
+        "h": 0.9904076738609112,
+        "dy": 0.0,
+        "sourceWidth": 231,
+        "sourceHeight": 413
+      },
+      {
+        "file": "look-11.png",
+        "ms": 150,
+        "w": 0.5515587529976019,
+        "h": 0.9952038369304557,
+        "dy": 0.0,
+        "sourceWidth": 230,
+        "sourceHeight": 415
+      },
+      {
+        "file": "look-12.png",
+        "ms": 150,
+        "w": 0.5635491606714629,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 235,
+        "sourceHeight": 417
+      },
+      {
+        "file": "look-13.png",
+        "ms": 150,
+        "w": 0.5635491606714629,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 235,
+        "sourceHeight": 417
+      },
+      {
+        "file": "look-14.png",
+        "ms": 150,
+        "w": 0.5635491606714629,
+        "h": 0.9976019184652278,
+        "dy": 0.0,
+        "sourceWidth": 235,
+        "sourceHeight": 416
+      },
+      {
+        "file": "look-15.png",
+        "ms": 150,
+        "w": 0.5779376498800959,
+        "h": 0.9928057553956835,
+        "dy": 0.0,
+        "sourceWidth": 241,
+        "sourceHeight": 414
+      }
+    ]
+  },
+  {
+    "key": "portrait",
+    "name": "小绫",
+    "group": "原画",
+    "frames": [
+      {
+        "file": "portrait-0.png",
+        "ms": 3000,
+        "w": 0.6323185011709602,
+        "h": 1.0,
+        "dy": 0.0,
+        "sourceWidth": 810,
+        "sourceHeight": 1281
+      }
+    ]
+  }
+]

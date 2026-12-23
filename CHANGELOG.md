@@ -7,6 +7,12 @@
 <a id="zh"></a>
 ## 更新日志
 
+### 构建 71 · 尚未发布
+
+- **[桌面伙伴小绫](docs/companion.md)**　从侧栏进入，查看用量、额度和待回应会话。位置恢复、动作预览和专注计时集中在陪伴面板。
+- **性能**　按可见性切换绘制频率，锁屏和睡眠时停绘。缓存今日汇总，缩小动作缩略图，关闭预览后释放视图。
+- **启动**　可选择跟随 ChatGPT 启动。变更登录项时保持界面响应，出错时尝试恢复原配置。
+
 ### 构建 66 · 尚未发布
 
 - **多账号**　切换 Codex 登录后自动核对当前账号。点击额度旁的账号名即可查看各账号最近的实测值、重置时间，并设置本机昵称和颜色。
@@ -25,6 +31,12 @@
 <a id="en"></a>
 ## Changelog
 
+### Build 71 · Unreleased
+
+- **Desktop companion**　Open Ling from the sidebar to check today’s usage, provider limits and pending replies. Controls for focus, positioning and animation previews now live together. The companion panel currently uses Simplified Chinese.
+- **Performance**　Reuse daily totals and small thumbnails. Suspend rendering on lock or sleep, and release closed previews.
+- **Startup**　Optional launch with ChatGPT. Login item changes run off the main thread with recovery on failure.
+
 ### Build 66 · Unreleased
 
 - **Multiple accounts**　Token Lens checks the current account after a Codex sign-in change. Click the account name beside the quota to see each account’s last reading and reset time or to choose a local nickname and color.
@@ -42,6 +54,12 @@
 
 <a id="ko"></a>
 ## 변경 내역
+
+### 빌드 71 · 미출시
+
+- **데스크톱 친구**　사이드바에서 링을 열어 오늘의 사용량, 서비스별 한도와 응답을 기다리는 세션을 확인할 수 있습니다. 친구 패널은 현재 중국어 간체를 사용합니다.
+- **성능**　일일 집계와 작은 미리 보기를 재사용하고, 화면 잠금 및 잠자기 중에는 그리기를 중지합니다.
+- **시작 옵션**　ChatGPT와 함께 시작할 수 있습니다. 로그인 항목 변경은 백그라운드에서 처리하며 실패 시 이전 설정으로 복구를 시도합니다.
 
 ### 빌드 66 · 미출시
 

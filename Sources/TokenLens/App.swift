@@ -226,6 +226,7 @@ struct TokenLensApp: App {
             RootView(navigation: navigation)
                 .environment(store)
                 .environment(settings)
+                .environment(menuBar.pet.shortcut)
                 .background(MenuBarInstaller(controller: menuBar))
                 .defaultAppStorage(AppPreferences.defaults)
                 .environment(\.locale, AppLanguage.current.locale)

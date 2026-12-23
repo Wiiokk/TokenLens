@@ -30,7 +30,11 @@ final class WindowKeeper {
 
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
+        let firstAttachment = self.window == nil
         self.window = window
+        if firstAttachment && CommandLine.arguments.contains("--pet-follow") {
+            DispatchQueue.main.async { [weak window] in window?.orderOut(nil) }
+        }
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = NotificationCenter.default.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window,
                                                           queue: .main) { [weak window] _ in

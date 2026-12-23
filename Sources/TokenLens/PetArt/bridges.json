@@ -1,0 +1,1991 @@
+[
+  {
+    "key": "pounce",
+    "name": "扑指针",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "pounce-0.png",
+        "h": 0.9804469,
+        "w": 0.5642458,
+        "dy": 0,
+        "ms": 100,
+        "sourceWidth": 202,
+        "sourceHeight": 351,
+        "centerOffset": 0.022113
+      },
+      {
+        "file": "Inbetweens/pounce-0.png",
+        "h": 0.9723757,
+        "w": 0.5635359,
+        "dy": 0,
+        "ms": 75,
+        "sourceWidth": 204,
+        "sourceHeight": 352,
+        "centerOffset": 0.00741
+      },
+      {
+        "file": "Inbetweens/pounce-1.png",
+        "h": 0.9364641,
+        "w": 0.5966851,
+        "dy": 0,
+        "ms": 70,
+        "sourceWidth": 216,
+        "sourceHeight": 339,
+        "centerOffset": 0.005692
+      },
+      {
+        "file": "pounce-1.png",
+        "h": 0.9581006,
+        "w": 0.5782123,
+        "dy": 0,
+        "ms": 65,
+        "sourceWidth": 207,
+        "sourceHeight": 343,
+        "centerOffset": 0.008559
+      },
+      {
+        "file": "Inbetweens/pounce-2.png",
+        "h": 0.9033149,
+        "w": 0.5994475,
+        "dy": 0,
+        "ms": 60,
+        "sourceWidth": 217,
+        "sourceHeight": 327,
+        "centerOffset": 0.005705
+      },
+      {
+        "file": "pounce-2.png",
+        "h": 0.8910615,
+        "w": 0.5865922,
+        "dy": 0,
+        "ms": 50,
+        "sourceWidth": 210,
+        "sourceHeight": 319,
+        "centerOffset": 0.000331
+      },
+      {
+        "file": "pounce-3.png",
+        "h": 0.8072626,
+        "w": 0.622905,
+        "dy": 0,
+        "ms": 92,
+        "sourceWidth": 223,
+        "sourceHeight": 289,
+        "centerOffset": -0.012792
+      },
+      {
+        "file": "Inbetweens/pounce-3.png",
+        "h": 0.8839779,
+        "w": 0.6381215,
+        "dy": 0,
+        "ms": 68,
+        "sourceWidth": 231,
+        "sourceHeight": 320,
+        "centerOffset": -0.006892
+      },
+      {
+        "file": "pounce-4.png",
+        "h": 0.9748603,
+        "w": 0.6648045,
+        "dy": 0,
+        "ms": 55,
+        "sourceWidth": 238,
+        "sourceHeight": 349,
+        "centerOffset": 0.029955
+      },
+      {
+        "file": "Inbetweens/pounce-4.png",
+        "h": 0.9502762,
+        "w": 0.6464088,
+        "dy": 0,
+        "ms": 52,
+        "sourceWidth": 234,
+        "sourceHeight": 344,
+        "centerOffset": 0.024912
+      },
+      {
+        "file": "pounce-5.png",
+        "h": 0.9581006,
+        "w": 0.6284916,
+        "dy": 0,
+        "ms": 60,
+        "sourceWidth": 225,
+        "sourceHeight": 343,
+        "centerOffset": 0.010908
+      },
+      {
+        "file": "Inbetweens/pounce-5.png",
+        "h": 0.9475138,
+        "w": 0.6077348,
+        "dy": 0,
+        "ms": 63,
+        "sourceWidth": 220,
+        "sourceHeight": 343,
+        "centerOffset": 0.007045
+      },
+      {
+        "file": "pounce-6.png",
+        "h": 0.9553073,
+        "w": 0.6117318,
+        "dy": 0,
+        "ms": 72,
+        "sourceWidth": 219,
+        "sourceHeight": 342,
+        "centerOffset": 0.000774
+      },
+      {
+        "file": "Inbetweens/pounce-6.png",
+        "h": 0.9475138,
+        "w": 0.6132597,
+        "dy": 0,
+        "ms": 68,
+        "sourceWidth": 222,
+        "sourceHeight": 343,
+        "centerOffset": -0.009175
+      },
+      {
+        "file": "pounce-7.png",
+        "h": 0.9413408,
+        "w": 0.6089385,
+        "dy": 0,
+        "ms": 86,
+        "sourceWidth": 218,
+        "sourceHeight": 337,
+        "centerOffset": -0.001637
+      },
+      {
+        "file": "Inbetweens/pounce-7.png",
+        "h": 0.941989,
+        "w": 0.6022099,
+        "dy": 0,
+        "ms": 77,
+        "sourceWidth": 218,
+        "sourceHeight": 341,
+        "centerOffset": -0.013526
+      },
+      {
+        "file": "pounce-8.png",
+        "h": 0.9776536,
+        "w": 0.6145251,
+        "dy": 0,
+        "ms": 126,
+        "sourceWidth": 220,
+        "sourceHeight": 350,
+        "centerOffset": -0.005743
+      },
+      {
+        "file": "Inbetweens/pounce-8.png",
+        "h": 0.9889503,
+        "w": 0.6160221,
+        "dy": 0,
+        "ms": 105,
+        "sourceWidth": 223,
+        "sourceHeight": 358,
+        "centerOffset": -0.01893
+      },
+      {
+        "file": "pounce-9.png",
+        "h": 0.9860335,
+        "w": 0.622905,
+        "dy": 0,
+        "ms": 301,
+        "sourceWidth": 223,
+        "sourceHeight": 353,
+        "centerOffset": -0.008221
+      },
+      {
+        "file": "Inbetweens/pounce-9.png",
+        "h": 0.9834254,
+        "w": 0.6270718,
+        "dy": 0,
+        "ms": 81,
+        "sourceWidth": 227,
+        "sourceHeight": 356,
+        "centerOffset": -0.014578
+      },
+      {
+        "file": "pounce-10.png",
+        "h": 0.9972067,
+        "w": 0.6145251,
+        "dy": 0,
+        "ms": 72,
+        "sourceWidth": 220,
+        "sourceHeight": 357,
+        "centerOffset": -0.021219
+      },
+      {
+        "file": "Inbetweens/pounce-10.png",
+        "h": 0.9944751,
+        "w": 0.621547,
+        "dy": 0,
+        "ms": 66,
+        "sourceWidth": 225,
+        "sourceHeight": 360,
+        "centerOffset": -0.028908
+      },
+      {
+        "file": "pounce-11.png",
+        "h": 1.0,
+        "w": 0.6173184,
+        "dy": 0,
+        "ms": 102,
+        "sourceWidth": 221,
+        "sourceHeight": 358,
+        "centerOffset": -0.004651
+      },
+      {
+        "file": "Inbetweens/pounce-11.png",
+        "h": 1.0,
+        "w": 0.6104972,
+        "dy": 0,
+        "ms": 74,
+        "sourceWidth": 221,
+        "sourceHeight": 362,
+        "centerOffset": -0.023333
+      }
+    ]
+  },
+  {
+    "key": "think",
+    "name": "灵感闪现",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "Inbetweens/think-0.png",
+        "h": 0.9747899,
+        "w": 0.5938375,
+        "dy": 0,
+        "ms": 160,
+        "sourceWidth": 212,
+        "sourceHeight": 348,
+        "centerOffset": 0.001591
+      },
+      {
+        "file": "Inbetweens/think-1.png",
+        "h": 0.977591,
+        "w": 0.5966387,
+        "dy": 0,
+        "ms": 105,
+        "sourceWidth": 213,
+        "sourceHeight": 349,
+        "centerOffset": -0.002628
+      },
+      {
+        "file": "Inbetweens/think-2.png",
+        "h": 0.977591,
+        "w": 0.6022409,
+        "dy": 0,
+        "ms": 115,
+        "sourceWidth": 215,
+        "sourceHeight": 349,
+        "centerOffset": -0.008168
+      },
+      {
+        "file": "Inbetweens/think-3.png",
+        "h": 0.9859944,
+        "w": 0.6106443,
+        "dy": 0,
+        "ms": 295,
+        "sourceWidth": 218,
+        "sourceHeight": 352,
+        "centerOffset": -0.004483
+      },
+      {
+        "file": "Inbetweens/think-4.png",
+        "h": 0.9971989,
+        "w": 0.605042,
+        "dy": 0,
+        "ms": 530,
+        "sourceWidth": 216,
+        "sourceHeight": 356,
+        "centerOffset": -0.018045
+      },
+      {
+        "file": "Inbetweens/think-5.png",
+        "h": 0.9971989,
+        "w": 0.6218487,
+        "dy": 0,
+        "ms": 460,
+        "sourceWidth": 222,
+        "sourceHeight": 356,
+        "centerOffset": -0.023548
+      },
+      {
+        "file": "Inbetweens/think-6.png",
+        "h": 0.9943978,
+        "w": 0.6330532,
+        "dy": 0,
+        "ms": 170,
+        "sourceWidth": 226,
+        "sourceHeight": 355,
+        "centerOffset": -0.045
+      },
+      {
+        "file": "Inbetweens/think-7.png",
+        "h": 0.9803922,
+        "w": 0.6078431,
+        "dy": 0,
+        "ms": 270,
+        "sourceWidth": 217,
+        "sourceHeight": 350,
+        "centerOffset": -0.004717
+      },
+      {
+        "file": "Inbetweens/think-8.png",
+        "h": 0.9887955,
+        "w": 0.605042,
+        "dy": 0,
+        "ms": 150,
+        "sourceWidth": 216,
+        "sourceHeight": 353,
+        "centerOffset": -0.017747
+      },
+      {
+        "file": "Inbetweens/think-9.png",
+        "h": 1.0,
+        "w": 0.6106443,
+        "dy": 0,
+        "ms": 650,
+        "sourceWidth": 218,
+        "sourceHeight": 357,
+        "centerOffset": -0.006285
+      },
+      {
+        "file": "Inbetweens/think-10.png",
+        "h": 0.9915966,
+        "w": 0.6106443,
+        "dy": 0,
+        "ms": 235,
+        "sourceWidth": 218,
+        "sourceHeight": 354,
+        "centerOffset": -0.011604
+      },
+      {
+        "file": "Inbetweens/think-11.png",
+        "h": 0.977591,
+        "w": 0.6078431,
+        "dy": 0,
+        "ms": 160,
+        "sourceWidth": 217,
+        "sourceHeight": 349,
+        "centerOffset": -0.013609
+      }
+    ]
+  },
+  {
+    "key": "ask",
+    "name": "等你输入",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "Inbetweens/waiting-0.png",
+        "h": 0.9746479,
+        "w": 0.5887324,
+        "dy": 0,
+        "ms": 216,
+        "sourceWidth": 209,
+        "sourceHeight": 346,
+        "centerOffset": 0.008539
+      },
+      {
+        "file": "Inbetweens/waiting-1.png",
+        "h": 0.9774648,
+        "w": 0.5971831,
+        "dy": 0,
+        "ms": 135,
+        "sourceWidth": 212,
+        "sourceHeight": 347,
+        "centerOffset": 0.005632
+      },
+      {
+        "file": "Inbetweens/waiting-2.png",
+        "h": 0.9802817,
+        "w": 0.6,
+        "dy": 0,
+        "ms": 340,
+        "sourceWidth": 213,
+        "sourceHeight": 348,
+        "centerOffset": 0.000246
+      },
+      {
+        "file": "Inbetweens/waiting-3.png",
+        "h": 1.0028169,
+        "w": 0.6309859,
+        "dy": 0,
+        "ms": 245,
+        "sourceWidth": 224,
+        "sourceHeight": 356,
+        "centerOffset": -0.026732
+      },
+      {
+        "file": "Inbetweens/waiting-4.png",
+        "h": 0.9943662,
+        "w": 0.6394366,
+        "dy": 0,
+        "ms": 720,
+        "sourceWidth": 227,
+        "sourceHeight": 353,
+        "centerOffset": -0.043343
+      },
+      {
+        "file": "Inbetweens/waiting-3.png",
+        "h": 1.0028169,
+        "w": 0.6309859,
+        "dy": 0,
+        "ms": 300,
+        "sourceWidth": 224,
+        "sourceHeight": 356,
+        "centerOffset": -0.026732
+      },
+      {
+        "file": "Inbetweens/waiting-2.png",
+        "h": 0.9802817,
+        "w": 0.6,
+        "dy": 0,
+        "ms": 305,
+        "sourceWidth": 213,
+        "sourceHeight": 348,
+        "centerOffset": 0.000246
+      },
+      {
+        "file": "Inbetweens/waiting-5.png",
+        "h": 0.9915493,
+        "w": 0.6056338,
+        "dy": 0,
+        "ms": 239,
+        "sourceWidth": 215,
+        "sourceHeight": 352,
+        "centerOffset": 0.002003
+      }
+    ]
+  },
+  {
+    "key": "permit",
+    "name": "等待授权",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "Inbetweens/waiting-6.png",
+        "h": 0.9774648,
+        "w": 0.5887324,
+        "dy": 0,
+        "ms": 180,
+        "sourceWidth": 209,
+        "sourceHeight": 347,
+        "centerOffset": 0.004786
+      },
+      {
+        "file": "Inbetweens/waiting-7.png",
+        "h": 0.9943662,
+        "w": 0.6056338,
+        "dy": 0,
+        "ms": 160,
+        "sourceWidth": 215,
+        "sourceHeight": 353,
+        "centerOffset": -0.006209
+      },
+      {
+        "file": "Inbetweens/waiting-8.png",
+        "h": 1.0,
+        "w": 0.6169014,
+        "dy": 0,
+        "ms": 460,
+        "sourceWidth": 219,
+        "sourceHeight": 355,
+        "centerOffset": -0.010723
+      },
+      {
+        "file": "Inbetweens/waiting-9.png",
+        "h": 1.0,
+        "w": 0.6169014,
+        "dy": 0,
+        "ms": 690,
+        "sourceWidth": 219,
+        "sourceHeight": 355,
+        "centerOffset": -0.00218
+      },
+      {
+        "file": "Inbetweens/waiting-10.png",
+        "h": 0.9915493,
+        "w": 0.6084507,
+        "dy": 0,
+        "ms": 530,
+        "sourceWidth": 216,
+        "sourceHeight": 352,
+        "centerOffset": -0.003805
+      },
+      {
+        "file": "Inbetweens/waiting-8.png",
+        "h": 1.0,
+        "w": 0.6169014,
+        "dy": 0,
+        "ms": 405,
+        "sourceWidth": 219,
+        "sourceHeight": 355,
+        "centerOffset": -0.010723
+      },
+      {
+        "file": "Inbetweens/waiting-11.png",
+        "h": 0.9943662,
+        "w": 0.6084507,
+        "dy": 0,
+        "ms": 375,
+        "sourceWidth": 216,
+        "sourceHeight": 353,
+        "centerOffset": -0.002971
+      }
+    ]
+  },
+  {
+    "key": "quota",
+    "name": "额度告急",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "Inbetweens/quota-0.png",
+        "h": 0.9972299,
+        "w": 0.6121884,
+        "dy": 0,
+        "ms": 180,
+        "sourceWidth": 221,
+        "sourceHeight": 360,
+        "centerOffset": -0.010023
+      },
+      {
+        "file": "Inbetweens/quota-1.png",
+        "h": 0.9916898,
+        "w": 0.6149584,
+        "dy": 0,
+        "ms": 170,
+        "sourceWidth": 222,
+        "sourceHeight": 358,
+        "centerOffset": -0.011799
+      },
+      {
+        "file": "Inbetweens/quota-2.png",
+        "h": 1,
+        "w": 0.6260388,
+        "dy": 0,
+        "ms": 400,
+        "sourceWidth": 226,
+        "sourceHeight": 361,
+        "centerOffset": -0.011405
+      },
+      {
+        "file": "Inbetweens/quota-3.png",
+        "h": 0.933518,
+        "w": 0.6620499,
+        "dy": 0,
+        "ms": 372,
+        "sourceWidth": 239,
+        "sourceHeight": 337,
+        "centerOffset": -0.037985
+      },
+      {
+        "file": "Inbetweens/quota-4.png",
+        "h": 0.9362881,
+        "w": 0.6703601,
+        "dy": 0,
+        "ms": 512,
+        "sourceWidth": 242,
+        "sourceHeight": 338,
+        "centerOffset": -0.038291
+      },
+      {
+        "file": "Inbetweens/quota-3.png",
+        "h": 0.933518,
+        "w": 0.6620499,
+        "dy": 0,
+        "ms": 285,
+        "sourceWidth": 239,
+        "sourceHeight": 337,
+        "centerOffset": -0.037985
+      },
+      {
+        "file": "Inbetweens/quota-5.png",
+        "h": 0.9833795,
+        "w": 0.6288089,
+        "dy": 0,
+        "ms": 450,
+        "sourceWidth": 227,
+        "sourceHeight": 355,
+        "centerOffset": -0.002678
+      },
+      {
+        "file": "Inbetweens/quota-1.png",
+        "h": 0.9916898,
+        "w": 0.6149584,
+        "dy": 0,
+        "ms": 231,
+        "sourceWidth": 222,
+        "sourceHeight": 358,
+        "centerOffset": -0.011799
+      }
+    ]
+  },
+  {
+    "key": "memo",
+    "name": "写完啦",
+    "group": "工作",
+    "frames": [
+      {
+        "file": "Inbetweens/quota-6.png",
+        "h": 0.9861496,
+        "w": 0.6204986,
+        "dy": 0,
+        "ms": 180,
+        "sourceWidth": 224,
+        "sourceHeight": 356,
+        "centerOffset": -0.00414
+      },
+      {
+        "file": "Inbetweens/quota-7.png",
+        "h": 0.9556787,
+        "w": 0.6371191,
+        "dy": 0,
+        "ms": 160,
+        "sourceWidth": 230,
+        "sourceHeight": 345,
+        "centerOffset": -0.002837
+      },
+      {
+        "file": "Inbetweens/quota-8.png",
+        "h": 0.9916898,
+        "w": 0.634349,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 229,
+        "sourceHeight": 358,
+        "centerOffset": -0.000958
+      },
+      {
+        "file": "Inbetweens/quota-9.png",
+        "h": 0.9916898,
+        "w": 0.6454294,
+        "dy": 0,
+        "ms": 150,
+        "sourceWidth": 233,
+        "sourceHeight": 358,
+        "centerOffset": -0.000964
+      },
+      {
+        "file": "Inbetweens/quota-8.png",
+        "h": 0.9916898,
+        "w": 0.634349,
+        "dy": 0,
+        "ms": 180,
+        "sourceWidth": 229,
+        "sourceHeight": 358,
+        "centerOffset": -0.000958
+      },
+      {
+        "file": "Inbetweens/quota-9.png",
+        "h": 0.9916898,
+        "w": 0.6454294,
+        "dy": 0,
+        "ms": 160,
+        "sourceWidth": 233,
+        "sourceHeight": 358,
+        "centerOffset": -0.000964
+      },
+      {
+        "file": "Inbetweens/quota-8.png",
+        "h": 0.9916898,
+        "w": 0.634349,
+        "dy": 0,
+        "ms": 195,
+        "sourceWidth": 229,
+        "sourceHeight": 358,
+        "centerOffset": -0.000958
+      },
+      {
+        "file": "Inbetweens/quota-9.png",
+        "h": 0.9916898,
+        "w": 0.6454294,
+        "dy": 0,
+        "ms": 180,
+        "sourceWidth": 233,
+        "sourceHeight": 358,
+        "centerOffset": -0.000964
+      },
+      {
+        "file": "Inbetweens/quota-10.png",
+        "h": 1,
+        "w": 0.6373626,
+        "dy": 0,
+        "ms": 260,
+        "sourceWidth": 232,
+        "sourceHeight": 364,
+        "centerOffset": -0.009166
+      },
+      {
+        "file": "Inbetweens/quota-11.png",
+        "h": 1,
+        "w": 0.6253369,
+        "dy": 0,
+        "ms": 560,
+        "sourceWidth": 232,
+        "sourceHeight": 371,
+        "centerOffset": -0.011934
+      }
+    ]
+  },
+  {
+    "key": "waving",
+    "name": "挥手",
+    "group": "日常",
+    "frames": [
+      {
+        "file": "waving-0.png",
+        "h": 0.9985465,
+        "w": 0.625,
+        "dy": 0,
+        "ms": 108,
+        "sourceWidth": 430,
+        "sourceHeight": 687,
+        "centerOffset": 0.002113
+      },
+      {
+        "file": "Inbetweens/hello-0.png",
+        "h": 0.980226,
+        "w": 0.5819209,
+        "dy": 0,
+        "ms": 70,
+        "sourceWidth": 206,
+        "sourceHeight": 347,
+        "centerOffset": -0.000582
+      },
+      {
+        "file": "Inbetweens/hello-1.png",
+        "h": 0.9858757,
+        "w": 0.5847458,
+        "dy": 0,
+        "ms": 69,
+        "sourceWidth": 207,
+        "sourceHeight": 349,
+        "centerOffset": -0.00183
+      },
+      {
+        "file": "Inbetweens/hello-2.png",
+        "h": 0.9858757,
+        "w": 0.5847458,
+        "dy": 0,
+        "ms": 76,
+        "sourceWidth": 207,
+        "sourceHeight": 349,
+        "centerOffset": -0.014326
+      },
+      {
+        "file": "Inbetweens/hello-3.png",
+        "h": 0.9858757,
+        "w": 0.579096,
+        "dy": 0,
+        "ms": 86,
+        "sourceWidth": 205,
+        "sourceHeight": 349,
+        "centerOffset": -0.012914
+      },
+      {
+        "file": "Inbetweens/hello-4.png",
+        "h": 0.9915254,
+        "w": 0.5903955,
+        "dy": 0,
+        "ms": 102,
+        "sourceWidth": 209,
+        "sourceHeight": 351,
+        "centerOffset": -0.004973
+      },
+      {
+        "file": "Inbetweens/hello-5.png",
+        "h": 1.0,
+        "w": 0.5903955,
+        "dy": 0,
+        "ms": 108,
+        "sourceWidth": 209,
+        "sourceHeight": 354,
+        "centerOffset": -0.00447
+      },
+      {
+        "file": "Inbetweens/hello-4.png",
+        "h": 0.9915254,
+        "w": 0.5903955,
+        "dy": 0,
+        "ms": 91,
+        "sourceWidth": 209,
+        "sourceHeight": 351,
+        "centerOffset": -0.004973
+      },
+      {
+        "file": "waving-1.png",
+        "h": 1.0,
+        "w": 0.6133721,
+        "dy": 0,
+        "ms": 97,
+        "sourceWidth": 422,
+        "sourceHeight": 688,
+        "centerOffset": -0.003986
+      },
+      {
+        "file": "waving-2.png",
+        "h": 0.9985465,
+        "w": 0.6119186,
+        "dy": 0,
+        "ms": 247,
+        "sourceWidth": 421,
+        "sourceHeight": 687,
+        "centerOffset": -0.004253
+      },
+      {
+        "file": "waving-1.png",
+        "h": 1.0,
+        "w": 0.6133721,
+        "dy": 0,
+        "ms": 86,
+        "sourceWidth": 422,
+        "sourceHeight": 688,
+        "centerOffset": -0.003986
+      },
+      {
+        "file": "Inbetweens/hello-4.png",
+        "h": 0.9915254,
+        "w": 0.5903955,
+        "dy": 0,
+        "ms": 76,
+        "sourceWidth": 209,
+        "sourceHeight": 351,
+        "centerOffset": -0.004973
+      },
+      {
+        "file": "Inbetweens/hello-3.png",
+        "h": 0.9858757,
+        "w": 0.579096,
+        "dy": 0,
+        "ms": 70,
+        "sourceWidth": 205,
+        "sourceHeight": 349,
+        "centerOffset": -0.012914
+      },
+      {
+        "file": "Inbetweens/hello-2.png",
+        "h": 0.9858757,
+        "w": 0.5847458,
+        "dy": 0,
+        "ms": 70,
+        "sourceWidth": 207,
+        "sourceHeight": 349,
+        "centerOffset": -0.014326
+      },
+      {
+        "file": "Inbetweens/hello-1.png",
+        "h": 0.9858757,
+        "w": 0.5847458,
+        "dy": 0,
+        "ms": 59,
+        "sourceWidth": 207,
+        "sourceHeight": 349,
+        "centerOffset": -0.00183
+      },
+      {
+        "file": "waving-3.png",
+        "h": 1.0,
+        "w": 0.622093,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 428,
+        "sourceHeight": 688,
+        "centerOffset": -0.007107
+      }
+    ]
+  },
+  {
+    "key": "wink",
+    "name": "眨眼示意",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "Inbetweens/hello-11.png",
+        "h": 0.980226,
+        "w": 0.5932203,
+        "dy": 0,
+        "ms": 200,
+        "sourceWidth": 210,
+        "sourceHeight": 347,
+        "centerOffset": -0.007359
+      },
+      {
+        "file": "Inbetweens/hello-10.png",
+        "h": 0.980226,
+        "w": 0.5988701,
+        "dy": 0,
+        "ms": 120,
+        "sourceWidth": 212,
+        "sourceHeight": 347,
+        "centerOffset": -0.017239
+      },
+      {
+        "file": "Inbetweens/hello-9.png",
+        "h": 0.9943503,
+        "w": 0.5932203,
+        "dy": 0,
+        "ms": 130,
+        "sourceWidth": 210,
+        "sourceHeight": 352,
+        "centerOffset": -0.011376
+      },
+      {
+        "file": "Inbetweens/hello-6.png",
+        "h": 1.0028249,
+        "w": 0.5875706,
+        "dy": 0,
+        "ms": 220,
+        "sourceWidth": 208,
+        "sourceHeight": 355,
+        "centerOffset": -0.014669
+      },
+      {
+        "file": "Inbetweens/hello-7.png",
+        "h": 1.0,
+        "w": 0.5932203,
+        "dy": 0,
+        "ms": 140,
+        "sourceWidth": 210,
+        "sourceHeight": 354,
+        "centerOffset": -0.013006
+      },
+      {
+        "file": "Inbetweens/hello-8.png",
+        "h": 0.9971751,
+        "w": 0.5903955,
+        "dy": 0,
+        "ms": 300,
+        "sourceWidth": 209,
+        "sourceHeight": 353,
+        "centerOffset": -0.010083
+      },
+      {
+        "file": "Inbetweens/hello-7.png",
+        "h": 1.0,
+        "w": 0.5932203,
+        "dy": 0,
+        "ms": 120,
+        "sourceWidth": 210,
+        "sourceHeight": 354,
+        "centerOffset": -0.013006
+      },
+      {
+        "file": "Inbetweens/hello-6.png",
+        "h": 1.0028249,
+        "w": 0.5875706,
+        "dy": 0,
+        "ms": 150,
+        "sourceWidth": 208,
+        "sourceHeight": 355,
+        "centerOffset": -0.014669
+      },
+      {
+        "file": "Inbetweens/hello-9.png",
+        "h": 0.9943503,
+        "w": 0.5932203,
+        "dy": 0,
+        "ms": 150,
+        "sourceWidth": 210,
+        "sourceHeight": 352,
+        "centerOffset": -0.011376
+      },
+      {
+        "file": "Inbetweens/hello-10.png",
+        "h": 0.980226,
+        "w": 0.5988701,
+        "dy": 0,
+        "ms": 140,
+        "sourceWidth": 212,
+        "sourceHeight": 347,
+        "centerOffset": -0.017239
+      },
+      {
+        "file": "Inbetweens/hello-11.png",
+        "h": 0.980226,
+        "w": 0.5932203,
+        "dy": 0,
+        "ms": 230,
+        "sourceWidth": 210,
+        "sourceHeight": 347,
+        "centerOffset": -0.007359
+      }
+    ]
+  },
+  {
+    "key": "bonus1-0",
+    "name": "比心",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "Inbetweens/hug-0.png",
+        "h": 0.9719101,
+        "w": 0.5842697,
+        "dy": 0,
+        "ms": 120,
+        "sourceWidth": 208,
+        "sourceHeight": 346,
+        "centerOffset": -0.00753
+      },
+      {
+        "file": "Inbetweens/hug-1.png",
+        "h": 0.9719101,
+        "w": 0.5842697,
+        "dy": 0,
+        "ms": 85,
+        "sourceWidth": 208,
+        "sourceHeight": 346,
+        "centerOffset": -0.005491
+      },
+      {
+        "file": "Inbetweens/hug-2.png",
+        "h": 0.9719101,
+        "w": 0.5842697,
+        "dy": 0,
+        "ms": 80,
+        "sourceWidth": 208,
+        "sourceHeight": 346,
+        "centerOffset": -0.006441
+      },
+      {
+        "file": "Inbetweens/hug-3.png",
+        "h": 0.9719101,
+        "w": 0.5842697,
+        "dy": 0,
+        "ms": 93,
+        "sourceWidth": 208,
+        "sourceHeight": 346,
+        "centerOffset": -0.003948
+      },
+      {
+        "file": "Inbetweens/hug-4.png",
+        "h": 0.9775281,
+        "w": 0.5926966,
+        "dy": 0,
+        "ms": 140,
+        "sourceWidth": 211,
+        "sourceHeight": 348,
+        "centerOffset": -0.00095
+      },
+      {
+        "file": "Inbetweens/hug-5.png",
+        "h": 0.9775281,
+        "w": 0.5983146,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 213,
+        "sourceHeight": 348,
+        "centerOffset": 0.003776
+      },
+      {
+        "file": "Inbetweens/hug-6.png",
+        "h": 0.988764,
+        "w": 0.6095506,
+        "dy": 0,
+        "ms": 255,
+        "sourceWidth": 217,
+        "sourceHeight": 352,
+        "centerOffset": 0.003355
+      },
+      {
+        "file": "Inbetweens/hug-7.png",
+        "h": 1.005618,
+        "w": 0.6067416,
+        "dy": 0,
+        "ms": 310,
+        "sourceWidth": 216,
+        "sourceHeight": 358,
+        "centerOffset": 0.005395
+      },
+      {
+        "file": "Inbetweens/hug-8.png",
+        "h": 0.991573,
+        "w": 0.6123596,
+        "dy": 0,
+        "ms": 127,
+        "sourceWidth": 218,
+        "sourceHeight": 353,
+        "centerOffset": 0.005194
+      },
+      {
+        "file": "Inbetweens/hug-9.png",
+        "h": 0.991573,
+        "w": 0.6207865,
+        "dy": 0,
+        "ms": 95,
+        "sourceWidth": 221,
+        "sourceHeight": 353,
+        "centerOffset": 0.000928
+      },
+      {
+        "file": "Inbetweens/hug-10.png",
+        "h": 0.991573,
+        "w": 0.6432584,
+        "dy": 0,
+        "ms": 198,
+        "sourceWidth": 229,
+        "sourceHeight": 353,
+        "centerOffset": 0.005933
+      },
+      {
+        "file": "Inbetweens/hug-9.png",
+        "h": 0.991573,
+        "w": 0.6207865,
+        "dy": 0,
+        "ms": 86,
+        "sourceWidth": 221,
+        "sourceHeight": 353,
+        "centerOffset": 0.000928
+      },
+      {
+        "file": "Inbetweens/hug-1.png",
+        "h": 0.9719101,
+        "w": 0.5842697,
+        "dy": 0,
+        "ms": 94,
+        "sourceWidth": 208,
+        "sourceHeight": 346,
+        "centerOffset": -0.005491
+      },
+      {
+        "file": "Inbetweens/hug-11.png",
+        "h": 0.9803371,
+        "w": 0.5955056,
+        "dy": 0,
+        "ms": 160,
+        "sourceWidth": 212,
+        "sourceHeight": 349,
+        "centerOffset": -0.004406
+      }
+    ]
+  },
+  {
+    "key": "bonus9-0",
+    "name": "摸摸头",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "bonus9-0-0.png",
+        "h": 0.9876161,
+        "w": 0.622291,
+        "dy": 0,
+        "ms": 185,
+        "sourceWidth": 201,
+        "sourceHeight": 319,
+        "centerOffset": 0.000601
+      },
+      {
+        "file": "Inbetweens/cuddle-6.png",
+        "h": 0.9797101,
+        "w": 0.5710145,
+        "dy": 0,
+        "ms": 100,
+        "sourceWidth": 197,
+        "sourceHeight": 338,
+        "centerOffset": 0.006191
+      },
+      {
+        "file": "Inbetweens/cuddle-7.png",
+        "h": 0.9797101,
+        "w": 0.573913,
+        "dy": 0,
+        "ms": 80,
+        "sourceWidth": 198,
+        "sourceHeight": 338,
+        "centerOffset": 0.005648
+      },
+      {
+        "file": "Inbetweens/cuddle-8.png",
+        "h": 0.9855072,
+        "w": 0.5913043,
+        "dy": 0,
+        "ms": 95,
+        "sourceWidth": 204,
+        "sourceHeight": 340,
+        "centerOffset": -0.006409
+      },
+      {
+        "file": "Inbetweens/cuddle-9.png",
+        "h": 0.9855072,
+        "w": 0.5826087,
+        "dy": 0,
+        "ms": 100,
+        "sourceWidth": 201,
+        "sourceHeight": 340,
+        "centerOffset": 0.000956
+      },
+      {
+        "file": "Inbetweens/cuddle-10.png",
+        "h": 0.9797101,
+        "w": 0.6,
+        "dy": 0,
+        "ms": 155,
+        "sourceWidth": 207,
+        "sourceHeight": 338,
+        "centerOffset": -0.005085
+      },
+      {
+        "file": "Inbetweens/cuddle-9.png",
+        "h": 0.9855072,
+        "w": 0.5826087,
+        "dy": 0,
+        "ms": 110,
+        "sourceWidth": 201,
+        "sourceHeight": 340,
+        "centerOffset": 0.000956
+      },
+      {
+        "file": "Inbetweens/cuddle-10.png",
+        "h": 0.9797101,
+        "w": 0.6,
+        "dy": 0,
+        "ms": 208,
+        "sourceWidth": 207,
+        "sourceHeight": 338,
+        "centerOffset": -0.005085
+      },
+      {
+        "file": "Inbetweens/cuddle-9.png",
+        "h": 0.9855072,
+        "w": 0.5826087,
+        "dy": 0,
+        "ms": 90,
+        "sourceWidth": 201,
+        "sourceHeight": 340,
+        "centerOffset": 0.000956
+      },
+      {
+        "file": "Inbetweens/cuddle-8.png",
+        "h": 0.9855072,
+        "w": 0.5913043,
+        "dy": 0,
+        "ms": 95,
+        "sourceWidth": 204,
+        "sourceHeight": 340,
+        "centerOffset": -0.006409
+      },
+      {
+        "file": "Inbetweens/cuddle-11.png",
+        "h": 1.0028986,
+        "w": 0.5710145,
+        "dy": 0,
+        "ms": 85,
+        "sourceWidth": 197,
+        "sourceHeight": 346,
+        "centerOffset": 0.020032
+      },
+      {
+        "file": "Inbetweens/cuddle-7.png",
+        "h": 0.9797101,
+        "w": 0.573913,
+        "dy": 0,
+        "ms": 80,
+        "sourceWidth": 198,
+        "sourceHeight": 338,
+        "centerOffset": 0.005648
+      },
+      {
+        "file": "Inbetweens/cuddle-6.png",
+        "h": 0.9797101,
+        "w": 0.5710145,
+        "dy": 0,
+        "ms": 110,
+        "sourceWidth": 197,
+        "sourceHeight": 338,
+        "centerOffset": 0.006191
+      },
+      {
+        "file": "bonus9-0-3.png",
+        "h": 1.0,
+        "w": 0.6377709,
+        "dy": 0,
+        "ms": 245,
+        "sourceWidth": 206,
+        "sourceHeight": 323,
+        "centerOffset": -0.002011
+      }
+    ]
+  },
+  {
+    "key": "bonus9-2",
+    "name": "贴贴",
+    "group": "互动",
+    "frames": [
+      {
+        "file": "Inbetweens/cuddle-0.png",
+        "h": 0.9824047,
+        "w": 0.5483871,
+        "dy": 0,
+        "ms": 180,
+        "sourceWidth": 187,
+        "sourceHeight": 335,
+        "centerOffset": -0.00762
+      },
+      {
+        "file": "Inbetweens/cuddle-1.png",
+        "h": 0.9912023,
+        "w": 0.5542522,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 189,
+        "sourceHeight": 338,
+        "centerOffset": -0.010653
+      },
+      {
+        "file": "Inbetweens/cuddle-2.png",
+        "h": 1.0,
+        "w": 0.5835777,
+        "dy": 0,
+        "ms": 182,
+        "sourceWidth": 199,
+        "sourceHeight": 341,
+        "centerOffset": -0.008688
+      },
+      {
+        "file": "Inbetweens/cuddle-3.png",
+        "h": 0.9912023,
+        "w": 0.6070381,
+        "dy": 0,
+        "ms": 340,
+        "sourceWidth": 207,
+        "sourceHeight": 338,
+        "centerOffset": -0.011763
+      },
+      {
+        "file": "Inbetweens/cuddle-4.png",
+        "h": 0.9794721,
+        "w": 0.5982405,
+        "dy": 0,
+        "ms": 580,
+        "sourceWidth": 204,
+        "sourceHeight": 334,
+        "centerOffset": -0.004779
+      },
+      {
+        "file": "Inbetweens/cuddle-3.png",
+        "h": 0.9912023,
+        "w": 0.6070381,
+        "dy": 0,
+        "ms": 240,
+        "sourceWidth": 207,
+        "sourceHeight": 338,
+        "centerOffset": -0.011763
+      },
+      {
+        "file": "Inbetweens/cuddle-5.png",
+        "h": 0.9882698,
+        "w": 0.5835777,
+        "dy": 0,
+        "ms": 230,
+        "sourceWidth": 199,
+        "sourceHeight": 337,
+        "centerOffset": -0.002508
+      },
+      {
+        "file": "Inbetweens/cuddle-1.png",
+        "h": 0.9912023,
+        "w": 0.5542522,
+        "dy": 0,
+        "ms": 185,
+        "sourceWidth": 189,
+        "sourceHeight": 338,
+        "centerOffset": -0.010653
+      },
+      {
+        "file": "Inbetweens/cuddle-0.png",
+        "h": 0.9824047,
+        "w": 0.5483871,
+        "dy": 0,
+        "ms": 190,
+        "sourceWidth": 187,
+        "sourceHeight": 335,
+        "centerOffset": -0.00762
+      }
+    ]
+  },
+  {
+    "key": "bonus2-0",
+    "name": "捧茶",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "Inbetweens/tea-0.png",
+        "h": 0.9857143,
+        "w": 0.5771429,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 202,
+        "sourceHeight": 345,
+        "centerOffset": -0.000457
+      },
+      {
+        "file": "bonus2-0-0.png",
+        "h": 1.0,
+        "w": 0.6213018,
+        "dy": 0,
+        "ms": 135,
+        "sourceWidth": 210,
+        "sourceHeight": 338,
+        "centerOffset": -0.003373
+      },
+      {
+        "file": "Inbetweens/tea-1.png",
+        "h": 0.98,
+        "w": 0.5857143,
+        "dy": 0,
+        "ms": 125,
+        "sourceWidth": 205,
+        "sourceHeight": 343,
+        "centerOffset": -0.01059
+      },
+      {
+        "file": "bonus2-0-1.png",
+        "h": 0.9970414,
+        "w": 0.6213018,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 210,
+        "sourceHeight": 337,
+        "centerOffset": 0.000421
+      },
+      {
+        "file": "bonus2-0-2.png",
+        "h": 0.9970414,
+        "w": 0.6242604,
+        "dy": 0,
+        "ms": 295,
+        "sourceWidth": 211,
+        "sourceHeight": 337,
+        "centerOffset": -0.002951
+      },
+      {
+        "file": "Inbetweens/tea-2.png",
+        "h": 0.9542857,
+        "w": 0.5971429,
+        "dy": 0,
+        "ms": 216,
+        "sourceWidth": 209,
+        "sourceHeight": 334,
+        "centerOffset": -0.006034
+      },
+      {
+        "file": "bonus2-0-3.png",
+        "h": 0.9970414,
+        "w": 0.6242604,
+        "dy": 0,
+        "ms": 200,
+        "sourceWidth": 211,
+        "sourceHeight": 337,
+        "centerOffset": -0.004368
+      },
+      {
+        "file": "Inbetweens/tea-3.png",
+        "h": 0.9742857,
+        "w": 0.6,
+        "dy": 0,
+        "ms": 265,
+        "sourceWidth": 210,
+        "sourceHeight": 341,
+        "centerOffset": -0.007416
+      },
+      {
+        "file": "Inbetweens/tea-0.png",
+        "h": 0.9857143,
+        "w": 0.5771429,
+        "dy": 0,
+        "ms": 195,
+        "sourceWidth": 202,
+        "sourceHeight": 345,
+        "centerOffset": -0.000457
+      }
+    ]
+  },
+  {
+    "key": "bonus2-1",
+    "name": "吃包子",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "Inbetweens/tea-4.png",
+        "h": 0.9942857,
+        "w": 0.5971429,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 209,
+        "sourceHeight": 348,
+        "centerOffset": 0.00094
+      },
+      {
+        "file": "bonus2-1-0.png",
+        "h": 1.0,
+        "w": 0.6209913,
+        "dy": 0,
+        "ms": 135,
+        "sourceWidth": 213,
+        "sourceHeight": 343,
+        "centerOffset": 0.000808
+      },
+      {
+        "file": "Inbetweens/tea-5.png",
+        "h": 0.9971429,
+        "w": 0.6028571,
+        "dy": 0,
+        "ms": 125,
+        "sourceWidth": 211,
+        "sourceHeight": 349,
+        "centerOffset": -0.008417
+      },
+      {
+        "file": "bonus2-1-1.png",
+        "h": 1.0,
+        "w": 0.6209913,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 213,
+        "sourceHeight": 343,
+        "centerOffset": 0.001718
+      },
+      {
+        "file": "bonus2-1-2.png",
+        "h": 0.9970845,
+        "w": 0.6239067,
+        "dy": 0,
+        "ms": 295,
+        "sourceWidth": 214,
+        "sourceHeight": 342,
+        "centerOffset": 0.00075
+      },
+      {
+        "file": "Inbetweens/tea-6.png",
+        "h": 0.9742857,
+        "w": 0.6142857,
+        "dy": 0,
+        "ms": 216,
+        "sourceWidth": 215,
+        "sourceHeight": 341,
+        "centerOffset": -0.005375
+      },
+      {
+        "file": "bonus2-1-3.png",
+        "h": 0.9941691,
+        "w": 0.6268222,
+        "dy": 0,
+        "ms": 200,
+        "sourceWidth": 215,
+        "sourceHeight": 341,
+        "centerOffset": 0.001053
+      },
+      {
+        "file": "Inbetweens/tea-7.png",
+        "h": 0.9942857,
+        "w": 0.6171429,
+        "dy": 0,
+        "ms": 265,
+        "sourceWidth": 216,
+        "sourceHeight": 348,
+        "centerOffset": -0.010147
+      },
+      {
+        "file": "Inbetweens/tea-4.png",
+        "h": 0.9942857,
+        "w": 0.5971429,
+        "dy": 0,
+        "ms": 195,
+        "sourceWidth": 209,
+        "sourceHeight": 348,
+        "centerOffset": 0.00094
+      }
+    ]
+  },
+  {
+    "key": "bonus2-2",
+    "name": "糖葫芦",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "Inbetweens/tea-8.png",
+        "h": 1.0,
+        "w": 0.6,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 210,
+        "sourceHeight": 350,
+        "centerOffset": 0.000535
+      },
+      {
+        "file": "bonus2-2-0.png",
+        "h": 1.0,
+        "w": 0.619883,
+        "dy": 0,
+        "ms": 135,
+        "sourceWidth": 212,
+        "sourceHeight": 342,
+        "centerOffset": -0.00072
+      },
+      {
+        "file": "Inbetweens/tea-9.png",
+        "h": 1.0,
+        "w": 0.6114286,
+        "dy": 0,
+        "ms": 125,
+        "sourceWidth": 214,
+        "sourceHeight": 350,
+        "centerOffset": -0.005275
+      },
+      {
+        "file": "bonus2-2-1.png",
+        "h": 0.997076,
+        "w": 0.619883,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 212,
+        "sourceHeight": 341,
+        "centerOffset": 0.000983
+      },
+      {
+        "file": "Inbetweens/tea-10.png",
+        "h": 0.9828571,
+        "w": 0.6114286,
+        "dy": 0,
+        "ms": 295,
+        "sourceWidth": 214,
+        "sourceHeight": 344,
+        "centerOffset": -0.001343
+      },
+      {
+        "file": "bonus2-2-2.png",
+        "h": 0.997076,
+        "w": 0.625731,
+        "dy": 0,
+        "ms": 216,
+        "sourceWidth": 214,
+        "sourceHeight": 341,
+        "centerOffset": -0.002507
+      },
+      {
+        "file": "Inbetweens/tea-11.png",
+        "h": 1.0,
+        "w": 0.6228571,
+        "dy": 0,
+        "ms": 200,
+        "sourceWidth": 218,
+        "sourceHeight": 350,
+        "centerOffset": -0.011491
+      },
+      {
+        "file": "bonus2-2-3.png",
+        "h": 0.997076,
+        "w": 0.619883,
+        "dy": 0,
+        "ms": 265,
+        "sourceWidth": 212,
+        "sourceHeight": 341,
+        "centerOffset": 4.3e-05
+      },
+      {
+        "file": "Inbetweens/tea-8.png",
+        "h": 1.0,
+        "w": 0.6,
+        "dy": 0,
+        "ms": 195,
+        "sourceWidth": 210,
+        "sourceHeight": 350,
+        "centerOffset": 0.000535
+      }
+    ]
+  },
+  {
+    "key": "bonus10-0",
+    "name": "桃花糕",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "Inbetweens/snack-0.png",
+        "h": 0.993865,
+        "w": 0.5797546,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 189,
+        "sourceHeight": 324,
+        "centerOffset": -0.000361
+      },
+      {
+        "file": "bonus10-0-0.png",
+        "h": 1.0,
+        "w": 0.6303725,
+        "dy": 0,
+        "ms": 135,
+        "sourceWidth": 220,
+        "sourceHeight": 349,
+        "centerOffset": 0.001164
+      },
+      {
+        "file": "Inbetweens/snack-1.png",
+        "h": 0.9907975,
+        "w": 0.5828221,
+        "dy": 0,
+        "ms": 125,
+        "sourceWidth": 190,
+        "sourceHeight": 323,
+        "centerOffset": -0.000257
+      },
+      {
+        "file": "bonus10-0-1.png",
+        "h": 1.0,
+        "w": 0.6361032,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 222,
+        "sourceHeight": 349,
+        "centerOffset": -0.001379
+      },
+      {
+        "file": "bonus10-0-2.png",
+        "h": 0.9971347,
+        "w": 0.6361032,
+        "dy": 0,
+        "ms": 295,
+        "sourceWidth": 222,
+        "sourceHeight": 348,
+        "centerOffset": -0.000523
+      },
+      {
+        "file": "Inbetweens/snack-2.png",
+        "h": 0.9631902,
+        "w": 0.5858896,
+        "dy": 0,
+        "ms": 216,
+        "sourceWidth": 191,
+        "sourceHeight": 314,
+        "centerOffset": 0.003293
+      },
+      {
+        "file": "bonus10-0-3.png",
+        "h": 0.9971347,
+        "w": 0.6303725,
+        "dy": 0,
+        "ms": 200,
+        "sourceWidth": 220,
+        "sourceHeight": 348,
+        "centerOffset": 0.001375
+      },
+      {
+        "file": "Inbetweens/snack-3.png",
+        "h": 0.9754601,
+        "w": 0.5828221,
+        "dy": 0,
+        "ms": 265,
+        "sourceWidth": 190,
+        "sourceHeight": 318,
+        "centerOffset": 0.000141
+      },
+      {
+        "file": "Inbetweens/snack-0.png",
+        "h": 0.993865,
+        "w": 0.5797546,
+        "dy": 0,
+        "ms": 195,
+        "sourceWidth": 189,
+        "sourceHeight": 324,
+        "centerOffset": -0.000361
+      }
+    ]
+  },
+  {
+    "key": "bonus10-1",
+    "name": "大西瓜",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "Inbetweens/snack-4.png",
+        "h": 1.0,
+        "w": 0.5797546,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 189,
+        "sourceHeight": 326,
+        "centerOffset": -0.000445
+      },
+      {
+        "file": "bonus10-1-0.png",
+        "h": 1.0,
+        "w": 0.6332378,
+        "dy": 0,
+        "ms": 135,
+        "sourceWidth": 221,
+        "sourceHeight": 349,
+        "centerOffset": -0.000656
+      },
+      {
+        "file": "Inbetweens/snack-5.png",
+        "h": 1.0,
+        "w": 0.5797546,
+        "dy": 0,
+        "ms": 125,
+        "sourceWidth": 189,
+        "sourceHeight": 326,
+        "centerOffset": 0.001358
+      },
+      {
+        "file": "bonus10-1-1.png",
+        "h": 1.0,
+        "w": 0.6361032,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 222,
+        "sourceHeight": 349,
+        "centerOffset": 0.001043
+      },
+      {
+        "file": "bonus10-1-2.png",
+        "h": 1.0,
+        "w": 0.6475645,
+        "dy": 0,
+        "ms": 295,
+        "sourceWidth": 226,
+        "sourceHeight": 349,
+        "centerOffset": 0.001234
+      },
+      {
+        "file": "Inbetweens/snack-6.png",
+        "h": 0.9631902,
+        "w": 0.5889571,
+        "dy": 0,
+        "ms": 216,
+        "sourceWidth": 192,
+        "sourceHeight": 314,
+        "centerOffset": 0.004912
+      },
+      {
+        "file": "Inbetweens/snack-7.png",
+        "h": 0.9785276,
+        "w": 0.5828221,
+        "dy": 0,
+        "ms": 200,
+        "sourceWidth": 190,
+        "sourceHeight": 319,
+        "centerOffset": 0.000256
+      },
+      {
+        "file": "bonus10-1-3.png",
+        "h": 0.9942693,
+        "w": 0.6361032,
+        "dy": 0,
+        "ms": 265,
+        "sourceWidth": 222,
+        "sourceHeight": 347,
+        "centerOffset": 0.000265
+      },
+      {
+        "file": "Inbetweens/snack-4.png",
+        "h": 1.0,
+        "w": 0.5797546,
+        "dy": 0,
+        "ms": 195,
+        "sourceWidth": 189,
+        "sourceHeight": 326,
+        "centerOffset": -0.000445
+      }
+    ]
+  },
+  {
+    "key": "bonus10-2",
+    "name": "珍珠奶茶",
+    "group": "茶歇",
+    "frames": [
+      {
+        "file": "Inbetweens/snack-8.png",
+        "h": 0.9969325,
+        "w": 0.5797546,
+        "dy": 0,
+        "ms": 175,
+        "sourceWidth": 189,
+        "sourceHeight": 325,
+        "centerOffset": -0.001142
+      },
+      {
+        "file": "bonus10-2-0.png",
+        "h": 1.0,
+        "w": 0.625,
+        "dy": 0,
+        "ms": 135,
+        "sourceWidth": 220,
+        "sourceHeight": 352,
+        "centerOffset": 0.002957
+      },
+      {
+        "file": "Inbetweens/snack-9.png",
+        "h": 0.9969325,
+        "w": 0.5828221,
+        "dy": 0,
+        "ms": 125,
+        "sourceWidth": 190,
+        "sourceHeight": 325,
+        "centerOffset": -0.000375
+      },
+      {
+        "file": "bonus10-2-1.png",
+        "h": 0.9943182,
+        "w": 0.6335227,
+        "dy": 0,
+        "ms": 145,
+        "sourceWidth": 223,
+        "sourceHeight": 350,
+        "centerOffset": 0.00286
+      },
+      {
+        "file": "bonus10-2-2.png",
+        "h": 0.9971591,
+        "w": 0.6306818,
+        "dy": 0,
+        "ms": 295,
+        "sourceWidth": 222,
+        "sourceHeight": 351,
+        "centerOffset": -0.000277
+      },
+      {
+        "file": "Inbetweens/snack-10.png",
+        "h": 0.9601227,
+        "w": 0.5858896,
+        "dy": 0,
+        "ms": 216,
+        "sourceWidth": 191,
+        "sourceHeight": 313,
+        "centerOffset": 0.003411
+      },
+      {
+        "file": "bonus10-2-3.png",
+        "h": 0.9943182,
+        "w": 0.6448864,
+        "dy": 0,
+        "ms": 200,
+        "sourceWidth": 227,
+        "sourceHeight": 350,
+        "centerOffset": -0.000807
+      },
+      {
+        "file": "Inbetweens/snack-11.png",
+        "h": 0.9754601,
+        "w": 0.5828221,
+        "dy": 0,
+        "ms": 265,
+        "sourceWidth": 190,
+        "sourceHeight": 318,
+        "centerOffset": -0.000262
+      },
+      {
+        "file": "Inbetweens/snack-8.png",
+        "h": 0.9969325,
+        "w": 0.5797546,
+        "dy": 0,
+        "ms": 195,
+        "sourceWidth": 189,
+        "sourceHeight": 325,
+        "centerOffset": -0.001142
+      }
+    ]
+  }
+]
