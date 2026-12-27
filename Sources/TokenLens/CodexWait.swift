@@ -55,6 +55,7 @@ struct CodexWaitState: Codable, Sendable {
                   let type = row["type"] as? String, let p = row["payload"] as? [String: Any],
                   let stamp = row["timestamp"] as? String, let date = fractional.date(from: stamp) ?? plain.date(from: stamp)
             else { continue }
+            guard state.owns(row, type: type, payload: p, at: date) else { continue }
             if let id = state.sessionId {
                 CodexRunningTurn.consume(type, payload: p, at: date, session: id, ownerStart: waits.ownerStart,
                                           current: &waits.runningTurn)

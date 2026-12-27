@@ -818,6 +818,15 @@ enum Fmt {
     /// Compact timestamp for table cells: "10-26 14:41".
     static func stamp(_ date: Date) -> String { stampFormatter.string(from: date) }
 
+    /// Use a common cadence for downloads and imports. Keep useful
+    /// second-level detail without visually churning on longer operations.
+    static func timeRemaining(_ seconds: Int) -> String {
+        if seconds < 60 { return tr("还需约 \(seconds) 秒") }
+        if seconds >= 600 { return tr("还需约 \(Fmt.duration(Double(seconds)))") }
+        let rounded = ((seconds + 2) / 5) * 5
+        return rounded % 60 == 0 ? tr("还需约 \(rounded / 60) 分钟") : tr("还需约 \(rounded / 60) 分 \(rounded % 60) 秒")
+    }
+
     static func duration(_ seconds: TimeInterval) -> String {
         let m = Int(seconds / 60)
         if m < 1 { return tr("<1 分钟") }

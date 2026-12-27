@@ -10,7 +10,7 @@ struct UsageGuide: View {
 
     private static let topics = [
         Topic(title: tr("统计范围"), symbol: "chart.bar", entries: [
-            (tr("菜单栏与首页"), tr("菜单面板的品牌图标切换今日、近 7 天、实时速率与额度。系统菜单栏上的用量数字和本月预算汇总全部来源。运行中的会话列表显示所有已接入的会话。")),
+            (tr("菜单栏与首页"), tr("在刘海或浮条中点击智能体图标，查看用量、额度与会话。移动鼠标不会切换智能体。")),
             (tr("来源与模型"), tr("Antigravity 按客户端汇总它调用的各家模型。ChatGPT、Claude 和 DeepSeek 按模型厂商筛选。请求详情同时列出客户端和模型。")),
             (tr("Token 构成"), tr("新输入、缓存读取、缓存写入和输出按账本分项统计。缓存读取已从新输入中分出，思考 Token 已包含在输出中。Claude Code 按消息标识、Codex 按响应标识去重。Claude 的压缩和后台用量用累计值与已记录响应的差额补回，缺少下一条累计时暂按上下文与摘要估算。")),
             (tr("区间比较"), tr("变化量与上一等长区间比较。基期为零时显示「新增」。")),
@@ -33,10 +33,10 @@ struct UsageGuide: View {
             ("Boost", tr("在首页开启 Boost 可查看新写入的 Token 与最近请求，也可限定项目。客户端写入记录后数字才会增长，部分客户端在请求结束时才写入。")),
             (tr("等待确认"), tr("首页或菜单栏出现「等你确认」时可点开会话。「回到 Codex」打开客户端作答。执行分析里的「提问与审批记录」只收录已结束的区间。Codex 从提问或权限申请计时，直到收到回复或请求结束。Antigravity 使用确认状态回调。Claude 的「至回报」从权限通知计到下一次工具批次或会话回报，可能包含执行时间。可在「通用」开启提醒，在「数据源」接入审批回调。")),
         ]),
-        Topic(title: tr("费用、价格与预算"), symbol: "chart.line.uptrend.xyaxis", entries: [
+        Topic(title: tr("费用与价格"), symbol: "chart.line.uptrend.xyaxis", entries: [
             (tr("API 等价金额"), tr("按模型、Token 分项和适用单价换算本机用量，订阅费单独展示。「已计」表示仅汇总有价格的部分，「未定价」表示金额尚无依据。缓存节省按相应输入与缓存价格之差计算。")),
             (tr("价格与账单"), tr("「价格」中的单价按每百万 Token 计。在线查价更新标准 API 价，本地自定义规则优先。各模型可有独立的长上下文或时段价。缓存写入时长不明且两档都有价格时，请求详情会显示费用范围。")),
-            (tr("预算与费用构成"), tr("月预算覆盖全部来源，按录入币种保存，随显示币种换算。费用构成按可核对的收费分项拆分，联网搜索等按次数计价的项目单独列出。")),
+            (tr("费用构成"), tr("费用复盘可对比月费和 API 等价金额。缺价记录保留用量，金额仅含已计费用。")),
             (tr("模型试算"), tr("模型试算沿用所选请求的输入、缓存和输出构成，按目标模型已知单价重算。两边都有报价的实测请求进入比较，工具费和快速模式加价另计。调价影响按两个报价版本及同一汇率重算。")),
         ]),
         Topic(title: tr("分析图与导出"), symbol: "point.3.connected.trianglepath.dotted", entries: [
@@ -50,7 +50,7 @@ struct UsageGuide: View {
         Topic(title: tr("数据源与外观"), symbol: "externaldrive", entries: [
             ("Claude", tr("Claude Code 自动发现默认目录、~/.config/claude、CLAUDE_CONFIG_DIR 及 Cowork 任务。网页与 App 对话可在连接 claude.ai 后另行启用，按文字长度估算，只保存数字与标题。此项计数不含系统提示，套餐额度与价值比较只使用 Claude Code。")),
             (tr("Codex、Antigravity 与 DeepSeek"), tr("Codex 可选读压缩日志。Antigravity 扫描桌面端、IDE 和 CLI，只将有明确 Token 读数的请求纳入账本。DeepSeek Harness 支持根目录或 sessions 目录及 DSH_HOME，压缩日志需要 zstd。")),
-            (tr("DeepSeek 余额"), tr("本机用量无需密钥。余额查询使用 DeepSeek 的账户接口，密钥保存在 macOS 钥匙串。")),
+            (tr("DeepSeek 余额"), tr("本机用量无需密钥。点击刷新后从钥匙串读取密钥，本次运行期间可自动更新余额。")),
             (tr("动态效果与材质"), tr("界面默认使用原生 Liquid Glass。在「外观」里可切换到轻量半透明面板。系统「减少透明度」开启时，面板使用实色。窗口通透度控制桌面背景的可见程度。首次切换或展开时播放短动画，连续来回操作同一处直接切换。状态条直接显示最新值。低电量和系统「减少动态效果」会关闭交互动效。")),
         ]),
     ]

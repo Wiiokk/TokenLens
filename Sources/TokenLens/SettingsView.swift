@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// Settings tabs, so other pages can open settings on the right one.
-enum SettingsTab: String { case general, sources, prices, appearance, guide }
+enum SettingsTab: String { case general, sources, prices, appearance, hud, companion, guide }
 
 struct SettingsView: View {
+    @Environment(\.companion) private var companion
     @AppStorage("settingsTab", store: AppPreferences.defaults) private var tab: SettingsTab = .general
 
     var body: some View {
@@ -12,6 +13,14 @@ struct SettingsView: View {
             Tab(tr("数据源"), systemImage: "externaldrive.connected.to.line.below", value: .sources) { SourceSettings() }
             Tab(tr("价格"), systemImage: "tag", value: .prices) { PriceSettings() }
             Tab(tr("外观"), systemImage: "paintpalette", value: .appearance) { AppearanceSettings() }
+            Tab(tr("桌面浮条"), systemImage: "macwindow", value: .hud) { HUDCustomization() }
+            Tab(tr("小绫"), systemImage: "pawprint", value: .companion) {
+                if let companion {
+                    PetOptionsPage(m: companion.m, p: companion.m.prefs)
+                } else {
+                    ContentUnavailableView(tr("桌宠未开启"), systemImage: "pawprint")
+                }
+            }
             Tab(tr("使用说明"), systemImage: "book", value: .guide) { UsageGuide() }
         }
         .buttonStyle(LensActionStyle())
@@ -92,6 +101,7 @@ struct GeneralSettings: View {
                     ForEach(1...31, id: \.self) { Text(tr("每月 \($0) 日")).tag($0) }
                 }
             }
+            ChatArchiveSettings()
             Section(tr("货币与汇率")) {
                 Picker(tr("显示货币"), selection: $settings.currency) {
                     ForEach(Currency.allCases) { Text($0.label).tag($0) }
@@ -237,6 +247,7 @@ struct SourceSettings: View {
                     Text(tr("读取压缩会话需要 zstd（brew install zstd）")).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            ExtraQuotaSettings()
             Section("Google Antigravity") {
                 Toggle(tr("读取 Antigravity 记录"), isOn: $settings.antigravityEnabled)
                 PathRow(title: tr("数据目录"), path: $settings.antigravityPath, defaultPath: AppSettings.home + "/.gemini")
@@ -273,7 +284,7 @@ struct SourceSettings: View {
         savedNote = settings.saveDeepSeekKey(apiKey)
         if settings.hasDeepSeekKey {
             apiKey = ""
-            Task { await settings.refreshDeepSeekBalance() }
+            Task { await settings.refreshDeepSeekBalance(manual: true) }
         }
     }
 }
@@ -370,9 +381,13 @@ struct PriceSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let updated = settings.onlinePricesUpdatedAt {
-                    Text(tr("上次成功更新 ") + updated.formatted(date: .abbreviated, time: .shortened)
-                         + " · " + String(settings.onlinePrices.count) + tr(" 个型号"))
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Image(systemName: settings.onlinePricesError == nil ? "checkmark.seal" : "clock.arrow.circlepath")
+                        Text("Standard")
+                        Text("· " + String(settings.onlinePrices.count) + tr(" 个型号"))
+                        Spacer(minLength: 6)
+                        Text(tr("上次成功更新 ") + updated.formatted(date: .abbreviated, time: .shortened))
+                    }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 OnlinePriceList(query: query)
             } else {
@@ -432,7 +447,8 @@ struct PriceSettings: View {
             } label: {
                 Label(settings.onlinePricesLoading ? tr("正在查价…") : tr("在线查价"), systemImage: "arrow.clockwise")
             }.disabled(settings.onlinePricesLoading)
-            Toggle(tr("每日自动检查"), isOn: $settings.autoUpdatePrices)
+            Toggle(tr("自动查价"), isOn: $settings.autoUpdatePrices)
+                .help(tr("每天检查一次，遇到新模型时提前检查。仅下载公开价表。"))
                 .toggleStyle(.switch).controlSize(.small)
         }
     }
@@ -517,6 +533,10 @@ private struct OnlinePriceList: View {
                                 .popover(isPresented: Binding(get: { writeDetails == rule.id }, set: { if !$0 { writeDetails = nil } })) {
                                     writePrices(rule)
                                 }
+                            }
+                            if let factor = rule.publishedFastFactor {
+                                Text("Fast ×" + factor.formatted(.number.precision(.fractionLength(0...3))))
+                                    .font(.mono(10)).foregroundStyle(.secondary)
                             }
                             if !book.onlinePriceIsEffective(for: rule.pattern) {
                                 Text(book.rule(for: rule.pattern) == nil ? tr("未启用") : tr("本地规则优先"))

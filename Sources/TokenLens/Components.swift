@@ -22,19 +22,44 @@ struct VisualEffectBackground: NSViewRepresentable {
 
 /// Brings the dashboard back properly: restored from the Dock or the menu bar it must become key,
 /// otherwise its controls stay gray and the first click only activates the window.
-@MainActor
+@MainActor @Observable
 final class WindowKeeper {
     static let shared = WindowKeeper()
-    private weak var window: NSWindow?
-    private var observer: NSObjectProtocol?
+    @ObservationIgnored private weak var window: NSWindow?
+    @ObservationIgnored private var hideOnLaunch = CommandLine.arguments.contains("--pet-follow")
+    @ObservationIgnored private var observer: NSObjectProtocol?
+    @ObservationIgnored private var visibilityObserver: NSObjectProtocol?
+    @ObservationIgnored var onDashboardVisible: (() -> Void)?
+    private(set) var dashboardOccluded = false
+
+    var isDashboardVisible: Bool {
+        guard let window else { return false }
+        return window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+
+    private func updateVisibility() {
+        let occluded = !isDashboardVisible
+        guard dashboardOccluded != occluded else { return }
+        dashboardOccluded = occluded
+        if !occluded { onDashboardVisible?() }
+    }
 
     func attach(_ window: NSWindow) {
         guard self.window !== window else { return }
-        let firstAttachment = self.window == nil
         self.window = window
-        if firstAttachment && CommandLine.arguments.contains("--pet-follow") {
-            DispatchQueue.main.async { [weak window] in window?.orderOut(nil) }
+        if hideOnLaunch {
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, self.hideOnLaunch, self.window === window else { return }
+                self.hideOnLaunch = false
+                window?.orderOut(nil)
+            }
         }
+        if let visibilityObserver { NotificationCenter.default.removeObserver(visibilityObserver) }
+        visibilityObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
+                                                                     object: window, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.updateVisibility() }
+        }
+        DispatchQueue.main.async { [weak self] in self?.updateVisibility() }
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = NotificationCenter.default.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window,
                                                           queue: .main) { [weak window] _ in
@@ -46,6 +71,7 @@ final class WindowKeeper {
     }
 
     func bringForward() {
+        hideOnLaunch = false
         guard let window else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate()

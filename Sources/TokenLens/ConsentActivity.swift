@@ -158,7 +158,9 @@ struct ConsentLedger: Codable, Equatable, Sendable {
             }
     }
 
-    static let directory = URL.applicationSupportDirectory.appending(path: "Token Lens/activity", directoryHint: .isDirectory)
+    static let directory = URL.applicationSupportDirectory.appending(
+        path: "Token Lens/activity",
+        directoryHint: .isDirectory)
     static let notification = Notification.Name("local.tokenlens.activity.changed")
 
     static func read(directory: URL = directory) throws -> Self {

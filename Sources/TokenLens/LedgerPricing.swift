@@ -8,6 +8,8 @@ struct LedgerPricing: Sendable {
     var antigravity: (events: [UsageEvent], costs: [LedgerCharge], savings: [Double]) = ([], [], [])
     var repricedClaude = 0.0
     var recalculated = 0
+    /// Kept local. Only recent, actually used models can advance a scheduled download.
+    var missingOpenAI: [String: Date] = [:]
 
     static func build(events: [UsageEvent], book: PriceBook, reconciliation: Reconciliation,
                       previous: (events: [UsageEvent], costs: [LedgerCharge], savings: [Double])? = nil) -> Self {
@@ -33,6 +35,10 @@ struct LedgerPricing: Sendable {
                 if let previous, cursor < previous.events.count, previous.events[cursor].date == event.date,
                    previous.events[cursor].recordID == event.recordID { cursor += 1 }
             }
+            if charge.incomplete, event.vendor == .openai, event.kind == .request,
+               !event.model.isEmpty, event.total > 0 {
+                result.missingOpenAI[event.model] = event.date
+            }
             result.costs.append(charge)
             result.savings.append(saved)
             if event.client == .antigravity {
@@ -45,6 +51,9 @@ struct LedgerPricing: Sendable {
                 writes[event.model, default: (0, 0)].hour += event.write1h
             }
         }
+        // A missing cache component or an unverified search receipt is not
+        // evidence of a new model. Check each unique ID once, off the main actor.
+        result.missingOpenAI = result.missingOpenAI.filter { book.rule(for: $0.key) == nil }
         // Claude's reconciliation totals have no per-request TTL. Use the recorded
         // proportion of one-hour writes for this model, as in the original view.
         for (model, totals) in reconciliation.models {

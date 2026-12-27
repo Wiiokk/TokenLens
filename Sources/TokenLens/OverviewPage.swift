@@ -42,7 +42,6 @@ struct OverviewPage: View {
     @Binding var page: Page
     @Binding var showWeeklyReport: Bool
     let openRecentRequest: (FeedItem) -> Void
-    @ViewState private var liveStripPinned = false
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
@@ -54,7 +53,9 @@ struct OverviewPage: View {
             let side = DashboardColumns.detailWidth(for: width)
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    providerPicker.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
+                    // The gap scrolls with the picker. When pinned, the glass
+                    // touches the top edge without a strip of text peeking above it.
+                    providerPicker.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
                     Section {
                         // The live counters own the motion during Boost. Avoid replaying native
                         // slides across every secondary metric on each ledger reconciliation.
@@ -62,17 +63,13 @@ struct OverviewPage: View {
                             .environment(\.boostCounting, store.boost.enabled)
                     } header: {
                         if store.eventCount > 0 || store.boost.enabled || store.hasScopedWait {
-                            LiveStrip(goToBudget: { page = .budget }, openRecentRequest: openRecentRequest)
-                                .padding(.top, 6).padding(.bottom, 10).padding(.horizontal, 14)
-                                .background { if liveStripPinned { Rectangle().fill(.regularMaterial) } }
+                            LiveStrip(openRecentRequest: openRecentRequest)
+                                .padding(.bottom, 10).padding(.horizontal, 14)
                         }
                     }
                 }
             }
             .environment(\.dashboardColumns, DashboardColumns(cardWidth: width))
-            .onScrollGeometryChange(for: Bool.self) { position in
-                position.contentOffset.y + position.contentInsets.top > 30
-            } action: { _, pinned in liveStripPinned = pinned }
         }
     }
 
@@ -371,7 +368,6 @@ struct RateDirectionMark: View {
 struct LiveStrip: View {
     @Environment(\.pixelLength) private var pixel
     @Environment(\.dashboardColumns) private var columns
-    let goToBudget: () -> Void
     let openRecentRequest: (FeedItem) -> Void
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -403,6 +399,11 @@ struct LiveStrip: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .background {
+            // Only the rounded card ever paints a backdrop. Leave the header
+            // gutters transparent both before and after native pinning.
+            if !settings.glassPanels {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.thinMaterial)
+            }
             // File monitoring is independent of the strip’s appearance.
             if on { BoostVisibility(monitor: store.boost) }
         }
@@ -469,22 +470,14 @@ struct LiveStrip: View {
                         counting: { Fmt.compact($0) + " · " + Fmt.coveredMoney(today) }) { EmptyView() }
             }
             segmentDivider
-            Button(action: goToBudget) {
-                segment(tr("本月 API 等价"), monthText(store.scopedMonth.cost), raw: store.scopedMonth.cost, counting: monthText) {
-                    if store.pricingIsCurrent && settings.monthlyBudget > 0 && store.scope == .all && !store.month.amount.entirelyUnpriced {
-                        let fraction = store.month.spent / settings.monthlyBudget
-                        MeterBar(fraction: fraction, color: fraction >= 1 ? Palette.critical : Palette.accent)
-                            .frame(width: 36)
-                    }
-                }
-            }.buttonStyle(.plain).help(tr("查看全部来源的预算与本月 API 等价金额"))
+            segment(tr("本月 API 等价"), monthText(store.scopedMonth.cost),
+                    raw: store.scopedMonth.cost, counting: monthText) { EmptyView() }
         }
     }
 
     private func monthText(_ amount: Double) -> String {
         guard store.pricingIsCurrent else { return tr("正在更新") }
-        let spent = Fmt.coveredMoney(store.scopedMonth, value: amount, digits: 0)
-        return settings.monthlyBudget > 0 && store.scope == .all ? spent + " / " + Fmt.money(settings.monthlyBudget, digits: 0) : spent
+        return Fmt.coveredMoney(store.scopedMonth, value: amount, digits: 0)
     }
 
     private var segmentDivider: some View {
@@ -540,24 +533,26 @@ private struct HeroNumbers: View {
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(boosted ? tr("实时 Token") : tr("Token 总量")).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    // The same quantity has two different formats and baselines.
+                    // Replace it atomically on a mode switch. Only new receipts
+                    // animate the digits, never stack both totals during the wave.
                     ZStack(alignment: .leading) {
                         if boosted {
                             RollingNumber(Fmt.exact(total), value: Double(total), counting: { Fmt.exact(Int($0.rounded())) })
                                 .font(.mono(25, weight: .semibold)).minimumScaleFactor(0.55)
                                 .foregroundStyle(BoostStyle.tint)
-                                .transition(BoostStyle.change)
+                                .transition(.identity)
                         } else {
                             let (number, unit) = Fmt.compactParts(Double(total))
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
                                 RollingNumber(number, value: Double(total))
                                     .font(.mono(34, weight: .semibold)).minimumScaleFactor(0.6)
                                 Text(unit).font(.system(size: 16, weight: .semibold)).foregroundStyle(.secondary)
-                            }.transition(BoostStyle.regular)
+                            }.transition(.identity)
                         }
                     }
                     .frame(height: 41, alignment: .leading)
                     .lineLimit(1).help(Fmt.exact(total) + " Token")
-                    .interactionMotion(value: boosted)
                 }
                 .frame(width: bounds.size.width * 0.46, alignment: .leading)
                 Divider().frame(height: 36).padding(.top, 9).opacity(0.6)
@@ -566,7 +561,7 @@ private struct HeroNumbers: View {
                         Text(tr("API 等价金额"))
                         if amount.unpriced > 0 { Image(systemName: "info.circle") }
                     }.font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        .help(amount.unpriced > 0 ? tr("\(amount.unpriced) 条记录金额待核，已知分项已计入。") : tr("按当前 API 价格折算"))
+                        .help(tr("按当前 API 价格折算"))
                     RollingNumber(Fmt.coveredMoney(amount, approximate: true), value: amount.pricedRecords > 0 ? amount.value : nil,
                                   counting: { Fmt.coveredMoney(amount, value: $0, approximate: true) })
                         .font(.mono(21, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.64)
@@ -1037,37 +1032,6 @@ struct KindTag: View {
 }
 
 // MARK: - Shared
-
-struct BudgetRing: View {
-    let fraction: Double
-    let hasBudget: Bool
-    var incomplete = false
-
-    var body: some View {
-        let color = fraction >= 1 ? Palette.critical : (fraction >= 0.8 ? Palette.warning : Palette.accent)
-        ZStack {
-            Circle().stroke(color.opacity(0.15), lineWidth: 7)
-            Circle()
-                .trim(from: 0, to: hasBudget ? min(1, fraction) : 0)
-                .stroke(color, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            VStack(spacing: 0) {
-                if incomplete && hasBudget {
-                    Text(tr("缺少价格")).font(.mono(10)).foregroundStyle(.secondary)
-                } else if hasBudget {
-                    RollingNumber(Fmt.percent(fraction, digits: 0), value: fraction).font(.mono(13, weight: .semibold))
-                    if fraction >= 0.8 {
-                        Image(systemName: fraction >= 1 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                            .font(.system(size: 8)).foregroundStyle(color)
-                    }
-                } else {
-                    Text(tr("未设置")).font(.mono(10)).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .interactionMotion(value: fraction)
-    }
-}
 
 struct NoDataCard: View {
     var body: some View {

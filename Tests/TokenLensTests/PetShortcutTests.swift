@@ -4,6 +4,63 @@ import Testing
 
 @MainActor
 struct PetShortcutTests {
+    @Test func companionUsesMainNavigationWithoutReplacingTheSavedPage() throws {
+        let domain = "local.tokenlens.tests.routing." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let route = PageNavigation(defaults: defaults)
+        route.select(.requests, at: 1)
+        route.select(.companion, at: 1.01)
+        #expect(route.displayed == .companion)
+        #expect(route.selected == .companion)
+        #expect(PageNavigation(defaults: defaults).displayed == .requests)
+        let load = NavigationAnalysisLoad(page: .companion, generation: 1, recordsGeneration: -1)
+        #expect(load.records == nil && load.detail == nil)
+        route.select(.overview, at: 1.02)
+        #expect(route.displayed == .overview)
+    }
+
+    @Test func leavingPreviewStopsRehearsalWithoutEnablingTheDesktopOrClearingDrafts() throws {
+        let domain = "local.tokenlens.tests.preview." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let model = PetModel(store: UsageStore(settings: AppSettings(defaults: defaults), demo: true), test: true)
+        let enabled = model.prefs.enabled
+        defer { model.prefs.enabled = enabled }
+        model.prefs.enabled = false
+        model.composer = "Keep this draft"
+        model.select(.actions)
+        model.previewing = true
+        model.debug.play(.scenario(.pounce))
+        #expect(model.debug.current?.pointer == true)
+        model.select(.usage)
+        #expect(!model.previewing && model.debug.current == nil)
+        #expect(model.tab == .usage && !model.prefs.enabled)
+        #expect(model.composer == "Keep this draft")
+    }
+
+    @Test func allCompanionTabsFitTheMainWindow() throws {
+        _ = NSApplication.shared
+        let domain = "local.tokenlens.tests.tabs." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let settings = AppSettings(defaults: defaults)
+        let model = PetModel(store: UsageStore(settings: settings, demo: true), test: true)
+        let host = NSHostingController(rootView: PetHouse(m: model, p: model.prefs)
+            .environment(settings).environment(model.store).environment(\.motionDisabled, true))
+        for tab in PetTab.allCases {
+            model.select(tab)
+            for preview in tab == .actions ? [false, true] : [false] {
+                model.previewing = preview
+                for bounds in [CGSize(width: 714, height: 552), CGSize(width: 1240, height: 790)] {
+                    let size = host.sizeThatFits(in: bounds)
+                    #expect(size.width <= bounds.width + 1, "Width of \(tab), preview \(preview)")
+                    #expect(size.height <= bounds.height + 1, "Height of \(tab), preview \(preview)")
+                }
+            }
+        }
+    }
+
     @Test func shortcutUsesOneActionAndDoesNotPublishAnimationFrames() {
         let shortcut = PetShortcut()
         var count = 0

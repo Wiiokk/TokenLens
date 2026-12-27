@@ -59,6 +59,31 @@ struct LanguageTests {
         }
     }
 
+    @MainActor @Test func companionGalleryAndCareControlsHaveTranslations() {
+        let labels = PetAtlas.shared.items.map(\.name) + ["日常互动", "陪小绫玩", "投喂", "动作图鉴", "专注计时", "1 次调用"]
+        for language in AppLanguage.allCases where language != .system {
+            let catalog = language.catalog()
+            let missing = labels.filter { catalog[$0]?.isEmpty != false }
+            #expect(missing.isEmpty, "\(language.rawValue) missing companion labels \(missing)")
+        }
+    }
+
+    @Test func simulationPricesStayTogetherInEveryLocale() {
+        let price = "$12.30"
+        let cheaper: InterfaceText = "对比模型少 \(price)"
+        let dearer: InterfaceText = "对比模型多 \(price)"
+        for language in AppLanguage.allCases where language != .system {
+            let catalog = language.catalog()
+            let less = cheaper.render(in: catalog)
+            let more = dearer.render(in: catalog)
+            #expect(less != more && less.contains(price) && more.contains(price))
+            if language == .english {
+                #expect(less == "The comparison model costs $12.30 less")
+                #expect(more == "The comparison model costs $12.30 more")
+            }
+        }
+    }
+
     @Test func readsRealLabelsAndFormatsCountsInAllLanguages() {
         let count: InterfaceText = "\(24) 次观测"
         let examples: [(AppLanguage, String, String)] = [

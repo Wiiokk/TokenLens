@@ -107,10 +107,14 @@ struct CodexAccountPopover: View {
     var onClose: (() -> Void)? = nil
     @Environment(UsageStore.self) private var store
     @ViewState private var editing: String?
+    private let monitor = ExtraQuotaMonitor.shared
 
     var body: some View {
         let cards = store.codexAccountCards
         let checking = store.verifyingCodexAccount || store.codexSwitchUnconfirmed
+        let homes = store.isDemo || !store.settings.codexEnabled ? [] : monitor.homes.filter {
+            $0.kind == .codex && $0.root != store.quotaRoot
+        }
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 if let onClose {
@@ -123,7 +127,10 @@ struct CodexAccountPopover: View {
                     Label(tr("Codex 账户"), systemImage: "person.2").font(.headline)
                 }
                 Spacer()
-                Button { Task { await store.refreshAccountLimits() } } label: {
+                Button {
+                    Task { await store.refreshAccountLimits() }
+                    if !homes.isEmpty { Task { await monitor.refresh(store, manual: true, kind: .codex) } }
+                } label: {
                     Group {
                         if store.readingAccountLimits && !checking { ProgressView().controlSize(.mini) }
                         else { Image(systemName: "arrow.clockwise") }
@@ -131,16 +138,25 @@ struct CodexAccountPopover: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(store.readingAccountLimits || store.verifyingCodexAccount || store.isDemo)
-                .accessibilityLabel(tr("刷新账户额度")).help(tr("通过 Codex 读取当前账户额度"))
+                .accessibilityLabel(tr("刷新账户额度"))
+                .help(homes.isEmpty ? tr("通过 Codex 读取当前账户额度") : tr("刷新账户额度"))
             }
             if checking { CodexAccountStatus() }
-            if cards.isEmpty {
+            if cards.isEmpty && homes.isEmpty {
                 Text(tr("暂无已识别的账户")).font(.callout).foregroundStyle(.secondary)
             } else {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     let list = VStack(spacing: 8) {
-                        ForEach(cards) { card in
-                            accountRow(card, current: card.isCurrent && !checking, now: max(context.date, .now))
+                        ForEach(cards.filter(\.isCurrent)) { card in
+                            accountRow(card, current: !checking, now: max(context.date, .now))
+                        }
+                        ForEach(homes) { home in
+                            ExtraQuotaRow(home: home, now: max(context.date, .now))
+                                .padding(10)
+                                .lensSurface(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        ForEach(cards.filter { !$0.isCurrent }) { card in
+                            accountRow(card, current: false, now: max(context.date, .now))
                         }
                     }
                     if onClose != nil {
@@ -158,6 +174,7 @@ struct CodexAccountPopover: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(onClose == nil ? 14 : 0).frame(width: onClose == nil ? 360 : nil)
+        .background(ExtraQuotaObserver())
         .interactionMotion(value: editing)
         .onChange(of: cards.first?.root) { editing = nil }
     }

@@ -9,7 +9,20 @@ final class PetModel: ObservableObject {
     lazy var atlas = PetAtlas.shared
     @Published var theater: PetStory?
     var cue = 0
-    @Published var tab = 0
+    @Published private(set) var tab: PetTab = .home
+    @Published var previewing = false
+
+    func select(_ next: PetTab) {
+        endPreview()
+        if tab != next { tab = next }
+        if next == .usage { refresh() }
+    }
+
+    func endPreview() {
+        if previewing { previewing = false }
+        debug.stop()
+    }
+
     @Published var group = "全部"
     @Published var hidden = false
     @Published var connected = false
@@ -31,7 +44,6 @@ final class PetModel: ObservableObject {
     let debug = PetDebug()
     weak var studioPortrait: PetPortraitView?
     weak var portrait: PetPortraitView?
-    var showStudio: () -> Void = {}
     @Published var focusMinutes = 25
     @Published var affection = 0
     var effect: (String) -> Void = { _ in }
@@ -49,29 +61,34 @@ final class PetModel: ObservableObject {
     @Published var fullness = 64
     @Published var lastTreat = ""
     var phase: AgentSignal.Phase = .idle
+    var showPreferences: () -> Void = {}
     var showDashboard: () -> Void = {}
     var showSession: (ConsentSession) -> Void = { _ in }
-    var openPage: (Int) -> Void = { _ in }
     var refreshRequested: () -> Void = {}
     var lastReminder = Date()
     var lastTick = Date.distantPast
     var lastRefresh = Date.distantPast
     var rhythm = PetWorkRhythm()
+    var moments = PetMoments()
+    @Published var pocket: PetPocket
     private var roll = Double.random(in: 0...1)
     private(set) var resting = false
     var gazeClock = 0.0
     var now: Double { ProcessInfo.processInfo.systemUptime }
     var status: String {
-        if !waits.isEmpty { return waits.count == 1 ? "等你回应" : "\(waits.count) 个会话等你回应" }
-        if focus.isActive { return "专注 " + focus.label }
-        if count > 0 { return count == 1 ? "陪你工作" : "\(count) 个任务进行中" }
-        if connected || classic { return "ChatGPT 已打开" }
-        return "自在陪伴"
+        if !waits.isEmpty { return waits.count == 1 ? tr("等你回应") : tr("\(waits.count) 个会话等你回应") }
+        if focus.isActive { return tr("专注") + " " + focus.label }
+        if count > 0 { return count == 1 ? tr("陪你工作") : tr("\(count) 个任务进行中") }
+        if connected || classic { return tr("ChatGPT 已打开") }
+        return tr("自在陪伴")
     }
     init(store: UsageStore, test: Bool = false) {
         self.store = store
         self.test = test
-        prefs = PetPreferences(test: test)
+        let preferences = PetPreferences(test: test)
+        prefs = preferences
+        pocket = .read(test || !preferences.keepsakes ? nil : preferences.d.data(forKey: PetPocket.key),
+                       on: Calendar.current.startOfDay(for: Date()))
         lastRandom = now
         affection = prefs.d.integer(forKey: "bond")
         updateHunger()
@@ -95,19 +112,31 @@ final class PetModel: ObservableObject {
             if err != nil { Task { @MainActor in self?.showSession(dest) } }
         }
     }
-    func updateActivity(_ agents: [AgentSignal]) {
+    private var lastOutcome: Date = .now
+    func updateActivity(_ agents: [AgentSignal], visible: Bool = true) {
         let asked = prefs.prompts ? agents.filter { $0.phase == .waiting } : []
         let real = prefs.events ? agents.filter { $0.phase != .waiting && $0.phase != .idle } : []
         let latest = real.max { $0.observed < $1.observed }
         if waits != asked { waits = asked }
         if count != real.count { count = real.count }
-        phase = latest?.phase ?? .idle
-        let celebrate = rhythm.observe(asked.isEmpty ? phase : .waiting, at: now)
-        if celebrate && prefs.events && now >= activeUntil && !focus.isActive && debug.current == nil
-            && theater == nil && pinned == nil {
-            play("bonus8-2")
-            say("这轮忙完啦")
+        if phase != (latest?.phase ?? .idle) { phase = latest?.phase ?? .idle }
+        _ = rhythm.observe(asked.isEmpty ? phase : .waiting, at: now)
+        // A timeout, hidden source or switch of account is not a successful turn.
+        guard let reply = store.replies.items.first, reply.date > lastOutcome else { return }
+        lastOutcome = reply.date
+        guard visible, prefs.events, prefs.enabled, !hidden,
+              (0..<90).contains(Date.now.timeIntervalSince(reply.date)), reply.outcome != .running else { return }
+        if reply.outcome == .completed { collect(.paper) }
+        guard asked.isEmpty, now >= activeUntil, now >= bubbleUntil, !focus.isActive, debug.current == nil,
+              theater == nil, pinned == nil, !previewing, moments.reply(at: now) else { return }
+        let cue: PetMoments.Cue
+        switch reply.outcome {
+        case .completed: play("bonus8-2"); cue = .finished
+        case .failed: play("failed"); cue = .retry
+        case .interrupted: play("bonus5-0"); cue = .paused
+        case .running: return
         }
+        if prefs.chatter { say(moments.line(cue), seconds: 4) }
     }
     func alertIfNeeded() {
         let today = String(Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970))
@@ -117,14 +146,14 @@ final class PetModel: ObservableObject {
             if d.string(forKey: "lowAlert") != k {
                 d.set(k, forKey: "lowAlert")
                 if waits.isEmpty && theater == nil && pinned == nil { play("quota") }
-                say("可用额度还剩 " + String(format: "%.1f%%", low), seconds: 5)
+                say(tr("小声提醒，额度还剩 ") + String(format: "%.1f%%", low), seconds: 5)
             }
         }
         if prefs.budget > 0 && data.total >= prefs.budget * 10000 {
             let k = today + "-" + String(prefs.budget)
             if d.string(forKey: "budgetAlert") != k {
                 d.set(k, forKey: "budgetAlert")
-                say("到今天的用量提醒线啦", seconds: 5)
+                say(tr("今天的用量到约好的刻度啦。"), seconds: 5)
             }
         }
     }
@@ -155,14 +184,11 @@ final class PetModel: ObservableObject {
     func tap() {
         bond()
         effect("heart.fill")
-        let responses = [
-            "bonus9-0": "耳朵有点痒啦", "bonus9-2": "小兔也想抱抱", "bonus1-1": "击掌！", "bonus1-0": "给你一颗小心心",
-            "bonus9-1": "这朵花送你", "bonus12-1": "你看不见我～", "bonus12-2": "略略略", "bonus17-1": "今天也辛苦啦",
-            "jumping": "接住我！", "bonus5-0": "嘿嘿，被发现了", "waving": "我在这里呀", "bonus8-2": "好耶！",
-        ]
-        let k = responses.keys.randomElement()!
-        play(k, manual: true)
-        say(responses[k]!)
+        collect(.paw)
+        let keys = ["bonus9-0", "bonus9-2", "bonus1-1", "bonus1-0", "bonus9-1", "bonus12-1", "bonus12-2", "bonus17-1"]
+        let (index, line) = moments.pat()
+        play(keys[index], manual: true)
+        say(line)
     }
     func favorite(_ key: String) {
         if prefs.favorites.contains(key) {
@@ -178,15 +204,17 @@ final class PetModel: ObservableObject {
             if focus.remaining == 0 {
                 focus = PetFocusClock()
                 play("bonus8-2")
-                say("专注结束，起来走走吧", seconds: 8, force: true)
+                collect(.tea)
+                say(moments.line(.rest), seconds: 8, force: true)
             } else {
                 objectWillChange.send()
             }
         }
-        if prefs.remind > 0 && Date().timeIntervalSince(lastReminder) > Double(prefs.remind * 60) {
+        if prefs.remind > 0 && !focus.isActive && waits.isEmpty && theater == nil && now >= bubbleUntil
+            && Date().timeIntervalSince(lastReminder) > Double(prefs.remind * 60) {
             lastReminder = Date()
             play("bonus2-0")
-            say("喝点水，看看远处", seconds: 5, force: true)
+            say(moments.line(.tea), seconds: 5, force: true)
         }
         updateHunger()
     }
@@ -248,7 +276,7 @@ final class PetModel: ObservableObject {
     }
     func runTimer() {
         focus.start(focusMinutes * 60)
-        say("一起专注 \(focusMinutes) 分钟")
+        say(moments.line(.focus))
     }
     func launch(_ id: String) {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
@@ -268,7 +296,7 @@ final class PetModel: ObservableObject {
         NSWorkspace.shared.open([url], withApplicationAt: host, configuration: NSWorkspace.OpenConfiguration()) {
             [weak self] _, err in
             DispatchQueue.main.async {
-                if let err = err { self?.error = err.localizedDescription } else { self?.say("已打开 ChatGPT") }
+                if let err = err { self?.error = err.localizedDescription } else { self?.say(tr("来啦，一起写点什么？")) }
             }
         }
     }

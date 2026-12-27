@@ -224,7 +224,7 @@ struct CodexWaitTests {
         let now = base.addingTimeInterval(30)
         let feed = CodexWaitFeed(root: root.path)
         #expect(await feed.checkpoints([url.path: legacy], now: now).waiting.count == 1)
-        file.appendWitness = try #require(UsageLoader.appendWitness(url: url, through: file.offset))
+        file.appendWitness = UsageLoader.appendWitness(url: url, through: file.offset)
         index.write(file, path: url.path, kind: .codex, identity: identity)
         #expect(index.read(path: url.path, kind: .codex, identity: identity)?.appendWitness == file.appendWitness)
         let writer = try FileHandle(forWritingTo: url)

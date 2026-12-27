@@ -44,7 +44,10 @@ struct FlowPage: View {
         let request = query
         let snapshot = store.exploration
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            // Pinning a flow inserts a filter and replaces the results at once.
+            // A lazy parent can keep remeasuring these sections on macOS 26.
+            // Keep the three sections stable. Only the paginated rows are lazy.
+            VStack(alignment: .leading, spacing: 14) {
                 GlassCard(padding: 14, spacing: 10) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 12) {
@@ -58,10 +61,6 @@ struct FlowPage: View {
                         }
                     }
                     Divider()
-                    if metric == .cost && graph.unpriced > 0 {
-                        Label(tr("\(graph.unpriced) 条记录金额待核，流向显示已核分项"), systemImage: "info.circle")
-                            .font(.mono(11)).foregroundStyle(Palette.warning)
-                    }
                     if graph.total <= 0 {
                         ContentUnavailableView(metric == .cost && graph.unpriced > 0 ? tr("缺少可计价用量") : tr("当前范围暂无流量"),
                                                systemImage: "arrow.triangle.branch")
@@ -101,7 +100,7 @@ struct FlowPage: View {
                 } else if let filtered, filtered.query == request {
                     recordsSection(filtered.index)
                 } else {
-                    ProgressView(tr("正在筛选关联记录…")).controlSize(.small).padding(14)
+                    LensLoadingStatus(tr("正在筛选关联记录…"), compact: true).padding(14)
                         .frame(maxWidth: .infinity)
                 }
             }.padding(16)
@@ -116,7 +115,11 @@ struct FlowPage: View {
             offset = 0
             if next == .tokens && store.flowSelection?.category == .search { select(nil) }
         }
-        .task(id: request) { await updateRecords(for: request, records: snapshot.records) }
+        .task(id: request) {
+            let started = LensWorkClock()
+            await updateRecords(for: request, records: snapshot.records)
+            LensLoadClock.finish(tr("正在筛选关联记录…"), since: started)
+        }
         .lensSheet(item: $selectedRecord) { row in
             RecordDetailSheet(record: row)
         }

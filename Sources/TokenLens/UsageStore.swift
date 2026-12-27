@@ -5,6 +5,12 @@ import SwiftUI
 struct LedgerReloadPlan {
     private var lastStart: ContinuousClock.Instant?
     private(set) var deadline: ContinuousClock.Instant?
+    // A brief spike decays after subsequent faster scans. Startup and forced
+    // rebuilds don't represent the steady cost of tracking a growing ledger.
+    private var recentCost = 0
+    mutating func completedIncremental(elapsedMillis: Int) {
+        recentCost = max(min(10_000, max(0, elapsedMillis)), recentCost * 2 / 3)
+    }
 
     mutating func started(at now: ContinuousClock.Instant = .now) {
         lastStart = now
@@ -12,12 +18,19 @@ struct LedgerReloadPlan {
     }
 
     mutating func request(boostWrite: Bool, active: Bool, scanMillis: Int,
-                          now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+                          ambient: Bool = false, projectedBoost: Bool = false, now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
         // A large or busy ledger can take longer than its normal refresh
         // interval. Reserve idle time after that scan instead of immediately
         // starting the next full pass. Live tail writes and manual refreshes
         // remain independent of this scheduler.
-        let minimum = boostWrite ? 1_000 : (active ? 5_000 : 30_000)
+        // For routine hidden-window events, aim for at most one part work
+        // in twelve, capped at two minutes. User actions, quota recovery and
+        // Boost can always pull a pending deadline forward.
+        let background = ambient ? max(30_000, recentCost * 12) : 30_000
+        // The live counter and quota readers have their own cursors. Reconcile
+        // successful appends in batches. Only gaps need the urgent deadline.
+        let reconciliation = min(12_000, max(5_000, recentCost * 6))
+        let minimum = boostWrite ? 1_000 : (projectedBoost ? reconciliation : (active ? 5_000 : background))
         let elapsed = min(3_600_000, max(0, scanMillis))
         let rest = min(elapsed, boostWrite ? 3_000 : (active ? 8_000 : 15_000))
         let gap = Duration.milliseconds(max(minimum, elapsed + rest))
@@ -241,6 +254,7 @@ struct Snapshot: Sendable {
 }
 
 struct MonthBudget: Sendable {
+    var byClient: [Client: PricedAmount] = [:]
     var amount = PricedAmount()
     var spent: Double { amount.value }
     var forecast: Double?
@@ -362,6 +376,28 @@ final class UsageStore {
     let diagnostics: AppDiagnostics?
     let boost = BoostMonitor()
     let consent = ConsentMonitor()
+    let archive = ChatArchive()
+    let replies = ReplyCenter()
+    let readMonitor = HUDReadMonitor()
+
+    func hudUsageInput() -> (events: [UsageEvent], costs: [LedgerCharge], savings: [Double]) {
+        (events, costs, savings)
+    }
+
+    func liveTaskInput() -> (ledger: ExecutionLedger, events: [UsageEvent], costs: [LedgerCharge]) {
+        (executionLedger, events, costs)
+    }
+
+    func codexPacingReadings(since: Date) async -> [QuotaReading] {
+        guard !demo, settings.codexEnabled else { return [] }
+        let root = quotaRoot
+        let base = activeQuotaLog, updates = quotaSubscriptionRoot == root ? liveQuota : []
+        let direct = currentAccountLimits == nil ? [] : directQuotaSamples
+        let rows = await Task.detached(priority: .utility) {
+            base.history(direct: direct, since: since, extra: updates.flatMap(\.samples))
+        }.value
+        return settings.codexEnabled && quotaRoot == root ? rows : []
+    }
     // Values are the newest local prompt time the user has explicitly acknowledged.
     var handledCodexWaits: [String: Double]
     var isDemo: Bool { demo }
@@ -596,6 +632,13 @@ final class UsageStore {
         }
     }
 
+    private var sessionAddress: (root: String, id: String, email: String)?
+    var hudEmail: String? {
+        guard let value = sessionAddress, value.root == quotaRoot, value.id == currentCodexCard?.id,
+              !verifyingCodexAccount, !codexSwitchUnconfirmed else { return nil }
+        return value.email
+    }
+
     func refreshAccountLimits(automatic: Bool = false) async {
         guard settings.codexEnabled, !readingAccountLimits, !demo else { return }
         let root = quotaRoot, reader = quotaTail
@@ -611,8 +654,9 @@ final class UsageStore {
             if reader !== quotaTail || quotaPolicy.hasPendingSwitch { requestAutomaticQuota() }
         }
         do {
-            let result = try await Task.detached(priority: .userInitiated) {
-                try CodexAccountLimits.read(root: root)
+            let withEmail = settings.hudEnabled && settings.defaults.bool(forKey: "hud.displayEmail")
+            let (result, address) = try await Task.detached(priority: .userInitiated) {
+                try CodexAccountLimits.readSession(root: root, withEmail: withEmail)
             }.value
             guard settings.codexEnabled, root == quotaRoot, reader === quotaTail else { return }
             // Do not publish an in-flight reply for a previous login. One immediate
@@ -630,6 +674,10 @@ final class UsageStore {
             guard settings.codexEnabled, root == quotaRoot, reader === quotaTail, !superseded() else { return }
             verifyingCodexAccount = false
             codexSwitchUnconfirmed = false
+            sessionAddress = nil
+            if let id = result.accountKey, let address, settings.defaults.bool(forKey: "hud.displayEmail") {
+                sessionAddress = (root, id, address)
+            }
             diagnostics?.accountRead(automatic: automatic, buckets: result.buckets.count, journalSaved: saved != nil)
             for bucket in result.buckets { diagnostics?.sample(bucket.snapshot, direct: true) }
             quotaPolicy.finished(success: true, at: .now)
@@ -711,6 +759,7 @@ final class UsageStore {
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var reloadPending = false
     @ObservationIgnored private var boostPending = false
+    @ObservationIgnored private var priorityPending = false
     @ObservationIgnored private var scheduledReload: Task<Void, Never>?
     @ObservationIgnored private var reloadPlan = LedgerReloadPlan()
     @ObservationIgnored private(set) var buildGeneration = 0
@@ -732,9 +781,21 @@ final class UsageStore {
         selectedHomeProvider = settings.homeProvider
         scope = settings.homeProvider.scope
         settings.onChange = { [weak self] in self?.settingsChanged() }
+        account.transcriptArchive = archive
+        settings.onArchiveChange = { [weak self] in
+            guard let self else { return }
+            self.archive.refresh(self.cache, enabled: self.settings.archiveEnabled, tools: self.settings.archiveTools, demo: self.demo)
+        }
+        if settings.archiveEnabled { settings.onArchiveChange?() }
         startTicker()
         if demo {
-            if CommandLine.arguments.contains("--demo-consent") { consent.apply(ConsentLedger.demo()) }
+            if CommandLine.arguments.contains("--demo-consent") {
+                consent.apply(ConsentLedger.demo())
+                replies.ingest([WorkReply(client: .harness, session: "demo-harness", turn: "demo",
+                                          project: "Studio", date: .now, outcome: .completed)],
+                               sources: ReplySources(paths: [.harness: "/demo"]))
+            }
+            if CommandLine.arguments.contains("--demo-hud") { settings.hudEnabled = true }
             let large = CommandLine.arguments.contains("--demo-large")
             let weeklyOnly = CommandLine.arguments.contains("--demo-weekly")
             let fixture = ExplorationDiagnostics.fixture(now: .now, count: large ? 100_000 : 960, allProviders: true)
@@ -808,8 +869,7 @@ final class UsageStore {
             await reload()
             await settings.refreshOnlinePricesIfStale()
             await settings.refreshRateIfStale()
-            // The DeepSeek balance is fetched only when its card is shown: reading the key from the Keychain
-            // can raise a password prompt (once per build) and must not block launch.
+            // The wallet authorizes its first balance read only via an explicit refresh.
         }
         consent.start()
         scheduleTimer()
@@ -823,15 +883,32 @@ final class UsageStore {
             } else { self.requestReload() }
         }
         Task { await account.refresh() }
-        // Background reloads are throttled; catch up the moment the window comes forward.
+        // Visibility can change without reactivating the app, for instance
+        // when restoring the minimized dashboard from an active settings window.
+        WindowKeeper.shared.onDashboardVisible = { [weak self] in self?.catchUpDashboard() }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.requestReload()
+                self?.catchUpDashboard()
                 self?.account.refreshLocalQuota()
                 self?.requestAutomaticQuota(force: true)
                 await self?.settings.refreshOnlinePricesIfStale()
                 await self?.account.refresh()
             }
+        }
+    }
+
+    func promoteHUDRefresh() {
+        // Promote an already pending write. Never scan simply because of hover.
+        guard hasLoaded, !demo, !isLoading, scheduledReload != nil, boost.hudVisible else { return }
+        requestReload()
+    }
+
+    private func catchUpDashboard() {
+        guard hasLoaded, !isLoading, NSApp?.isActive == true, WindowKeeper.shared.isDashboardVisible else { return }
+        // A queued write may promote its deadline. Activation alone does not
+        // require a second full scan immediately after a successful refresh.
+        if scheduledReload != nil || Date.now.timeIntervalSince(lastUpdated ?? .distantPast) >= 5 {
+            requestReload()
         }
     }
 
@@ -916,6 +993,7 @@ final class UsageStore {
     var menuBarTitle: String {
         guard hasLoaded else { return "—" }
         switch settings.menuBarMode {
+        case .quota: return HUDItem(settings.homeProvider, store: self, signals: [], now: .now).compactValue(used: false)
         case .tokens: return Fmt.tokens(today.total)
         case .cost: return Fmt.coveredMoney(today, digits: today.cost >= 100 ? 0 : 2)
         case .both: return Fmt.tokens(today.total) + " · " + Fmt.coveredMoney(today, digits: 0)
@@ -1099,6 +1177,7 @@ final class UsageStore {
     }
 
     private func settingsChanged() {
+        if !demo { replies.configure(ReplySources(settings)) }
         if !demo { account.observeLocalQuota(settings.claudeEnabled) }
         syncAntigravityQuotaScope()
         if selectedHomeProvider != settings.homeProvider {
@@ -1260,8 +1339,9 @@ final class UsageStore {
     private func startWatching() {
         configureQuotaSubscription()
         startCodexWaitMonitoring()
-        watchedPaths = loadConfig.watchedPaths
-        watcher = DirectoryWatcher(paths: watchedPaths, latency: 0.35, fileEvents: true) { [weak self] paths in
+        let plan = loadConfig.watchPlan
+        watchedPaths = plan.paths
+        watcher = DirectoryWatcher(paths: watchedPaths, latency: 0.35, fileEvents: true, plan: plan) { [weak self] paths in
             Task { @MainActor in
                 guard let self else { return }
                 if let root = self.quotaPhysicalRoot {
@@ -1269,7 +1349,7 @@ final class UsageStore {
                 }
                 self.receiveQuotaWrites(paths)
                 self.updateCodexWaitFiles(paths)
-                self.requestReload()
+                self.requestReload(ambient: true)
             }
         }
     }
@@ -1282,22 +1362,33 @@ final class UsageStore {
         timer?.invalidate()
         timer = nil
         guard interval > 0 else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(interval), repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.requestReload() }
+        timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(interval), repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            Task { @MainActor in
+                // Polls carry no write evidence. An ongoing or queued scan
+                // already covers this tick. Real write callbacks bypass this guard.
+                guard !self.isLoading, self.scheduledReload == nil else { return }
+                self.requestReload(ambient: true)
+            }
         }
         timer?.tolerance = Double(interval) * 0.2
     }
 
     /// A real usage write can advance an already scheduled background scan. Bursts
     /// never postpone an earlier deadline or leave another task waiting behind it.
-    func requestReload(boostWrite: Bool = false) {
+    func requestReload(boostWrite: Bool = false, ambient: Bool = false) {
         if isLoading {
             reloadPending = true
             boostPending = boostPending || boostWrite
+            priorityPending = priorityPending || !ambient
             return
         }
+        // The expanded HUD is a live dashboard even when another app has focus.
+        // A folded indicator, pet or settings window alone keeps background cadence.
+        let foreground = boost.hudVisible || (NSApp?.isActive == true && WindowKeeper.shared.isDashboardVisible)
         guard let deadline = reloadPlan.request(boostWrite: boostWrite && boost.acceptsRapidUpdates,
-                                                active: NSApp?.isActive == true, scanMillis: scanMillis) else { return }
+                                                active: foreground, scanMillis: scanMillis,
+                                                ambient: ambient, projectedBoost: ambient && boost.acceptsRapidUpdates) else { return }
         scheduledReload?.cancel()
         scheduledReload = Task { [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
@@ -1309,7 +1400,7 @@ final class UsageStore {
 
     func reload() async {
         if demo { await rebuildNow(); return }
-        guard !isLoading else { reloadPending = true; return }
+        guard !isLoading else { reloadPending = true; priorityPending = true; return }
         scheduledReload?.cancel()
         scheduledReload = nil
         reloadPlan.started()
@@ -1317,38 +1408,46 @@ final class UsageStore {
         defer {
             isLoading = false
             if reloadPending {
-                let rapid = boostPending
+                let rapid = boostPending, ambient = !priorityPending
+                priorityPending = false
                 reloadPending = false
                 boostPending = false
-                requestReload(boostWrite: rapid)
+                requestReload(boostWrite: rapid, ambient: ambient)
             }
         }
         let config = loadConfig
         let configChanged = config != lastConfig
         lastConfig = config
         let started = Date()
-        let index = LedgerIndex.standard
         let force = forceIndexRebuild
+        let incremental = hasLoaded && !force && !configChanged
+        let progress = HUDReadProgress(incremental: incremental)
+        readMonitor.ledger = progress
+        defer { readMonitor.ledger = nil }
+        let index = LedgerIndex.standard
         forceIndexRebuild = false
         if !hasLoaded, !force, let previousDate = index.previousScan(config: config) {
             let old = await Task.detached(priority: .userInitiated) {
-                UsageLoader.load(config: config, cache: [:], index: index, mode: .previous)
+                UsageLoader.load(config: config, cache: [:], index: index, mode: .previous, progress: progress)
             }.value
             if !old.cache.isEmpty, config == loadConfig {
                 isCheckingCachedLedger = true
+                progress.applying()
                 await applyLoad(old, at: previousDate, config: config, configChanged: configChanged)
                 StartupTrace.mark("cached")
             }
         }
         let previousCache = cache
         let result = await Task.detached(priority: .utility) {
-            UsageLoader.load(config: config, cache: previousCache, index: index, mode: force ? .rebuild : .refresh)
+            UsageLoader.load(config: config, cache: previousCache, index: index, mode: force ? .rebuild : .refresh, progress: progress)
         }.value
-        guard config == loadConfig else { reloadPending = true; isCheckingCachedLedger = false; return }
+        guard config == loadConfig else { reloadPending = true; priorityPending = true; isCheckingCachedLedger = false; return }
+        progress.applying()
         await applyLoad(result, at: .now, config: config, configChanged: configChanged && !isCheckingCachedLedger, scanStarted: started)
         if config == loadConfig { boost.reconcile(events, scannedFrom: started) }
         isCheckingCachedLedger = false
-        scanMillis = Int(Date().timeIntervalSince(started) * 1000)
+        scanMillis = progress.elapsedMilliseconds
+        if incremental { reloadPlan.completedIncremental(elapsedMillis: scanMillis) }
         diagnostics?.scan(files: result.sources.reduce(0) { $0 + $1.files }, records: result.events.count,
                           failures: result.sources.reduce(0) { $0 + $1.failed }, elapsedMS: scanMillis)
         StartupTrace.mark("ready")
@@ -1426,6 +1525,8 @@ final class UsageStore {
                 || old?.quotaPrefixIdentity != next?.quotaPrefixIdentity || old?.appendWitness != next?.appendWitness
         }
         cache = result.cache
+        if settings.archiveEnabled && !demo { settings.onArchiveChange?() }
+        if !demo { replies.ingest(result.recentWork, sources: ReplySources(settings)) }
         restoreCodexWaitFiles()
         consent.replaceHarness(files: result.cache, at: .now)
         sources = result.sources
@@ -1466,6 +1567,7 @@ final class UsageStore {
         }
         guard await installProjectEvents(result.events, reconciliation: result.reconciliation, config: config) else {
             reloadPending = true
+            priorityPending = true
             return
         }
         signature = fingerprint
@@ -1598,6 +1700,7 @@ final class UsageStore {
         antigravityLedger = result.antigravity
         repricedCost = result.repricedClaude
         costedPricingRevision = revision
+        if !demo { settings.observeMissingPrices(result.missingOpenAI) }
     }
 
     private func planCalculation(at now: Date) -> @Sendable () -> (PlanStatus, [UntrackedQuota]) {
@@ -1693,7 +1796,7 @@ final class UsageStore {
             guard !Task.isCancelled else { return nil }
             let (plan, untracked) = calculatePlan()
             let scopedToday = week.buckets.last?.totals ?? Totals()
-            // The system status item and the budget keep their all-source scope.
+            // The system status item and monthly comparison keep their all-source scope.
             let allToday = client == nil && vendor == nil ? scopedToday : UsageStore.build(events: global.0,
                               costs: global.1, savings: global.2, metas: [:], range: .today, vendor: nil, now: now,
                               modelOrder: order, book: book, light: true).totals
@@ -1742,9 +1845,6 @@ final class UsageStore {
         if appliedPricingRevision != settings.pricingRevision {
             settings.publishDisplayBook(input.8)
             appliedPricingRevision = settings.pricingRevision
-        }
-        if !demo, costedPricingRevision == settings.pricingRevision {
-            settings.notifyBudgetIfNeeded(spent: month.spent, monthKey: month.monthKey)
         }
     }
 
@@ -1820,11 +1920,10 @@ final class UsageStore {
         let catalog = projectCatalog
         let history = settings.observedPrices
         let milestones = projectJournal.milestones
-        let budget = settings.monthlyBudget
         return await Self.background {
             var result = UsageInsights.build(events: input.slice.events, charges: input.slice.costs,
                 ledger: input.ledger, scope: input.scope, book: input.book, period: input.interval,
-                now: input.now, catalog: catalog, history: history, milestones: milestones, budget: budget)
+                now: input.now, catalog: catalog, history: history, milestones: milestones)
             guard !Task.isCancelled else { return nil }
             let tags = Self.projectTags(catalog: catalog, projects: result.year.projects)
             result.year.milestones += tags.filter {
@@ -1930,6 +2029,9 @@ final class UsageStore {
             DayReplay.build(day: day, events: input.0, ledger: input.4.map { input.1.scoped(to: $0) } ?? input.1, compactions: input.2, vendor: input.3, projectID: projectID, catalog: catalog)
         }.value
     }
+
+    /// Share the immutable value snapshot so the HUD can join titles off the main actor.
+    func hudSessionMetadata() -> [String: SessionMeta] { metas }
 
     func filePath(for sessionId: String) -> String? { metas[sessionId]?.file }
 
@@ -2287,8 +2389,18 @@ final class UsageStore {
         b.monthKey = f.string(from: now)
 
         var perDay = [PricedAmount](repeating: PricedAmount(), count: b.daysInMonth)
+        // Resolve calendar boundaries once per contiguous day instead of
+        // converting the timestamp of every request during a live refresh.
+        var day: DateInterval?
+        var slot = 0
         for (i, e) in events.enumerated() where e.date >= monthInterval.start && e.date <= now {
-            perDay[cal.component(.day, from: e.date) - 1].add(costs.indices.contains(i) ? costs[i] : .unknown)
+            if day == nil || e.date < day!.start || e.date >= day!.end {
+                day = cal.dateInterval(of: .day, for: e.date)
+                slot = cal.component(.day, from: e.date) - 1
+            }
+            let charge = costs.indices.contains(i) ? costs[i] : .unknown
+            perDay[slot].add(charge)
+            if SubscriptionValue.includes(e) { b.byClient[e.client, default: PricedAmount()].add(charge) }
         }
         for day in 0..<b.daysElapsed {
             b.amount.merge(perDay[day])

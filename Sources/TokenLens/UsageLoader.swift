@@ -2,6 +2,44 @@ import Foundation
 import CoreServices
 import CryptoKit
 
+/// A spawned transcript can replay parent messages with brand new timestamps,
+/// including a synthetic abort for the still-running parent. The first header
+/// describes the new log. Never let a second header reset that boundary.
+struct CodexHistoryBoundary: Codable, Sendable {
+    let firstOwnedOrdinal: Int
+    private let legacySpawn: Date?
+    private var inheritedTurn: String?
+
+    init(header: [String: Any], created: Date?) {
+        let raw = header["subagent_history_start_ordinal"] as? NSNumber
+        if let raw, CFGetTypeID(raw) != CFBooleanGetTypeID(), let n = raw as? Int, n > 0 {
+            firstOwnedOrdinal = n
+        } else { firstOwnedOrdinal = 0 }
+        let fork = header["forked_from_id"] is String || header["parent_thread_id"] is String
+        legacySpawn = fork && firstOwnedOrdinal == 0 ? created : nil
+    }
+
+    func includes(_ envelope: [String: Any]) -> Bool {
+        guard firstOwnedOrdinal > 0, let ordinal = envelope["ordinal"] as? Int else { return true }
+        return ordinal >= firstOwnedOrdinal
+    }
+
+    mutating func includesEvent(_ payload: [String: Any]) -> Bool {
+        // Old forks may omit ordinals. Only suppress positively identified
+        // inherited lifecycle markers, never an unscoped cost or a new turn.
+        guard let legacySpawn, let turn = payload["turn_id"] as? String,
+              let kind = payload["type"] as? String,
+              kind == "task_started" || kind == "task_complete" || kind == "turn_aborted" else { return true }
+        if let seconds = payload["started_at"] as? Double, seconds > 0,
+           seconds < legacySpawn.timeIntervalSince1970.rounded(.down) {
+            inheritedTurn = turn
+            return false
+        }
+        if kind == "task_started" { inheritedTurn = nil }
+        return inheritedTurn != turn
+    }
+}
+
 /// Codex parse state that has to survive between incremental reads of the same file.
 struct CodexState: Sendable, Codable {
     var waits: CodexWaitState?
@@ -15,6 +53,16 @@ struct CodexState: Sendable, Codable {
     var currentTurnID: String?
     var currentThreadID: String?
     var currentContextWindow: Int?
+    var history: CodexHistoryBoundary?
+
+    mutating func owns(_ envelope: [String: Any], type: String?, payload: [String: Any], at date: Date?) -> Bool {
+        if type == "session_meta", sessionId == nil, history == nil {
+            history = CodexHistoryBoundary(header: payload, created: date)
+            return true
+        }
+        guard history?.includes(envelope) != false else { return false }
+        return type != "event_msg" || history?.includesEvent(payload) != false
+    }
 }
 
 /// Everything parsed out of one transcript file. Transcripts are append-only JSONL,
@@ -161,7 +209,9 @@ struct LoadConfig: Sendable, Equatable, Codable {
 
     /// Every folder a change should trigger a reload for. A folder that doesn't exist yet is watched through
     /// its nearest existing parent so it is noticed when it appears; the home folder itself would be too noisy.
-    var watchedPaths: [String] {
+    var watchedPaths: [String] { watchPlan.paths }
+
+    var watchPlan: LedgerWatchPlan {
         var paths: [String] = []
         if claudeEnabled {
             paths += SourceLocator.claudeRoots(self).map(\.path)
@@ -177,12 +227,7 @@ struct LoadConfig: Sendable, Equatable, Codable {
             }
         }
         if chatEnabled, let chat = ChatLedger(scope: chatScope) { paths.append(chat.directory.path) }
-        var out: [String] = []
-        for path in paths {
-            guard let target = SourceLocator.nearestExisting(path), !out.contains(target) else { continue }
-            out.append(target)
-        }
-        return out
+        return LedgerWatchPlan(directories: paths.map(SourceLocator.resolved))
     }
 }
 
@@ -217,8 +262,8 @@ enum SourceLocator {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().path
     }
 
-    static func nearestExisting(_ path: String) -> String? {
-        var current = resolved(path)
+    static func nearestExisting(_ resolvedPath: String) -> String? {
+        var current = resolvedPath
         while current != "/", current != home {
             if FileManager.default.fileExists(atPath: current) { return current }
             current = (current as NSString).deletingLastPathComponent
@@ -294,14 +339,40 @@ struct LoadResult: Sendable {
     var reconciliation: Reconciliation
     /// Cheap fingerprint of the merged data; unchanged means nothing to redraw.
     var signature: String
+    var recentWork: [WorkReply] = []
 }
 
 /// Reads Claude Code (~/.claude/projects/**/*.jsonl and Cowork tasks), Codex (~/.codex/sessions, archived_sessions),
 /// DeepSeek Harness (~/.dsh/sessions/**/session.v4.jsonl.zstd) transcripts and the synced Claude chat ledger.
 enum UsageLoader {
+    /// Sort compact keys instead of repeatedly moving the whole request
+    /// (including its usage breakdown and references). Apply each cycle once.
+    static func orderEvents(_ events: inout [UsageEvent]) {
+        guard events.count > 1 else { return }
+        if events.count < 256 {
+            events.sort { $0.date == $1.date ? $0.recordID < $1.recordID : $0.date < $1.date }
+            return
+        }
+        var order = events.indices.map { (date: events[$0].date, source: $0) }
+        order.sort { a, b in
+            if a.date != b.date { return a.date < b.date }
+            return events[a.source].recordID < events[b.source].recordID
+        }
+        for start in order.indices where order[start].source != start {
+            var i = start
+            while order[i].source != start {
+                let next = order[i].source
+                events.swapAt(i, next)
+                order[i].source = i
+                i = next
+            }
+            order[i].source = i
+        }
+    }
+
     static func load(config: LoadConfig, cache old: [String: FileParse], codexRoots: [String]? = nil,
                      index: LedgerIndex? = nil, mode: LedgerIndex.Mode = .refresh,
-                     receiptStore: SearchReceiptStore = .standard) -> LoadResult {
+                     receiptStore: SearchReceiptStore = .standard, progress: HUDReadProgress? = nil) -> LoadResult {
         var cache: [String: FileParse] = [:]
         var owner: [String: Client] = [:]
 
@@ -313,6 +384,8 @@ enum UsageLoader {
         var chat = SourceStatus(client: .chat, root: (chatDirectory ?? ChatLedger.root).path, enabled: config.chatEnabled)
         var codexTitles: [String: String] = [:]
         var targets: [(url: URL, modified: Date, size: Int, kind: Client)] = []
+        var targetBytes: Int64 = 0
+        var oldestLog: Date?
         var seenFiles = Set<String>()
         var locationOf: [String: String] = [:]
         var quotaSource: [String: String] = [:]
@@ -324,6 +397,7 @@ enum UsageLoader {
         /// Adds one folder's files; a file reachable from two roots is read once, under the first.
         func add(_ status: inout SourceStatus, label: String, path: String, suffixes: [String],
                  roots: [String]? = nil, selected: [(URL, Date, Int)]? = nil) {
+            progress?.discovering(status.client)
             let resolvedQuotaRoot = status.client == .codex ? SourceLocator.resolved((path as NSString).deletingLastPathComponent) : ""
             var location = ScanLocation(label: label, path: path)
             var directory: ObjCBool = false
@@ -343,6 +417,8 @@ enum UsageLoader {
                         }
                     }
                     targets.append((found.0, found.1, found.2, status.client))
+                    targetBytes += Int64(max(0, found.2))
+                    oldestLog = min(oldestLog ?? found.1, found.1)
                     owner[found.0.path] = status.client
                     locationOf[found.0.path] = location.id
                     if status.client == .codex { quotaSource[found.0.path] = resolvedQuotaRoot }
@@ -408,6 +484,7 @@ enum UsageLoader {
             add(&chat, label: tr("同步账本"), path: chatDirectory.path, suffixes: [".jsonl"])
         }
 
+        progress?.beginFiles(count: targets.count, bytes: targetBytes, oldestLog: oldestLog, cached: mode == .previous)
         // Files are independent: parse them across cores.
         var parsed = [FileParse?](repeating: nil, count: targets.count)
         let lock = NSLock()
@@ -422,12 +499,17 @@ enum UsageLoader {
             lock.lock()
             parsed[i] = p
             lock.unlock()
+            progress?.checked(bytes: t.size, modified: t.modified, client: t.kind,
+                              project: p?.events.last?.event.project ?? p?.fallback.last?.event.project)
         }
+        progress?.organizing()
         var failedByLocation: [String: Int] = [:]
+        var projectedCount = 0
         for (i, t) in targets.enumerated() {
             let path = t.url.path
             if let p = parsed[i] {
                 cache[path] = p
+                projectedCount += t.kind == .codex && !p.hasRecords ? p.fallback.count : p.events.count
             } else {
                 failedByLocation[locationOf[path] ?? "", default: 0] += 1
                 // A cold launch can also encounter a temporarily locked file.
@@ -438,6 +520,8 @@ enum UsageLoader {
         // Merge: the same API response can be logged on several lines (and files), count it once.
         var seen = Set<String>()
         var events: [UsageEvent] = []
+        seen.reserveCapacity(projectedCount)
+        events.reserveCapacity(projectedCount)
         var metas: [String: SessionMeta] = [:]
         var perClient: [Client: (files: Int, events: Int, today: Int, latest: Date?)] = [:]
         var duplicatesByLocation: [String: Int] = [:]
@@ -462,6 +546,7 @@ enum UsageLoader {
         let ordered = captures.isEmpty ? cache.keys.sorted() : cache.keys.filter { !capturePaths.contains($0) }.sorted() + captures
         let receipts = Dictionary(grouping: (try? receiptStore.links())?.values.map { $0 } ?? [],
                                   by: \.recordID)
+        progress?.merging(count: ordered.count)
         for path in ordered {
             let file = cache[path]!
             if quotaSource[path] == selectedRoot {
@@ -484,7 +569,7 @@ enum UsageLoader {
             revisions.combine(file.costStates.count)
             revisions.combine(file.codex?.firstModel)
             revisions.combine(file.executionFingerprint)
-            execution.merge(file.execution)
+            execution.merge(file.execution, resolveOwners: false)
             let client = owner[path] ?? .claudeCode
             var stat = perClient[client] ?? (0, 0, 0, nil)
             stat.files += 1
@@ -536,6 +621,7 @@ enum UsageLoader {
                 place.latest = max(place.latest ?? event.date, event.date)
                 if metas[event.sessionId]?.file == nil { metas[event.sessionId, default: SessionMeta()].file = path }
             }
+            progress?.checked(bytes: 0, modified: file.modified, client: client, project: rows.last?.event.project)
             perClient[client] = stat
             perLocation[locationOf[path] ?? ""] = place
             compactions += file.compactions
@@ -546,6 +632,8 @@ enum UsageLoader {
                 metas[sid, default: SessionMeta()].firstPrompt = prompt
             }
         }
+        execution.resolveCompactionOwners()
+        progress?.organizing()
         for (sid, title) in codexTitles { metas[sid, default: SessionMeta()].title = title }
         // The desktop app's session list has the title you see there, including later renames.
         if config.claudeEnabled {
@@ -558,7 +646,7 @@ enum UsageLoader {
             event.recordID = key
             events.append(event)
         }
-        events.sort { $0.date == $1.date ? $0.recordID < $1.recordID : $0.date < $1.date }
+        orderEvents(&events)
         var seenCompactions = Set<String>()
         compactions = compactions.filter { seenCompactions.insert($0.id).inserted }.sorted { $0.date < $1.date }
         errors = ApiError.unique(errors)
@@ -618,13 +706,15 @@ enum UsageLoader {
         }
         // Session and archive files within one root may describe the same account. Missing IDs
         // cannot establish that link. A standalone chat reading does not require a Codex sample.
+        quotaLog.work.prepareForLiveUpdates()
         return LoadResult(execution: execution, events: events, metas: metas, cache: cache, sources: sources, compactions: compactions,
                           errors: errors, limitHits: limitHits, plan: plan, claudeProfile: profile,
                           quotaLog: quotaLog,
                           planSamples: config.claudeEnabled ? DesktopPlanHistory.load() : [],
                           subscriptionStart: profile?.start,
                           reconciliation: reconciliation,
-                          signature: signature + "|\(limitHits.count)")
+                          signature: signature + "|\(limitHits.count)",
+                          recentWork: WorkReply.recent(execution, events: events, now: .now))
     }
 
     private static func isCompressed(_ url: URL) -> Bool {
@@ -662,11 +752,19 @@ enum UsageLoader {
         result.indexIdentity = nil
         result.quotaPrefixIdentity = nil
         var finished = LedgerFileIdentity(url)
+        var retainedIdentity = identity
         if plainCodex, finished != identity || (inheritedPrefix != nil && inheritedPrefix != identity) {
             guard let after = finished, after.device == identity.device, after.inode == identity.inode,
                   after == identity || after.bytes > identity.bytes else { return nil }
             if let verified = result.verifiedQuotaPrefix(at: url, identity: identity) {
                 finished = verified
+                // Capture a small suffix that arrived during the original parse.
+                // If it is still being written, stay on the original prefix path.
+                if after == verified, verified.bytes > identity.bytes,
+                   let complete = catchUpVerifiedCodex(result, url: url, verified: verified) {
+                    result = complete
+                    retainedIdentity = verified
+                }
             } else {
                 // An edit inside the prefix invalidates all inherited rows. Retry a stable
                 // generation from the beginning, never persist mixed-generation data.
@@ -678,11 +776,11 @@ enum UsageLoader {
                 finished = identity
             }
         }
-        if finished == identity {
-            result.indexIdentity = identity
+        if finished == retainedIdentity {
+            result.indexIdentity = retainedIdentity
             if incremental != nil && index.recentWrite(path: url.path, kind: kind) { return result }
             slots.wait()
-            index.write(result, path: url.path, kind: kind, identity: identity)
+            index.write(result, path: url.path, kind: kind, identity: retainedIdentity)
             slots.signal()
         } else if plainCodex {
             // Keep the generation seen by the verifier. If it is still current at
@@ -690,6 +788,35 @@ enum UsageLoader {
             result.quotaPrefixIdentity = finished
         }
         return result
+    }
+
+    /// Called only after full prefix verification against a stationary generation.
+    /// Read at most one small tail, starting at the last complete row. Never loop
+    /// chasing a writer, and never publish a mixture of two file generations.
+    static func catchUpVerifiedCodex(_ prefix: FileParse, url: URL, verified: LedgerFileIdentity) -> FileParse? {
+        let remaining = Int(verified.bytes) - prefix.offset
+        guard verified.bytes > Int64(prefix.size), prefix.offset > 0, prefix.quotaPrefixHash != nil,
+              remaining > 0, remaining <= 2 * 1024 * 1024, !Task.isCancelled,
+              LedgerFileIdentity(url) == verified,
+              let modified = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              Calendar.current.isDate(prefix.modified, inSameDayAs: modified),
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        do {
+            try handle.seek(toOffset: UInt64(prefix.offset))
+            guard let data = try handle.read(upToCount: remaining), data.count == remaining,
+                  data.last == 0x0A else { return nil }
+            var next = prefix
+            consume(data, into: &next, kind: .codex)
+            guard next.offset == Int(verified.bytes),
+                  let witness = appendWitness(url: url, through: next.offset),
+                  LedgerFileIdentity(url) == verified else { return nil }
+            next.appendWitness = witness
+            next.modified = modified
+            next.size = next.offset
+            next.executionFingerprint = next.execution.fingerprint
+            return next
+        } catch { return nil }
     }
 
     /// A session named from its first prompt needs just that source row. The index keeps byte ranges only.
@@ -1316,7 +1443,7 @@ enum CodexParser {
     private static let contextMark = Data(#""turn_context""#.utf8)
     private static let metaMark = Data(#""session_meta""#.utf8)
     private static let userMark = Data(#""role":"user""#.utf8)
-    private static let executionMarks = ["task_started", "task_complete", "turn_aborted", "item_completed", "compacted"].map { Data($0.utf8) }
+    private static let executionMarks = ["task_started", "task_complete", "turn_aborted", "item_completed", "compacted", "update_plan", "stream_error"].map { Data($0.utf8) }
 
     /// The measured response can use a different model from its surrounding turn.
     /// Older writers place the same field beside the counters or omit it entirely.
@@ -1378,6 +1505,7 @@ enum CodexParser {
             else { continue }
             let type = obj["type"] as? String
             let parsedDate = (obj["timestamp"] as? String).flatMap { isoFrac.date(from: $0) ?? iso.date(from: $0) }
+            guard st.owns(obj, type: type, payload: payload, at: parsedDate) else { continue }
             if let type, let date = parsedDate {
                 if type == "session_meta", st.sessionId == nil { waits.ownerStart = date }
                 if CodexWaitState.isRelevant(type: type, payload: payload, pending: pendingWait), let sid = st.sessionId {
@@ -1440,8 +1568,12 @@ enum CodexParser {
                 event.mode.reconcile(u, accounted: accounted)
                 event.contextWindow = event.turnID.flatMap { out.execution.turns[$0]?.contextLimit } ?? st.currentContextWindow
                 let rid = payload["response_id"] as? String ?? "\(sid)#\(ts)#\(obj["ordinal"] ?? "unknown")"
+                // The merge uses a single representation per file. Once the first
+                // valid response arrives, release any provisional running totals,
+                // including those collected by a previous incremental read.
+                if !out.fallback.isEmpty { out.fallback = [] }
                 out.events.append(("cx|" + rid, event))
-            } else if type == "event_msg", isCount, payload["type"] as? String == "token_count",
+            } else if type == "event_msg", isCount, out.events.isEmpty, payload["type"] as? String == "token_count",
                       let info = payload["info"] as? [String: Any],
                       let last = info["last_token_usage"] as? [String: Any],
                       let total = info["total_token_usage"] as? [String: Any],
@@ -1746,6 +1878,13 @@ enum DesktopTitles {
     private nonisolated(unsafe) static var seen: [String: (modified: Date, id: String?, title: String?)] = [:]
     private static let lock = NSLock()
 
+    static func uniqueFile(for session: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let matches = seen.compactMap { $0.value.id == session ? $0.key : nil }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     static func load() -> [String: String] {
         let root = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/Claude/claude-code-sessions", directoryHint: .isDirectory)
@@ -1802,7 +1941,7 @@ enum Zstd {
     }
 }
 
-private enum JSONLStream {
+enum JSONLStream {
     /// Pass whole rows to the parser while keeping the largest row as the only unbounded buffer.
     static func read(_ handle: FileHandle, consumeFinal: Bool, byteLimit: Int? = nil, consume: (Data) -> Void) throws {
         var pending = Data()
@@ -1853,6 +1992,40 @@ extension Data {
 
 // MARK: - File-system watching
 
+/// A missing log directory is discovered via a parent watch. That parent may
+/// be a busy application support folder. A sibling cache write cannot affect
+/// a transcript, but a move of the directory itself or any ancestor can.
+struct LedgerWatchPlan: Sendable {
+    let paths: [String]
+    private let requested: [String]
+    private let parents: [String]
+
+    init(directories: [String], nearest: (String) -> String? = SourceLocator.nearestExisting) {
+        var watch = [String](), fallback = Set<String>()
+        for path in directories {
+            guard let parent = nearest(path) else { continue }
+            if !watch.contains(parent) { watch.append(parent) }
+            if path != parent { fallback.insert(parent.lowercased() + "/") }
+        }
+        paths = watch
+        parents = Array(fallback)
+        requested = directories.map { $0.lowercased() + "/" }
+    }
+
+    func needsScan(_ changes: [String], mustRescan: Bool = false) -> Bool {
+        guard !mustRescan, !changes.isEmpty, !parents.isEmpty else { return true }
+        return changes.contains { change in
+            let item = change.lowercased() + (change.hasSuffix("/") ? "" : "/")
+            // Keep events for direct watches, root-level recovery and changes
+            // outside a fallback parent (including noncanonical system paths).
+            guard parents.contains(where: { item.hasPrefix($0) }) else { return true }
+            if requested.contains(where: { item.hasPrefix($0) || $0.hasPrefix(item) }) { return true }
+            return item.hasSuffix("/session_index.jsonl/") || item.hasSuffix("/auth.json/")
+                || item.hasSuffix("/config.toml/")
+        }
+    }
+}
+
 /// FSEvents on the transcript folders, so new requests show up within seconds without polling.
 final class DirectoryWatcher: @unchecked Sendable {
     private var stream: FSEventStreamRef?
@@ -1860,14 +2033,18 @@ final class DirectoryWatcher: @unchecked Sendable {
     // the callback independently from the watcher's lifetime.
     private final class Handler {
         let receive: @Sendable ([String]) -> Void
-        init(_ receive: @escaping @Sendable ([String]) -> Void) { self.receive = receive }
+        let plan: LedgerWatchPlan?
+        init(_ receive: @escaping @Sendable ([String]) -> Void, plan: LedgerWatchPlan?) {
+            self.receive = receive
+            self.plan = plan
+        }
     }
 
     init(paths: [String], latency: TimeInterval = 2.0, fileEvents: Bool = false,
-         onChange: @escaping @Sendable ([String]) -> Void) {
+         plan: LedgerWatchPlan? = nil, onChange: @escaping @Sendable ([String]) -> Void) {
         let existing = paths.filter { FileManager.default.fileExists(atPath: $0) }
         guard !existing.isEmpty else { return }
-        let handler = Handler(onChange)
+        let handler = Handler(onChange, plan: plan)
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(handler).toOpaque(),
             retain: { pointer in
                 guard let pointer else { return nil }
@@ -1875,10 +2052,17 @@ final class DirectoryWatcher: @unchecked Sendable {
             }, release: { pointer in
                 if let pointer { Unmanaged<Handler>.fromOpaque(pointer).release() }
             }, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
-            let paths = Unmanaged<NSArray>.fromOpaque(paths).takeUnretainedValue()
-            Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue().receive(paths as? [String] ?? [])
+            let changes = Unmanaged<NSArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
+            let handler = Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue()
+            if let plan = handler.plan {
+                let mask = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs |
+                    kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)
+                let dropped = (0..<count).contains { flags[$0] & mask != 0 }
+                guard plan.needsScan(changes, mustRescan: dropped) else { return }
+            }
+            handler.receive(changes)
         }
         var flags = kFSEventStreamCreateFlagUseCFTypes
         flags |= fileEvents ? kFSEventStreamCreateFlagFileEvents : kFSEventStreamCreateFlagNoDefer

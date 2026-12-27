@@ -58,6 +58,9 @@ struct CodexQuotaGauge: View {
     @Environment(\.motionDisabled) private var motionDisabled
     var compact = false
     var showDetails = false
+    var pacing: QuotaReading?
+    /// A HUD has a single, wide column. Keep the reset in the title line.
+    var hudCountdown: Bool?
     @Environment(\.locale) private var locale
 
     private var expired: Bool { window.expired(at: now) }
@@ -101,6 +104,13 @@ struct CodexQuotaGauge: View {
                         .font(.system(size: compact ? 11 : 12, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.82)
                     Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(.secondary)
+                    if let countdown = hudCountdown, let reset = window.resetsAt {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                            if countdown { Text(reset, style: .relative) }
+                            else { Text(Fmt.quotaResetText(reset)) }
+                        }.font(.mono(10.5)).foregroundStyle(.secondary).padding(.leading, 6)
+                    }
                     Spacer(minLength: 1)
                     Group {
                         if expired { Text(tr("待更新")).foregroundStyle(.secondary) }
@@ -109,7 +119,7 @@ struct CodexQuotaGauge: View {
                     .font(.mono(compact ? 18 : 23, weight: .semibold)).monospacedDigit()
                     .layoutPriority(1)
                 }
-                .frame(maxWidth: compact ? 192 : .infinity)
+                .frame(maxWidth: compact && hudCountdown == nil ? 192 : .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -119,11 +129,13 @@ struct CodexQuotaGauge: View {
             .accessibilityHint(tr("查看读数依据和额度分配建议"))
             .popover(isPresented: $showingReading) {
                 QuotaReadingInfo(window: window, now: now, measuredAt: measuredAt, estimate: estimate,
-                                 hundredths: showsHundredths, calibration: showsCalibration ? calibrationLabel : "")
+                                 hundredths: showsHundredths, calibration: showsCalibration ? calibrationLabel : "",
+                                 pacing: pacing)
             }
             MeterBar(fraction: expired ? 0 : remaining / 100, color: color, height: compact ? 3 : 4)
-                .frame(maxWidth: compact ? 192 : .infinity)
-                .opacity(expired ? 0.4 : 1).accessibilityHidden(true)
+                .quotaPaceTick(pacing, remaining: remaining / 100, now: now, details: showDetails)
+                .frame(maxWidth: compact && hudCountdown == nil ? 192 : .infinity)
+                .opacity(expired ? 0.4 : 1)
             if showDetails, let measuredAt {
                 let timestamp = measuredAt.formatted(.dateTime.hour().minute().second())
                 if let estimate {

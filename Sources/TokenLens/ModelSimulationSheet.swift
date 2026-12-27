@@ -60,12 +60,14 @@ struct ModelSimulationSheet: View {
                 if isCurrent, calculated == choice, let result {
                     comparison(result, currency: book.display)
                 } else {
-                    ProgressView(tr("正在试算…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    LensLoadingStatus(tr("正在试算…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
         .padding(20).frame(width: 650, height: 450)
         .task(id: choice) {
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在试算…"), since: loadStarted) }
             guard choice.isCurrent, models.count > 1 else { return }
             let records = timeline.records
             let worker = Task.detached(priority: .userInitiated) {
@@ -115,7 +117,9 @@ struct ModelSimulationSheet: View {
                 costBar(r.second, maximum: largest)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(delta == 0 ? tr("两种模型报价相同") : tr("对比模型") + (delta < 0 ? tr("少 ") : tr("多 ")) + amount(abs(delta), currency))
+                let difference = amount(abs(delta), currency)
+                Text(delta == 0 ? tr("两种模型报价相同")
+                     : (delta < 0 ? tr("对比模型少 \(difference)") : tr("对比模型多 \(difference)")))
                     .font(.mono(18, weight: .semibold))
                 RollingNumber(tr("共同可计价 ") + String(r.comparable) + " / " + String(r.measured) + tr(" 次真实请求"), value: Double(r.comparable))
                     .font(.mono(10)).foregroundStyle(.secondary)

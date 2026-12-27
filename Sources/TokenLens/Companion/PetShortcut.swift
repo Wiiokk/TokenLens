@@ -24,7 +24,7 @@ final class PetShortcut {
             case .off, .hidden: .secondary
             case .waiting: .orange
             case .locked, .focused: .blue
-            case .available, .working: .mint
+            case .available, .working: Palette.accent
             }
         }
     }
@@ -61,8 +61,7 @@ extension PetController {
     }
 }
 
-/// A single action outside List(selection:) keeps the current page, filters,
-/// request selection and scroll position intact while the companion is open.
+/// Keep the companion entry anchored above the ledger summary, outside the scrolling list.
 struct PetSidebarButton: View {
     let shortcut: PetShortcut
     @ViewState private var hovered = false

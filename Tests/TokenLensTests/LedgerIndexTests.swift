@@ -4,6 +4,77 @@ import Testing
 @testable import TokenLens
 
 struct LedgerIndexTests {
+    @Test func onlyRetainLegacyTotalsUntilADetailedResponseArrives() throws {
+        let writer = UsageTests()
+        let now = Date().addingTimeInterval(-90)
+        let header = try writer.line("session_meta", ["id": "sample", "model_provider": "openai",
+            "account_scoped": true, "creator_account_id": "owner"], at: now)
+        func counter(_ n: Int) throws -> Data {
+            try writer.line("event_msg", ["type": "token_count",
+                "rate_limits": ["limit_id": "codex", "primary": ["used_percent": n, "window_minutes": 10080]],
+                "info": ["last_token_usage": ["input_tokens": n, "output_tokens": 10],
+                         "total_token_usage": ["total_tokens": 200 + n]]], at: now.addingTimeInterval(Double(n)))
+        }
+        let response = try writer.line("token_usage_record", ["response_id": "first", "model": "gpt-5",
+            "usage": ["input_tokens": 31, "output_tokens": 10]], at: now.addingTimeInterval(30))
+        var parsed = FileParse(modified: now, size: 0)
+        UsageLoader.consume(try header + counter(29), into: &parsed, kind: .codex)
+        #expect(parsed.fallback.first?.event.total == 39)
+        UsageLoader.consume(response, into: &parsed, kind: .codex)
+        #expect(parsed.fallback.isEmpty)
+        UsageLoader.consume(try counter(31), into: &parsed, kind: .codex)
+        #expect(parsed.fallback.isEmpty)
+        #expect(parsed.events.count == 1 && parsed.events.first?.event.total == 41)
+        #expect(parsed.quotaHistory.count == 2)
+        #expect(parsed.quotaWork.contains { $0.status == .confirmed })
+    }
+
+    @Test func mixedV2RestoresOnlyBillableRowsAndLegacyTotalsStillRoundTrip() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessions = root.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let file = sessions.appending(path: "history.jsonl")
+        let index = LedgerIndex(directory: root.appending(path: "index"))
+        let config = LoadConfig(claudeEnabled: false, claudePath: "", codexEnabled: true, codexPath: root.path,
+                                codexArchived: false, harnessEnabled: false, harnessPath: "", chatEnabled: false)
+        func read(_ mode: LedgerIndex.Mode) -> LoadResult {
+            UsageLoader.load(config: config, cache: [:], codexRoots: [root.path], index: index, mode: mode)
+        }
+        let writer = UsageTests()
+        let legacy = try writer.line("session_meta", ["id": "session"]) + writer.line("event_msg",
+            ["type": "token_count", "info": ["total_token_usage": ["total_tokens": 100],
+                                               "last_token_usage": ["input_tokens": 100]]])
+        try legacy.write(to: file)
+        #expect(read(.refresh).events.map(\.total) == [100])
+        let original = read(.previous)
+        #expect(original.events.map(\.total) == [100])
+        #expect(original.cache.values.first?.fromIndex == true)
+        let dir = try FileManager.default.contentsOfDirectory(at: index.directory, includingPropertiesForKeys: nil)
+        let entry = try #require(dir.first { $0.pathExtension == "entry" })
+        func payload() throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: Data(contentsOf: entry).dropFirst(32)) as? [String: Any])
+        }
+        let fallback = try #require(try payload()["fallback"] as? [Any])
+        #expect(fallback.count == 1)
+        let detailed = try writer.line("token_usage_record", ["response_id": "native", "model": "gpt-5",
+            "usage": ["input_tokens": 23, "output_tokens": 7]])
+        try (legacy + detailed).write(to: file)
+        #expect(read(.rebuild).events.map(\.total) == [30])
+        var early = try payload()
+        #expect((early["fallback"] as? [Any])?.count == 0)
+        // Re-create the v2 shape written before fallback pruning.
+        early["fallback"] = fallback
+        let data = try JSONSerialization.data(withJSONObject: early)
+        try (Data(SHA256.hash(data: data)) + data).write(to: entry)
+        for mode in [LedgerIndex.Mode.previous, .refresh] {
+            let restored = read(mode)
+            #expect(restored.cache.values.first?.fromIndex == true)
+            #expect(restored.cache.values.first?.fallback.isEmpty == true)
+            #expect(restored.events.map(\.total) == [30])
+        }
+    }
+
     @Test func restoresStatisticsWithoutPrivateTextAndReadsOriginalDetails() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

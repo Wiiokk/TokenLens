@@ -30,6 +30,13 @@ struct MenuBarPanel: View {
                 .transaction { $0.animation = nil; $0.disablesAnimations = true }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 9) {
+                        if !store.waitingAgents.isEmpty {
+                            panelSection {
+                                ConsentList(openSession: openSession, scrollsInternally: false,
+                                            title: tr("等你确认") + " · " + tr("全部来源"), visibleSessions: store.waitingAgents)
+                            }.id("menu-sessions")
+                        }
+                        ReplyInbox(compact: true, onOpen: openSession)
                         panelSection {
                             if pulseMatchesScope {
                                 todayBlock
@@ -58,7 +65,9 @@ struct MenuBarPanel: View {
                                 if !store.isDemo, settings.homeProvider == .deepseek { await settings.refreshDeepSeekBalance(manual: false) }
                             }
                         panelSection { trendSummary }
-                        panelSection { sessionsBlock }.id("menu-sessions")
+                        if !scopedSessions.isEmpty || (store.waitingAgents.isEmpty && store.replies.items.isEmpty) {
+                            panelSection { sessionsBlock }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 1)
@@ -79,7 +88,6 @@ struct MenuBarPanel: View {
             presentedAt = .now
             height = Self.height(on: screen()?.visibleFrame.height)
         }
-        .tint(store.boost.enabled ? BoostStyle.accent : nil)
         // The popover owns one adaptive material across its arrow and its body, including
         // the native accessibility fallback. Give its one scrolling column a finite viewport.
         .frame(width: Self.width, height: height)
@@ -97,7 +105,7 @@ struct MenuBarPanel: View {
     }
 
     private var scopedSessions: [AgentSignal] {
-        store.scopedActiveAgents
+        store.scopedActiveAgents.filter { $0.phase != .waiting }
     }
 
     @ViewBuilder private var sessionsBlock: some View {
@@ -125,15 +133,20 @@ struct MenuBarPanel: View {
                 codexPlanBlock.transition(.opacity)
             }
         case .claude:
+            let profiles = ExtraClaudeQuotaRows.profiles(in: store)
             if store.plan.active { planBlock }
-            else { emptyState(tr("暂无 Claude 套餐额度"), symbol: "gauge.with.dots.needle.50percent") }
+            else if profiles.isEmpty { emptyState(tr("暂无 Claude 套餐额度"), symbol: "gauge.with.dots.needle.50percent") }
+            if !profiles.isEmpty {
+                if store.plan.active { Divider() }
+                ExtraClaudeQuotaRows(homes: profiles)
+            }
         case .antigravity:
             AntigravityAllowance(showsHistory: false)
         case .deepseek:
             HStack {
                 sectionTitle(tr("DeepSeek 余额"), trailing: settings.deepSeekBalanceAt?.formatted(date: .omitted, time: .shortened))
                 if !store.isDemo, settings.hasDeepSeekKey {
-                    Button { Task { await settings.refreshDeepSeekBalance() } } label: { Image(systemName: "arrow.clockwise") }
+                    Button { Task { await settings.refreshDeepSeekBalance(manual: true) } } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless).disabled(settings.refreshingDeepSeekBalance).accessibilityLabel(tr("刷新 DeepSeek 余额"))
                 }
             }
@@ -146,7 +159,7 @@ struct MenuBarPanel: View {
                     }.font(.mono(13))
                 }
             } else if settings.deepSeekError == nil {
-                emptyState(settings.hasDeepSeekKey ? tr("暂无余额读数") : tr("可在设置中添加 DeepSeek API Key"), symbol: "creditcard")
+                emptyState(settings.hasDeepSeekKey ? tr("点击刷新以读取余额") : tr("可在设置中添加 DeepSeek API Key"), symbol: "creditcard")
             }
             if let error = settings.deepSeekError { emptyState(error, symbol: "exclamationmark.circle") }
         }
@@ -165,7 +178,7 @@ struct MenuBarPanel: View {
 
     private func header(showSessions: @escaping () -> Void) -> some View {
         let last = pulseMatchesScope ? LiveReading(last: store.pulse.last, boost: store.boost).date : nil
-        let waiting = scopedSessions.filter { $0.phase == .waiting }
+        let waiting = store.waitingAgents
         return HStack(spacing: 7) {
             Button(action: open) {
                 HStack(spacing: 6) {
@@ -212,6 +225,9 @@ struct MenuBarPanel: View {
             }
             Menu {
                 Button(tr("打开 Token Lens")) { open() }.keyboardShortcut("o")
+                if !settings.hudEnabled {
+                    Button(tr("开启桌面浮条")) { settings.hudEnabled = true }
+                }
                 Button(store.scope == .all ? tr("仅看 ") + settings.homeProvider.label : tr("查看全部来源合计")) {
                     store.selectScope(store.scope == .all ? settings.homeProvider.scope : .all)
                 }
@@ -442,6 +458,7 @@ struct MenuBarPanel: View {
             } else if let remaining {
                 MeterBar(fraction: remaining, color: remaining <= 0.1 ? Palette.critical :
                     (remaining <= 0.3 ? Palette.warning : StatusDot.labelColor), height: 3)
+                    .quotaPaceTick(store.claudePacingReading(w), remaining: remaining, now: now, details: false)
                 let resetLabel = w?.source == .official && store.plan.officialFromDesktop ? tr("预计重置 ") : tr("重置 ")
                 Text(w?.end.map { resetLabel + Fmt.quotaResetText($0) } ?? tr("重置时间未上报"))
                     .font(.mono(10)).foregroundStyle(.secondary)
@@ -531,25 +548,14 @@ struct MenuBarPanel: View {
     private var monthBlock: some View {
         let global = store.scope == .all
         let m = global ? store.month : MonthBudget(amount: store.scopedMonth.amount)
-        let budget = global ? settings.monthlyBudget : 0
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(tr("本月 · ") + store.scope.label).font(.mono(10)).foregroundStyle(.secondary)
-                RollingNumber(Fmt.coveredMoney(m.amount), value: m.amount.entirelyUnpriced ? nil : m.spent).font(.mono(12, weight: .semibold)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
-                if budget > 0 {
-                    RollingNumber("/ " + Fmt.money(budget, digits: 0), value: budget).font(.mono(10.5)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let forecast = m.forecast {
-                    RollingNumber(tr("月底预计 ") + Fmt.money(forecast), value: forecast).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
-                } else if m.amount.unpriced > 0 {
-                    RollingNumber(tr("\(m.amount.unpriced) 条待核"), value: Double(m.amount.unpriced)).font(.mono(10)).foregroundStyle(.secondary)
-                }
-            }
-            if budget > 0 && !m.amount.entirelyUnpriced {
-                let f = m.spent / budget
-                MeterBar(fraction: f, color: f >= 1 ? Palette.critical : (f >= 0.8 ? Palette.warning : Palette.accent))
+        return HStack {
+            Text(tr("本月 · ") + store.scope.label).font(.mono(10)).foregroundStyle(.secondary)
+            RollingNumber(Fmt.coveredMoney(m.amount), value: m.amount.entirelyUnpriced ? nil : m.spent)
+                .font(.mono(12, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
+            Spacer()
+            if let forecast = m.forecast {
+                RollingNumber(tr("月底预计 ") + Fmt.money(forecast), value: forecast)
+                    .font(.mono(10)).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }

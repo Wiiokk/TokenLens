@@ -13,6 +13,7 @@ extension ConsentSession {
 struct CodexThreadButton: View {
     let destination: ConsentSession
     var compact = false
+    var pill = false
     @Environment(UsageStore.self) private var store
     @ViewState private var openFailed = false
 
@@ -24,7 +25,10 @@ struct CodexThreadButton: View {
                     if error != nil { Task { @MainActor in openFailed = true } }
                 }
             } label: {
-                if compact { Image(systemName: "arrow.up.forward.app") }
+                if pill {
+                    Image(systemName: "arrow.up.forward.app").font(.system(size: 14, weight: .medium))
+                        .frame(width: 22, height: 26).contentShape(Rectangle())
+                } else if compact { Image(systemName: "arrow.up.forward.app") }
                 else { Label(tr("回到 Codex"), systemImage: "arrow.up.forward.app") }
             }
             .controlSize(.small)
@@ -61,6 +65,7 @@ struct ConsentNoticeState {
 final class ConsentNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     private var state = ConsentNoticeState(startedAt: .now)
+    private var replyIDs = Set<String>()
     private var pendingDestination: ConsentSession?
     var openSession: ((ConsentSession) -> Void)? {
         didSet {
@@ -76,8 +81,36 @@ final class ConsentNotifications: NSObject, UNUserNotificationCenterDelegate {
         center.delegate = self
         Task {
             let old = await center.deliveredNotifications()
-            let ids = old.map(\.request.identifier).filter { $0.hasPrefix(ConsentNoticeState.prefix) && !state.active.contains($0) }
+            let ids = old.map(\.request.identifier).filter { $0.hasPrefix(ConsentNoticeState.prefix) && !state.active.contains($0) && !replyIDs.contains($0) }
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
+    func updateReplies(_ items: [WorkReply], enabled: Bool) {
+        let active = enabled ? items : []
+        func identifier(_ row: WorkReply) -> String { ConsentNoticeState.prefix + "reply." + LedgerIndex.key(row.id) }
+        let previous = replyIDs
+        replyIDs = Set(active.map(identifier))
+        let retired = Array(previous.subtracting(replyIDs))
+        if !retired.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: retired)
+            center.removeDeliveredNotifications(withIdentifiers: retired)
+        }
+        for item in active where !previous.contains(identifier(item)) && item.date >= state.startedAt &&
+            Date.now.timeIntervalSince(item.date) < 90 {
+            let id = identifier(item)
+            let content = UNMutableNotificationContent()
+            content.title = item.client.short + " · " + item.label
+            content.body = tr("查看会话")
+            content.userInfo = ["client": item.client.rawValue, "session": item.session]
+            Task {
+                guard replyIDs.contains(id) else { return }
+                try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                if !replyIDs.contains(id) {
+                    center.removePendingNotificationRequests(withIdentifiers: [id])
+                    center.removeDeliveredNotifications(withIdentifiers: [id])
+                }
+            }
         }
     }
 
@@ -132,20 +165,25 @@ struct ConsentNotificationSetting: View {
     @ViewState private var notice = ""
 
     var body: some View {
-        Toggle(tr("会话等你确认时发系统通知"), isOn: Binding(get: { settings.consentNotificationsEnabled }, set: { enabled in
+        notificationToggle(tr("会话等你确认时发系统通知"), \.consentNotificationsEnabled)
+        notificationToggle(tr("任务完成、中断或失败时发系统通知"), \.replyNotificationsEnabled)
+        if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
+    }
+
+    private func notificationToggle(_ label: String, _ key: ReferenceWritableKeyPath<AppSettings, Bool>) -> some View {
+        Toggle(label, isOn: Binding(get: { settings[keyPath: key] }, set: { enabled in
             notice = ""
-            if !enabled { settings.consentNotificationsEnabled = false; return }
+            if !enabled { settings[keyPath: key] = false; return }
             requesting = true
             Task {
                 defer { requesting = false }
                 do {
                     let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
-                    settings.consentNotificationsEnabled = allowed
+                    settings[keyPath: key] = allowed
                     if !allowed { notice = tr("请在系统设置 → 通知中允许 Token Lens 发送提醒。") }
                 } catch { notice = tr("未能开启系统通知：") + error.localizedDescription }
             }
         }))
         .disabled(requesting || store.isDemo)
-        if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
     }
 }

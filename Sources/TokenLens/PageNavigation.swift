@@ -8,6 +8,7 @@ import SwiftUI
     private(set) var displayed: Page
     private(set) var visit = MotionVisit.initial
 
+    let modes = WorkspaceModes()
     private let defaults: UserDefaults
     private let cadence: MotionCadence<Page>
     @ObservationIgnored private var lastInput = -Double.infinity
@@ -16,9 +17,37 @@ import SwiftUI
     init(defaults: UserDefaults) {
         let initial = defaults.string(forKey: "page").flatMap(Page.init(rawValue:)) ?? .overview
         self.defaults = defaults
-        selected = initial
-        displayed = initial
-        cadence = MotionCadence(initial: initial)
+        // Perform the one-time migration without restoring a sender or
+        // opening the Settings window unsolicited on launch.
+        var page = initial
+        if let old = defaults.string(forKey: "hud.workspaceSection") {
+            defer { defaults.removeObject(forKey: "hud.workspaceSection") }
+            if initial == .hud {
+                switch AgentSection(rawValue: old) {
+                case .library: page = .sources; modes.source = .library
+                case .metrics: page = .activity; modes.byProject = true
+                case .sessions: page = .sessions
+                default: break
+                }
+                defaults.set(page.rawValue, forKey: "page")
+            }
+        }
+        selected = page
+        displayed = page
+        cadence = MotionCadence(initial: page)
+    }
+
+    func openWorkspace(_ shortcut: AgentSection, settings: () -> Void) {
+        switch shortcut {
+        case .appearance:
+            defaults.set(SettingsTab.hud.rawValue, forKey: "settingsTab")
+            settings()
+        case .sessions: modes.session = .timeline; select(.sessions)
+        case .inbox: modes.agent = .tasks; select(.hud)
+        case .compose: modes.agent = .compose; select(.hud)
+        case .library: modes.source = .library; select(.sources)
+        case .metrics: modes.byProject = true; select(.activity)
+        }
     }
 
     func select(_ next: Page) {
@@ -34,10 +63,10 @@ import SwiftUI
         default:
             time = now
         }
-        select(next, at: time)
+        select(next, at: time, deliveryLag: max(0, now - time))
     }
 
-    func select(_ next: Page, at time: TimeInterval) {
+    func select(_ next: Page, at time: TimeInterval, deliveryLag: TimeInterval = 0) {
         guard next != selected else { return }
         let prior = selected
         selected = next
@@ -53,7 +82,8 @@ import SwiftUI
         )
         // Only coalesce inputs arriving faster than the pending commit. A
         // slower reversal can already install its page with motion suppressed.
-        if frequent && !returningBetweenLivePages && interval < Self.coalescingInterval {
+        let remaining = Self.coalescingInterval - deliveryLag
+        if frequent && !returningBetweenLivePages && interval < Self.coalescingInterval && remaining > 0 {
             // A field editor in the outgoing page must not consume typing while
             // the next page is pending. Sidebar focus belongs to the sidebar.
             if next != displayed { Self.endPageEditing(in: NSApp?.keyWindow) }
@@ -64,7 +94,7 @@ import SwiftUI
             guard next != displayed else { return }
             // Start the coalescing window at the click. A busy main actor can
             // start the task late and should not add another 92 ms after layout.
-            let deadline = ContinuousClock.now.advanced(by: .seconds(Self.coalescingInterval))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(remaining))
             pending = Task { [weak self] in
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 guard !Task.isCancelled, let self, selected == next else { return }
@@ -93,15 +123,18 @@ import SwiftUI
         guard page != displayed else { return }
         displayed = page
         self.visit = visit
-        defaults.set(page.rawValue, forKey: "page")
+        // Companion is a utility. Opening it from the desktop must not replace
+        // the ledger destination restored at the next launch.
+        if page != .companion { defaults.set(page.rawValue, forKey: "page") }
     }
 }
 
 /// Marks the document viewport without taking focus from a toolbar or the sidebar.
 @MainActor protocol PageFocusBoundary: AnyObject {}
 
-private extension Page {
-    var isFrequent: Bool { self == .overview || self == .requests || self == .trends }
+extension Page {
+    var usesResidentHost: Bool { isFrequent || self == .sessions }
+    fileprivate var isFrequent: Bool { self == .overview || self == .requests || self == .trends }
 }
 
 /// Limit observation of pending input to the hit-test boundary and sidebar.

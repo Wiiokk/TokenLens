@@ -30,7 +30,8 @@ struct QuoteChange: Identifiable, Sendable {
                 (tr("长上下文门槛（Token）"), rule?.longThreshold.map(Double.init)),
                 (tr("长输入"), long ? rule?.longInput : nil), (tr("长缓存读取"), long ? rule?.cacheReadRate(long: true) : nil),
                 (tr("长输出"), long ? rule?.longOutput : nil), (tr("长缓存写入"), long ? rule?.longCacheWrite : nil),
-                (tr("长上下文 12 小时写入"), long ? rule?.longCacheWrite12h : nil)]
+                (tr("长上下文 12 小时写入"), long ? rule?.longCacheWrite12h : nil),
+                ("Fast ×", rule?.publishedFastFactor)]
     }
 
     static func compare(_ old: [PriceRule], _ new: [PriceRule]) -> [Self] {

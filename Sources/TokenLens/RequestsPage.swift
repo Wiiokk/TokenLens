@@ -277,8 +277,7 @@ struct RequestsPage: View {
     }
 
     private func summary(_ result: RequestLogResult) -> String {
-        let missing = result.amount.unpriced > 0 ? tr(" · \(result.amount.unpriced) 条金额待核") : ""
-        return tr("\(result.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))") + missing
+        return tr("\(result.count) 条 · \(Fmt.tokens(result.tokens)) tok · \(Fmt.coveredMoney(result.amount))")
     }
 }
 

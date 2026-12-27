@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import Charts
 
 enum Page: String, CaseIterable, Identifiable, Hashable {
-    case overview, requests, trends, models, projects, sessions, activity, budget, sources, flow, execution
+    case overview, requests, trends, models, projects, sessions, activity, sources, flow, execution, companion, hud
 
     var id: String { rawValue }
 
@@ -19,8 +19,9 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .projects: AppLanguage.current == .english ? "Projects" : tr("项目")
         case .sessions: AppLanguage.current == .english ? "Sessions" : tr("会话")
         case .activity: tr("活跃时段")
-        case .budget: tr("预算")
         case .sources: tr("数据源")
+        case .hud: tr("智能体")
+        case .companion: tr("小绫")
         }
     }
 
@@ -35,14 +36,16 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
         case .projects: "folder"
         case .sessions: "bubble.left.and.text.bubble.right"
         case .activity: "calendar.day.timeline.left"
-        case .budget: "gauge.with.dots.needle.67percent"
         case .sources: "externaldrive.connected.to.line.below"
+        case .hud: "rectangle.3.group"
+        case .companion: "pawprint"
         }
     }
 
     static let monitor: [Page] = [.overview, .requests]
-    static let analysis: [Page] = [.trends, .flow, .execution, .models, .projects, .sessions, .activity]
-    static let manage: [Page] = [.budget, .sources]
+    static let workspace: [Page] = [.hud, .sessions, .projects]
+    static let analysis: [Page] = [.trends, .flow, .execution, .models, .activity]
+    static let manage: [Page] = [.sources]
 }
 
 struct RangePicker: View {
@@ -241,14 +244,14 @@ struct NavigationAnalysisLoad {
     let records: Int?
     let detail: Detail?
 
-    init(page: Page, generation: Int, recordsGeneration: Int) {
+    init(page: Page, generation: Int, recordsGeneration: Int, sourceCoverage: Bool = true) {
         let needsRecords = page == .requests || page == .flow
         records = needsRecords && recordsGeneration != generation ? generation : nil
         switch page {
         case .flow where recordsGeneration == generation:
             detail = Detail(page: .flow, generation: generation)
         case .execution, .sources:
-            detail = Detail(page: .execution, generation: generation)
+            detail = (page == .execution || sourceCoverage) ? Detail(page: .execution, generation: generation) : nil
         default:
             detail = nil
         }
@@ -256,6 +259,7 @@ struct NavigationAnalysisLoad {
 }
 
 struct RootView: View {
+    @Environment(\.companion) private var companion
     let navigation: PageNavigation
 
     var body: some View {
@@ -263,13 +267,25 @@ struct RootView: View {
         // a detail pane or refreshing the export menu need not replace its toolbar item.
         DashboardDocument(navigation: navigation)
             .toolbar {
-                ToolbarItem(id: "tokenlens.range", placement: .principal) { RangePicker() }
-                    .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(id: "tokenlens.range", placement: .principal) {
+                    if navigation.displayed == .companion, let companion {
+                        PetTabs(m: companion.m)
+                    } else if [.hud, .sessions, .sources].contains(navigation.displayed) {
+                        WorkspacePicker(page: navigation.displayed, modes: navigation.modes)
+                    } else if navigation.displayed == .activity && navigation.modes.byProject {
+                        Button { navigation.modes.byProject = false } label: {
+                            Label(tr("活跃时段"), systemImage: "chevron.backward")
+                        }.buttonStyle(.glass)
+                    } else {
+                        RangePicker()
+                    }
+                }.sharedBackgroundVisibility(.hidden)
             }
     }
 }
 
 private struct DashboardDocument: View {
+    @Environment(\.companion) private var companion
     @Environment(UsageStore.self) private var store
     @Environment(AppSettings.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -295,12 +311,15 @@ private struct DashboardDocument: View {
     @ViewState private var savedClients: [UsageScope: (requests: Client?, sessions: Client?)] = [:]
     @ViewState private var sessionBrowser = SessionBrowserState()
 
-    private var suppressMotion: Bool { motionDisabled || reduceMotion || lowPower }
+    private var suspendMotion: Bool { motionDisabled || lowPower || WindowKeeper.shared.dashboardOccluded }
+    private var suppressMotion: Bool { suspendMotion || reduceMotion }
 
     var body: some View {
         let visit = navigation.visit
+        let extraClients = page == .sources && navigation.modes.source == .library
         let load = NavigationAnalysisLoad(page: page, generation: store.analysisGeneration,
-                                          recordsGeneration: page == .requests || page == .flow ? store.recordsGeneration : -1)
+                                          recordsGeneration: page == .requests || page == .flow ? store.recordsGeneration : -1,
+                                          sourceCoverage: !extraClients)
         NavigationSplitView {
             Sidebar(page: pageBinding)
                 .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 240)
@@ -310,7 +329,8 @@ private struct DashboardDocument: View {
             GeometryReader { bounds in
                 NavigationInputGate(navigation: navigation, content:
                     HSplitView {
-                        NavigationSurface(selection: page, visit: visit, ready: destinationReady, fillsViewport: true) {
+                        NavigationSurface(selection: page, visit: visit, ready: destinationReady, fillsViewport: true,
+                                          nativeEntrance: page.usesResidentHost) {
                             detail
                         }
                         .frame(minWidth: min(360, bounds.size.width), maxWidth: .infinity, maxHeight: .infinity)
@@ -326,29 +346,47 @@ private struct DashboardDocument: View {
             // Never sample an incoming table or chart through the title bar.
             .scrollEdgeEffectHidden(true, for: .top)
             .navigationTitle(page.title)
-            .navigationSubtitle(usesShortSubtitle ? compactSubtitle : subtitle)
+            .navigationSubtitle(documentSubtitle)
             .onGeometryChange(for: Bool.self) { proxy in
                 proxy.size.width < 900
             } action: { usesShortSubtitle = $0 }
         }
         .task(id: load.records) {
-            if load.records != nil { await store.prepareAnalysis(for: .requests) }
+            if load.records != nil {
+                let started = LensWorkClock()
+                await store.prepareAnalysis(for: .requests)
+                LensLoadClock.finish(tr("正在整理请求…"), since: started)
+            }
         }
         .task(id: load.detail) {
-            if let detail = load.detail { await store.prepareAnalysis(for: detail.page) }
+            if let detail = load.detail {
+                let started = LensWorkClock()
+                await store.prepareAnalysis(for: detail.page)
+                LensLoadClock.finish(detail.page == .flow ? tr("正在整理用量流向…") : tr("正在整理执行记录…"), since: started)
+            }
         }
         .buttonStyle(LensActionStyle())
-        .toolbar { toolbar }
+        .toolbar {
+            if page == .companion, let companion {
+                ToolbarItem(id: "tokenlens.companion", placement: .primaryAction) {
+                    PetControls(m: companion.m, p: companion.m.prefs)
+                }.sharedBackgroundVisibility(.hidden)
+            } else {
+                toolbar
+            }
+        }
         .transaction(value: page) { $0.animation = nil }
         .environment(\.pageVisit, visit)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .frame(minWidth: 960, minHeight: 620)
         .background(WindowBackdrop(boosted: store.boost.enabled))
-        .tint(store.boost.enabled ? BoostStyle.accent : nil)
         .background(WindowAccessor())
         .fontDesign(settings.codeFont ? .monospaced : .default)
         .id(settings.codeFont)
         .preferredColorScheme(settings.theme.scheme)
+        .onChange(of: navigation.modes.session) { _, mode in
+            if mode != .history { sessionBrowser.showInspector = false }
+        }
         .onChange(of: store.scope) { old, new in
             pendingRequest = nil
             // Preserve each scope's own filters, without carrying a different
@@ -366,7 +404,7 @@ private struct DashboardDocument: View {
         }
         .lensSheet(isPresented: $showReview) { UsageReviewSheet() }
         .lensSheet(isPresented: $showWeeklyReport) { WeeklyReportSheet() }
-        .environment(\.motionDisabled, motionDisabled || lowPower)
+        .environment(\.motionDisabled, suspendMotion)
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
             .receive(on: RunLoop.main)) { _ in
                 lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -382,7 +420,7 @@ private struct DashboardDocument: View {
     private var showsDetailPanel: Bool {
         switch page {
         case .requests: pendingRequest != nil || requestBrowser.showInspector
-        case .sessions: sessionBrowser.showInspector
+        case .sessions: navigation.modes.session == .history && sessionBrowser.showInspector
         default: false
         }
     }
@@ -456,7 +494,7 @@ private struct DashboardDocument: View {
     }
 
     private var destinationReady: Bool {
-        guard store.hasLoaded || page == .sources else { return false }
+        guard store.hasLoaded || page == .sources || page == .companion else { return false }
         switch page {
         case .requests: return store.recordsGeneration >= 0
         case .flow: return store.flowsGeneration >= 0
@@ -466,13 +504,13 @@ private struct DashboardDocument: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if !store.hasLoaded && page != .sources {
+        if !store.hasLoaded && page != .sources && page != .companion {
             VStack(alignment: .center, spacing: 10) {
                 if page == .overview, store.hasScopedWait {
                     ConsentLiveButton(sessions: store.scopedActiveAgents, width: 180)
                 }
-                ProgressView().controlSize(.small)
                 Text(tr("正在读取本机用量")).font(.headline)
+                HUDReadProgressCard(store: store, preferLedger: true).frame(maxWidth: 460)
                 Text(tr("首次读取压缩会话可能需要一些时间。")).font(.caption).foregroundStyle(.secondary)
                 Button(tr("查看数据源")) { navigation.select(.sources) }.controlSize(.small)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -483,20 +521,32 @@ private struct DashboardDocument: View {
 
     @ViewBuilder private var pageContent: some View {
         switch page {
+        case .sessions where navigation.modes.session != .history:
+            if navigation.modes.session == .archive { ChatArchiveView().padding(14) }
+            else { HUDWorkbench() }
         case .overview, .requests, .trends, .sessions:
             let route = page
             FrequentPageHost(page: route) { frequentPage(route) }
         case .flow:
-            if store.flowsGeneration < 0 { ProgressView(tr("正在整理用量流向…")) }
+            if store.flowsGeneration < 0 { LensLoadingStatus(tr("正在整理用量流向…")) }
             else { FlowPage() }
         case .execution:
-            if store.executionGeneration < 0 { ProgressView(tr("正在整理执行记录…")) }
+            if store.executionGeneration < 0 { LensLoadingStatus(tr("正在整理执行记录…")) }
             else { ExecutionPage() }
         case .models: ModelsPage(tableCache: modelTable)
         case .projects: ProjectsPage()
-        case .activity: ActivityPage()
-        case .budget: BudgetPage()
-        case .sources: SourcesPage()
+        case .activity:
+            if navigation.modes.byProject { AgentMetrics().padding(14) }
+            else { ActivityPage { navigation.modes.byProject = true } }
+        case .sources:
+            if navigation.modes.source == .library { AgentLibrary().padding(14) }
+            else { SourcesPage() }
+        case .hud: AgentWorkspace(navigation: navigation)
+        case .companion:
+            if let companion {
+                PetHouse(m: companion.m, p: companion.m.prefs)
+                    .background(PetPageHost(controller: companion))
+            }
         }
     }
 
@@ -511,11 +561,22 @@ private struct DashboardDocument: View {
                 navigation.select(.requests)
             }
         case .requests:
-            if store.recordsGeneration < 0 { ProgressView(tr("正在整理请求…")) }
+            if store.recordsGeneration < 0 { LensLoadingStatus(tr("正在整理请求…")) }
             else { RequestsPage(query: $requestQuery, result: $requestResult, pendingRequest: $pendingRequest, browser: $requestBrowser, scrollPosition: requestScroll) }
         case .trends: TrendsPage()
         case .sessions: SessionsPage(filter: $sessionFilter, browser: sessionBrowser)
         default: EmptyView()
+        }
+    }
+
+    private var documentSubtitle: String {
+        if navigation.modes.usesRange(on: page) { return usesShortSubtitle ? compactSubtitle : subtitle }
+        switch page {
+        case .companion: return tr("桌面伙伴")
+        case .sessions: return navigation.modes.session == .archive ? tr("本机") : tr("按会话查看")
+        case .activity: return tr("近 52 周")
+        case .sources: return tr("本机")
+        default: return tr("全部来源")
         }
     }
 
@@ -533,65 +594,67 @@ private struct DashboardDocument: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
-            Menu {
-                Picker(tr("来源"), selection: Binding(
-                    get: { store.scope },
-                    set: { store.selectScope($0) }
-                )) {
-                    Label(tr("全部来源"), systemImage: "square.stack.3d.up").tag(UsageScope.all)
-                    Divider()
-                    ForEach(Vendor.allCases) { v in
-                        Label(v.label, systemImage: v.symbol).tag(UsageScope.vendor(v))
+        if navigation.modes.usesRange(on: page) {
+            ToolbarItem(id: "tokenlens.source", placement: .primaryAction) {
+                Menu {
+                    Picker(tr("来源"), selection: Binding(
+                        get: { store.scope },
+                        set: { store.selectScope($0) }
+                    )) {
+                        Label(tr("全部来源"), systemImage: "square.stack.3d.up").tag(UsageScope.all)
+                        Divider()
+                        ForEach(Vendor.allCases) { v in
+                            Label(v.label, systemImage: v.symbol).tag(UsageScope.vendor(v))
+                        }
+                        Divider()
+                        Label(tr("Antigravity · 客户端"), systemImage: Client.antigravity.symbol).tag(UsageScope.antigravity)
                     }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label(store.scope.label,
+                          systemImage: store.scope == .all ? "line.3.horizontal.decrease.circle"
+                                                                 : "line.3.horizontal.decrease.circle.fill")
+                }
+                .help(tr("按来源筛选 · ") + store.scope.label)
+            }
+
+            ToolbarItem(id: "tokenlens.export", placement: .primaryAction) {
+                Menu {
+                    Button(tr("费用、档位与年度复盘…")) { showReview = true }
+                        .disabled(store.appliedRevision != store.revision)
+                    Button(tr("生成用量周报…")) { showWeeklyReport = true }
                     Divider()
-                    Label(tr("Antigravity · 客户端"), systemImage: Client.antigravity.symbol).tag(UsageScope.antigravity)
+                    if exportTask != nil {
+                        Button(tr("取消导出"), role: .destructive) { exportTask?.cancel() }
+                    } else {
+                        Group {
+                            if page == .requests {
+                                let isDefault = requestQuery == RequestLogQuery()
+                                let visible = isDefault ? store.exploration.newestRequests : requestResult
+                                let ready = store.recordsGeneration == store.analysisGeneration &&
+                                    (isDefault || visible.matches(requestQuery, generation: store.recordsGeneration))
+                                Button(ready ? tr("导出筛选结果（\(visible.count) 条）…") : tr("正在筛选…")) {
+                                    export(.filtered(visible), name: tr("TokenLens-请求"))
+                                }.disabled(!ready || visible.count == 0)
+                            } else {
+                                Button(tr("导出范围内请求 (CSV)…")) { export(store.rangeExport(), name: tr("TokenLens-请求")) }
+                            }
+                            Button(page == .sessions ? tr("导出筛选后的会话 (CSV)…") : tr("导出范围内会话 (CSV)…")) {
+                                export(.sessions(store.snapshot.sessions, page == .sessions ? sessionFilter : SessionLogFilter()), name: tr("TokenLens-会话"))
+                            }
+                            Button(tr("导出按\(store.snapshot.unit == .hour ? tr("小时") : tr("天"))明细 (CSV)…")) {
+                                export(.daily(store.snapshot.buckets, store.snapshot.unit), name: tr("TokenLens-明细"))
+                            }
+                        }.disabled(store.appliedRevision != store.revision || !store.pricingIsCurrent)
+                    }
+                } label: {
+                    Label(exportTask == nil ? tr("导出") : tr("正在导出"), systemImage: exportTask == nil ? "square.and.arrow.up" : "hourglass")
                 }
-                .pickerStyle(.inline)
-            } label: {
-                Label(store.scope.label,
-                      systemImage: store.scope == .all ? "line.3.horizontal.decrease.circle"
-                                                             : "line.3.horizontal.decrease.circle.fill")
+                .disabled(exportTask == nil && !store.pricingIsCurrent)
+                .help(store.pricingIsCurrent ? tr("导出 CSV") : tr("正在更新费用"))
             }
-            .help(tr("按来源筛选 · ") + store.scope.label)
-        }
 
-        ToolbarItem(id: "tokenlens.export", placement: .primaryAction) {
-            Menu {
-                Button(tr("费用、档位与年度复盘…")) { showReview = true }
-                    .disabled(store.appliedRevision != store.revision)
-                Button(tr("生成用量周报…")) { showWeeklyReport = true }
-                Divider()
-                if exportTask != nil {
-                    Button(tr("取消导出"), role: .destructive) { exportTask?.cancel() }
-                } else {
-                    Group {
-                        if page == .requests {
-                            let isDefault = requestQuery == RequestLogQuery()
-                            let visible = isDefault ? store.exploration.newestRequests : requestResult
-                            let ready = store.recordsGeneration == store.analysisGeneration &&
-                                (isDefault || visible.matches(requestQuery, generation: store.recordsGeneration))
-                            Button(ready ? tr("导出筛选结果（\(visible.count) 条）…") : tr("正在筛选…")) {
-                                export(.filtered(visible), name: tr("TokenLens-请求"))
-                            }.disabled(!ready || visible.count == 0)
-                        } else {
-                            Button(tr("导出范围内请求 (CSV)…")) { export(store.rangeExport(), name: tr("TokenLens-请求")) }
-                        }
-                        Button(page == .sessions ? tr("导出筛选后的会话 (CSV)…") : tr("导出范围内会话 (CSV)…")) {
-                            export(.sessions(store.snapshot.sessions, page == .sessions ? sessionFilter : SessionLogFilter()), name: tr("TokenLens-会话"))
-                        }
-                        Button(tr("导出按\(store.snapshot.unit == .hour ? tr("小时") : tr("天"))明细 (CSV)…")) {
-                            export(.daily(store.snapshot.buckets, store.snapshot.unit), name: tr("TokenLens-明细"))
-                        }
-                    }.disabled(store.appliedRevision != store.revision || !store.pricingIsCurrent)
-                }
-            } label: {
-                Label(exportTask == nil ? tr("导出") : tr("正在导出"), systemImage: exportTask == nil ? "square.and.arrow.up" : "hourglass")
-            }
-            .disabled(exportTask == nil && !store.pricingIsCurrent)
-            .help(store.pricingIsCurrent ? tr("导出 CSV") : tr("正在更新费用"))
         }
-
         ToolbarItem(id: "tokenlens.refresh", placement: .primaryAction) {
             Button {
                 if !suppressMotion { refreshPulse &+= 1 }
@@ -632,13 +695,22 @@ private struct DashboardDocument: View {
 struct Sidebar: View {
     @Binding var page: Page
     @Environment(UsageStore.self) private var store
-    @Environment(PetShortcut.self) private var companion: PetShortcut?
+    @Environment(\.companion) private var companion
 
     var body: some View {
         List(selection: Binding(get: { page }, set: { if let p = $0 { page = p } })) {
             Section(tr("监控")) {
                 ForEach(Page.monitor) { p in
                     SidebarPageLabel(destination: p, selected: p == page).tag(p)
+                }
+            }
+            Section(tr("工作区")) {
+                ForEach(Page.workspace) { p in
+                    if p == .hud {
+                        AgentSidebarLabel(selected: p == page).tag(p)
+                    } else {
+                        SidebarPageLabel(destination: p, selected: p == page).tag(p)
+                    }
                 }
             }
             Section(tr("分析")) {
@@ -655,13 +727,25 @@ struct Sidebar: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if let companion, companion.available {
-                    PetSidebarButton(shortcut: companion)
+                if let shortcut = companion?.shortcut, shortcut.available {
+                    PetSidebarButton(shortcut: shortcut)
                 }
-                SidebarSummary().environment(\.boostCounting, store.boost.enabled)
+                SidebarReadingSummary()
             }
             .padding(10)
         }
+    }
+}
+
+/// Observe waiting work independently of the rest of the sidebar.
+private struct AgentSidebarLabel: View {
+    @Environment(UsageStore.self) private var store
+    let selected: Bool
+    var body: some View {
+        let waiting = store.waitingAgents.count
+        SidebarPageLabel(destination: .hud, selected: selected)
+            .badge(waiting)
+            .accessibilityValue(waiting > 0 ? tr("等你确认") + " \(waiting)" : "")
     }
 }
 

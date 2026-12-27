@@ -43,8 +43,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>local.tokenlens.app</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.24.0</string>
-    <key>CFBundleVersion</key><string>71</string>
+    <key>CFBundleShortVersionString</key><string>0.25.0</string>
+    <key>CFBundleVersion</key><string>83</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
@@ -54,6 +54,21 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# The session parser is a library loaded by Token Lens, with no other app or service.
+if [[ -z "${LENS_CORE_LIB:-}" ]]; then
+  if ! command -v cargo >/dev/null; then
+    echo "Install Rust 1.90+ or set LENS_CORE_LIB to the locally built liblens_sessions.dylib" >&2
+    exit 1
+  fi
+  export CARGO_TARGET_DIR="$PWD/.build/session-core"
+  cargo build --manifest-path Vendor/SessionCore/Cargo.toml --release --locked -p lens-sessions
+  LENS_CORE_LIB="$CARGO_TARGET_DIR/release/liblens_sessions.dylib"
+fi
+mkdir -p "$APP/Contents/Frameworks"
+cp "$LENS_CORE_LIB" "$APP/Contents/Frameworks/liblens_sessions.dylib"
+cp Vendor/SessionCore/LICENSE "$APP/Contents/Resources/AgentHUD-LICENSE.txt"
+cp Vendor/SessionCore/ORIGIN.md "$APP/Contents/Resources/AgentHUD-ORIGIN.md"
+codesign --force --sign - "$APP/Contents/Frameworks/liblens_sessions.dylib"
 codesign --force --sign - "$APP" >/dev/null
 echo "Built $APP"
 if [[ "${1:-}" == "--open" ]]; then open "$APP"; fi

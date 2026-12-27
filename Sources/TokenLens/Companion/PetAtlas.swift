@@ -168,6 +168,8 @@ final class PetPreferences: ObservableObject {
     @Published var fx: Bool { didSet { d.set(fx, forKey: "fx") } }
     @Published var eco: Bool { didSet { d.set(eco, forKey: "eco") } }
     @Published var follow: Bool { didSet { d.set(follow, forKey: "follow") } }
+    @Published var chatter: Bool { didSet { d.set(chatter, forKey: "chatter") } }
+    @Published var keepsakes: Bool { didSet { d.set(keepsakes, forKey: "keepsakes") } }
     @Published var events: Bool { didSet { d.set(events, forKey: "events") } }
     @Published var lens: Bool { didSet { d.set(lens, forKey: "lens") } }
     @Published var wander: Bool { didSet { d.set(wander, forKey: "wander") } }
@@ -187,7 +189,7 @@ final class PetPreferences: ObservableObject {
         let p = UserDefaults(suiteName: test ? "local.tokenlens.pet.demo" : "local.tokenlens.pet")!
         p.register(defaults: [
             "fx": true, "eco": false, "follow": true, "events": true, "lens": true, "wander": true,
-            "bubbles": true,
+            "bubbles": true, "chatter": true, "keepsakes": true,
             "onlyFront": false, "locked": false, "enabled": test || PetLogin.enabled, "prompts": true,
             "scale": 158.0, "alpha": 1.0, "remind": 0,
             "low": 15, "budget": 0, "speed": 1.0,
@@ -200,6 +202,8 @@ final class PetPreferences: ObservableObject {
         fx = p.bool(forKey: "fx")
         eco = p.bool(forKey: "eco")
         follow = p.bool(forKey: "follow")
+        chatter = p.bool(forKey: "chatter")
+        keepsakes = p.bool(forKey: "keepsakes")
         events = p.bool(forKey: "events")
         lens = p.bool(forKey: "lens")
         wander = p.bool(forKey: "wander")

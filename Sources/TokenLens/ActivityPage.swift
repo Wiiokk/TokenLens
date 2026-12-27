@@ -134,6 +134,7 @@ private func activityDescription(_ time: String, _ tokens: Int, _ requests: Int,
 }
 
 struct ActivityPage: View {
+    var exploreProjects: () -> Void = {}
     @Environment(UsageStore.self) private var store
     @AppStorage("heatMetric") private var metric: HeatMetric = .tokens
     @ViewState private var hovered: HeatCell?
@@ -174,7 +175,7 @@ struct ActivityPage: View {
                         } else if !cells.contains(where: { $0.requests > 0 || $0.tokens > 0 }) {
                             Text(tr("所选时段没有活动记录")).font(.caption).foregroundStyle(.secondary)
                         } else if metric == .cost && cells.contains(where: { $0.amount.unpriced > 0 }) {
-                            Text(tr("已计金额 · 斜线标记待核时段")).font(.caption).foregroundStyle(.secondary)
+                            Text(tr("斜线表示仅包含已计费用")).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()
@@ -184,6 +185,8 @@ struct ActivityPage: View {
                 GlassCard {
                     let dayPeak = max(0.0001, days.map(metric.value).max() ?? 1)
                     CardHeader(title: tr("每日热力图"), subtitle: calendarRange, symbol: "calendar") {
+                        Button(action: exploreProjects) { Label(tr("项目排行"), systemImage: "chart.bar.xaxis") }
+                            .controlSize(.small)
                         Button { atlas = true } label: { Label(tr("月度星图"), systemImage: "sparkle.magnifyingglass") }
                             .controlSize(.small)
                         let active = days.filter { $0.requests > 0 }.count
@@ -214,7 +217,7 @@ struct ActivityPage: View {
                             activityReadout(d.date.formatted(.dateTime.year().month().day().weekday(.abbreviated)), tokens: d.tokens, requests: d.requests, amount: d.amount)
                                 .font(.mono(11, weight: .medium).monospacedDigit())
                         } else if metric == .cost && days.contains(where: { $0.amount.unpriced > 0 }) {
-                            Text(tr("已计金额 · 斜线标记待核日期")).font(.caption).foregroundStyle(.secondary)
+                            Text(tr("斜线表示仅包含已计费用")).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeatLegend()

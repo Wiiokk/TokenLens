@@ -72,6 +72,23 @@ struct ExecutionThread: Identifiable, Sendable, Codable {
     var model = ""
 }
 
+/// A plan snapshot contains counts only. Step text and tool arguments never enter the index.
+struct ExecutionPlanProgress: Hashable, Sendable, Codable {
+    let completed: Int
+    let total: Int
+    let observedAt: Date
+
+    init?(_ value: Any?, at date: Date) {
+        guard let steps = value as? [[String: Any]], !steps.isEmpty else { return nil }
+        let states = steps.compactMap { $0["status"] as? String }
+        guard states.count == steps.count, states.allSatisfy({ ["pending", "in_progress", "completed"].contains($0) })
+        else { return nil }
+        completed = states.filter { $0 == "completed" }.count
+        total = steps.count
+        observedAt = date
+    }
+}
+
 struct ExecutionTurnRecord: Identifiable, Sendable, Codable {
     var id: String
     var threadID: String
@@ -89,6 +106,14 @@ struct ExecutionTurnRecord: Identifiable, Sendable, Codable {
     var collaboration: String?
     var contextLimit: Int?
     var status = "inProgress"
+    var plan: ExecutionPlanProgress?
+    var streamErrorAt: Date?
+
+    mutating func updatePlan(_ steps: Any?, at date: Date) {
+        guard date >= (plan?.observedAt ?? .distantPast) else { return }
+        if let next = ExecutionPlanProgress(steps, at: date) { plan = next }
+        else if let empty = steps as? [Any], empty.isEmpty { plan = nil }
+    }
 }
 
 struct ExecutionLedger: Sendable, Codable {
@@ -97,7 +122,9 @@ struct ExecutionLedger: Sendable, Codable {
     var threads: [String: ExecutionThread] = [:]
     var compactions: [String: ExecutionCompaction] = [:]
 
-    mutating func merge(_ other: ExecutionLedger) {
+    /// During a multi-file refresh, resolve owners once after the last file.
+    /// An explicit owner can arrive either before or after the compaction.
+    mutating func merge(_ other: ExecutionLedger, resolveOwners: Bool = true) {
         for (id, thread) in other.threads where threads[id] == nil { threads[id] = thread }
         for (id, activity) in other.activities { activities[id] = activity }
         for (id, mark) in other.compactions { compactions[id] = mark }
@@ -132,15 +159,25 @@ struct ExecutionLedger: Sendable, Codable {
             old.requestedSpeed = incoming.requestedSpeed ?? old.requestedSpeed
             old.collaboration = incoming.collaboration ?? old.collaboration
             old.contextLimit = incoming.contextLimit ?? old.contextLimit
+            if let plan = incoming.plan, plan.observedAt > (old.plan?.observedAt ?? .distantPast) { old.plan = plan }
+            if let fault = incoming.streamErrorAt { old.streamErrorAt = max(old.streamErrorAt ?? fault, fault) }
             old.observedAt = max(old.observedAt, incoming.observedAt)
             turns[id] = old
         }
-        // Lifecycle rows often omit thread_id. Explicit response/item ownership wins over copied file history.
-        for (id, var mark) in compactions {
-            if let turnID = mark.turnID, let owner = turns[turnID], owner.ownerIsExplicit {
-                mark.threadID = owner.threadID; compactions[id] = mark
-            }
+        if resolveOwners { resolveCompactionOwners() }
+    }
+
+    mutating func resolveCompactionOwners() {
+        // Lifecycle rows often omit thread_id. An explicit response/item
+        // owner supersedes copied history. Do not copy the entire dictionary
+        // on each pass by mutating it while an iterator is alive.
+        var changes: [(id: String, thread: String)] = []
+        for (id, mark) in compactions {
+            guard let turnID = mark.turnID, let owner = turns[turnID],
+                  owner.ownerIsExplicit, owner.threadID != mark.threadID else { continue }
+            changes.append((id, owner.threadID))
         }
+        for change in changes { compactions[change.id]?.threadID = change.thread }
     }
 
     func scoped(to client: Client) -> Self {
@@ -157,6 +194,7 @@ struct ExecutionLedger: Sendable, Codable {
             h.combine(t.id); h.combine(t.threadID); h.combine(t.startedAt); h.combine(t.endedAt)
             h.combine(t.durationMs); h.combine(t.firstTokenMs); h.combine(t.model); h.combine(t.effort); h.combine(t.rootTurnID); h.combine(t.ownerIsExplicit)
             h.combine(t.contextLimit); h.combine(t.status); h.combine(t.requestedSpeed); h.combine(t.collaboration)
+            h.combine(t.plan); h.combine(t.streamErrorAt)
         }
         for a in activities.values.sorted(by: { $0.id < $1.id }) {
             h.combine(a.id); h.combine(a.startedAt); h.combine(a.endedAt); h.combine(a.status); h.combine(a.durationMs)
@@ -586,8 +624,11 @@ enum ExecutionParser {
         }
         if type == "session_meta", st.sessionId == nil,
            let id = p["id"] as? String ?? p["session_id"] as? String {
-            let parent = p["parent_thread_id"] as? String
-            let nickname = p["agent_nickname"] as? String
+            let source = p["source"] as? [String: Any]
+            let subagent = source?["subagent"] as? [String: Any]
+            let spawn = subagent?["thread_spawn"] as? [String: Any]
+            let parent = p["parent_thread_id"] as? String ?? spawn?["parent_thread_id"] as? String
+            let nickname = p["agent_nickname"] as? String ?? spawn?["agent_nickname"] as? String
             // Nicknames are short labels; never retain filesystem/agent paths or instructions.
             let label = nickname.map { String($0.replacingOccurrences(of: "\n", with: " ").prefix(48)) } ?? (parent == nil ? tr("主会话") : tr("子代理"))
             ledger.threads[id] = ExecutionThread(id: id, parentID: parent, forkParentID: p["forked_from_id"] as? String, label: label)
@@ -599,7 +640,20 @@ enum ExecutionParser {
             st.currentTurnID = turnID
             st.currentContextWindow = ledger.turns[turnID]?.contextLimit
         }
-        if type == "turn_context", let id = turnID {
+        if type == "response_item", subtype == "function_call", p["name"] as? String == "update_plan",
+           let id = turnID ?? st.currentTurnID, let raw = p["arguments"] as? String, raw.utf8.count <= 262_144,
+           let args = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] {
+            ledger.turns[id]?.updatePlan(args["plan"], at: date)
+        } else if type == "event_msg", subtype == "stream_error", let id = turnID ?? st.currentTurnID,
+                  var row = ledger.turns[id] {
+            row.streamErrorAt = max(row.streamErrorAt ?? date, date)
+            ledger.turns[id] = row
+            if p["will_retry"] as? Bool == true || number(p["retry_delay_ms"]) != nil {
+                let key = row.threadID + "|" + id + "|retry|" + String(date.timeIntervalSince1970)
+                ledger.activities[key] = ExecutionActivity(id: key, threadID: row.threadID, turnID: id, kind: .retry,
+                                                          endedAt: date, status: "retrying")
+            }
+        } else if type == "turn_context", let id = turnID {
             st.currentTurnID = id
             var row = touch(id, thread: st.sessionId)
             row.model = p["model"] as? String ?? row.model
@@ -652,6 +706,7 @@ enum ExecutionParser {
             st.currentThreadID = thread; st.currentTurnID = id
             var row = touch(id, thread: thread, explicit: p["thread_id"] != nil)
             if row.model.isEmpty { row.model = st.model }
+            if kind == .plan { row.updatePlan(item["steps"] ?? item["plan"], at: date) }
             ledger.turns[id] = row
             let end = milliseconds(p["completed_at_ms"]) ?? date
             let candidateStart = milliseconds(p["started_at_ms"])
@@ -662,7 +717,7 @@ enum ExecutionParser {
                 return sec * 1000 + (number(d["nanos"]) ?? 0) / 1_000_000
             }
             let elapsed = start.map { end.timeIntervalSince($0) * 1000 }
-            let changes = (item["changes"] as? [String: Any])?.count ?? 0
+            let changes = (item["changes"] as? [String: Any])?.count ?? (item["changes"] as? [[String: Any]])?.count ?? 0
             let key = thread + "|" + id + "|" + itemID
             ledger.activities[key] = ExecutionActivity(id: key, threadID: thread, turnID: id, kind: kind,
                 startedAt: start, endedAt: end, durationMs: measuredDuration ?? elapsed,

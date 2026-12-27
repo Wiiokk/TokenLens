@@ -19,7 +19,7 @@ struct WeeklyReadingSummary: Equatable {
         estimated = estimate != nil
         sampling = estimate == nil && Self.isSampling(window: window, now: now, calibration: calibration)
         if let estimate {
-            title = tr("预估")
+            title = estimate.usesHistoricalRate ? tr("初估") : tr("预估")
             symbol = "waveform.path.ecg"
             shortDetail = tr("实测 ") + Fmt.quotaPercentage(window.remainingPercent / 100)
             detail = estimate.intervals > 0 ? shortDetail + tr(" · \(estimate.intervals) 段校准") : shortDetail
@@ -143,6 +143,8 @@ struct QuotaReadingTip: Equatable {
             self.init("hourglass.bottomhalf.filled", tr("本轮额度已用尽"), tr("账户恢复额度后会重新计算。"))
         } else if balance <= 0 {
             self.init("gauge.with.dots.needle.0percent", tr("预计接近用尽"), tr("本机估算已经见底，仍以账户实测为准。"))
+        } else if estimate?.usesHistoricalRate == true {
+            self.init("clock.arrow.circlepath", tr("历史校准"), tr("暂用上个周期相似请求的扣减率，首次扣点后改用本轮实测。"))
         } else if estimate == nil, !calibration.isEmpty {
             switch calibration {
             case tr("回测偏差较大"), tr("消耗率波动较大"):
@@ -189,6 +191,7 @@ struct QuotaReadingInfo: View {
     let estimate: CodexQuotaEstimate?
     let hundredths: Bool
     let calibration: String
+    var pacing: QuotaReading?
     @Environment(\.locale) private var locale
 
     private var tint: Color { hundredths ? BoostStyle.tint : .accentColor }
@@ -211,10 +214,15 @@ struct QuotaReadingInfo: View {
                         locale: locale, boosted: hundredths).label, estimate.lastWork, color: tint)
                 }
             }
+            if let pacing, QuotaPaceBenchmark.target(for: pacing, now: now) != nil {
+                let remaining = (estimate?.remaining ?? window.remainingPercent) / 100
+                MeterBar(fraction: remaining, color: tint, height: 4)
+                    .quotaPaceTick(pacing, remaining: remaining, now: now, details: true)
+            }
             if let estimate {
                 Divider()
                 metric(tr("已计入请求"), tr("\(estimate.requests) 次"))
-                metric(tr("校准区间"), tr("\(estimate.intervals) 段"))
+                metric(estimate.usesHistoricalRate ? tr("历史校准") : tr("校准区间"), tr("\(estimate.intervals) 段"))
                 if estimate.learningChecks >= 2 {
                     let weight = estimate.learningWeight
                     let result = weight >= 0.005 ? tr("权重 ") + Fmt.percent(weight, digits: 0) : tr("沿用基准")

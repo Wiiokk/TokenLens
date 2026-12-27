@@ -436,4 +436,56 @@ struct ExecutionTests {
         #expect(file.execution.compactions.values.first?.turnID == "child-turn")
     }
 
+
+    // In a spawned log, the copied prefix is stamped with the *spawn* time.
+    // It can end the parent's active turn locally, without ending that turn in the parent.
+    @Test func spawnedHistoryDoesNotInterruptTheLiveParent() throws {
+        func row(_ ordinal: Int, _ type: String, _ payload: [String: Any], _ seconds: Int) throws -> Data {
+            let envelope: [String: Any] = ["ordinal": ordinal, "type": type, "payload": payload,
+                "timestamp": ISO8601DateFormatter().string(from: base.addingTimeInterval(Double(seconds)))]
+            return try JSONSerialization.data(withJSONObject: envelope) + Data([10])
+        }
+        var parent = FileParse(modified: base, size: 0)
+        let start: [String: Any] = ["type": "task_started", "turn_id": "active", "started_at": 1_700_000_010]
+        CodexParser.parse(json("session_meta", ["id": "parent"])
+            + json("event_msg", start, seconds: 10)
+            + json("event_msg", ["type": "item_completed", "thread_id": "parent", "turn_id": "active",
+                "item": ["id": "tool", "type": "CommandExecution", "status": "failed", "exit_code": 1]], seconds: 20),
+            into: &parent)
+        let header = try row(0, "session_meta", ["id": "child", "parent_thread_id": "parent",
+            "forked_from_id": "parent", "subagent_history_start_ordinal": 6], 39)
+        let prefix = try row(1, "session_meta", ["id": "parent"], 39)
+            + row(2, "event_msg", start, 39)
+            + row(3, "event_msg", ["type": "turn_aborted", "turn_id": "active", "reason": "interrupted"], 39)
+            + row(4, "event_msg", ["type": "exec_approval_request", "call_id": "inherited"], 39)
+            + row(5, "token_usage_record", ["thread_id": "parent", "turn_id": "active", "response_id": "copy",
+                "usage": ["input_tokens": 50, "output_tokens": 5]], 39)
+        let own = try row(6, "event_msg", ["type": "task_started", "turn_id": "child-turn"], 39)
+            + row(7, "token_usage_record", ["thread_id": "child", "turn_id": "child-turn", "response_id": "own",
+                "usage": ["input_tokens": 10, "output_tokens": 3]], 40)
+        var fork = FileParse(modified: base, size: 0)
+        var cursor = CodexState()
+        for piece in [header, prefix, own] {
+            CodexParser.parse(piece, into: &fork)
+            CodexWaitState.scan(piece, state: &cursor)
+        }
+        for reverse in [false, true] {
+            var merged = ExecutionLedger()
+            for ledger in (reverse ? [fork.execution, parent.execution] : [parent.execution, fork.execution]) { merged.merge(ledger) }
+            let active = WorkReply.recent(merged, events: [], now: base.addingTimeInterval(50))
+            #expect(active.map(\.outcome) == [.running])
+            #expect(merged.turns["active"]?.endedAt == nil)
+            #expect(merged.turns["child-turn"]?.threadID == "child")
+            #expect(merged.activities.count == 1)
+            var finished = parent
+            CodexParser.parse(json("event_msg", ["type": "task_complete", "turn_id": "active"],
+                                   seconds: 163), into: &finished)
+            merged.merge(finished.execution)
+            #expect(WorkReply.recent(merged, events: [], now: base.addingTimeInterval(164)).map(\.outcome) == [.completed])
+        }
+        #expect(fork.execution.turns["active"] == nil)
+        #expect(cursor.waits?.pending.isEmpty == true && fork.codex?.waits?.pending.isEmpty == true)
+        #expect(cursor.waits?.runningTurn?.id == "child-turn")
+        #expect(fork.events.map(\.event.total) == [13])
+    }
 }

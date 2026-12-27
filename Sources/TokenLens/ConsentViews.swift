@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// The collector observes prompts only. It prints no hook decision or tool payload.
+/// The collector observes prompts. Live one-time decisions require separate opt-in.
 struct ConsentHookInstaller {
     private let file: URL
     private let executable: String
     private let marker: String
-    init(file: URL = ClaudeUserSettings.url, executable: String = "/Applications/Token Lens.app/Contents/MacOS/TokenLens",
+    init(file: URL = ClaudeUserSettings.url, executable: String = AgentDecision.callback,
          marker: String = ConsentLedger.directory.appending(path: "claude-pending").path) {
         self.file = file
         self.executable = executable
@@ -93,12 +93,15 @@ extension UsageStore {
 
     var activeAgents: [AgentSignal] {
         let handled = handledCodexWaits
-        return consent.sessions.filter { signal in
+        let callbacks = consent.sessions.filter { signal in
             guard acceptsActivity(signal.client) else { return false }
             guard !handled.isEmpty, signal.client == .codex, signal.phase == .waiting,
                   let cutoff = handled[waitKey(signal)] else { return true }
             return signal.observed.timeIntervalSince1970 > cutoff
         }
+        guard !replies.running.isEmpty else { return callbacks }
+        let ids = Set(callbacks.map(\.id))
+        return callbacks + replies.running.filter { acceptsActivity($0.client) && !ids.contains($0.id) }
     }
 
     /// Acknowledges only the displayed batch in Token Lens. A later prompt in the
@@ -153,8 +156,12 @@ struct ConsentList: View {
                     .accessibilityHint(tr("打开此会话的记录"))
                     if agent.client == .codex {
                         if agent.phase == .waiting {
-                            Button(tr("已处理")) { store.acknowledgeCodexWait(agent) }
-                                .controlSize(.small)
+                            Button { store.acknowledgeCodexWait(agent) } label: {
+                                Text(tr("已处理")).font(.caption.weight(.medium)).foregroundStyle(.primary)
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(.secondary.opacity(0.14), in: Capsule())
+                            }
+                                .buttonStyle(.plain)
                                 .accessibilityLabel(tr("在 Token Lens 收起这次提醒"))
                                 .help(tr("收起这次提醒。该会话的新问题会再次显示。"))
                         }

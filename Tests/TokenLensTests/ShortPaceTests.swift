@@ -77,7 +77,8 @@ struct ShortPaceTests {
         let p = f.projection(window: full, observed: end, now: end)
         #expect(p.rateDuration == 60 && p.outcome != nil && p.comparison?.direction == .steady)
         #expect(f.refreshDates(at: end, paceWindow: .short).contains(end.addingTimeInterval(30)))
-        #expect(!f.refreshDates(at: end, paceWindow: .long).contains(end.addingTimeInterval(30)))
+        #expect(f.refreshDates(at: end, paceWindow: .long).contains(end.addingTimeInterval(30)))
+        #expect(f.projection(window: full, observed: end, now: end, paceWindow: .long).rate == p.rate)
         let (step, updated) = forecast([receipt(0)], series: Array(repeating: 10, count: 12) + [11])
         let result = step.projection(window: updated, observed: end, now: end)
         #expect(result.outcome == nil && result.comparison?.unit == .tokens)
@@ -116,85 +117,86 @@ struct ShortPaceTests {
               direction: direction, recentRateIsReliable: false, unit: unit)
     }
 
-    @Test func frequentReceiptsPublishOnlyTheNewestAtTheMinuteBoundary() {
+    @Test func frequentReceiptsPublishOnlyTheNewestAtTheSweepBoundary() {
         let start = ContinuousClock.now
-        var cadence = QuotaPaceCadence()
-        cadence.receive(sample(0), now: end, at: start)
-        #expect(cadence.displayed == sample(0))
-        for second in 1..<60 {
-            let tick = start.advanced(by: .seconds(second))
+        var rotation = QuotaPaceRotation()
+        for second in 0..<30 {
             let incoming = sample(second)
-            cadence.receive(incoming, now: incoming.observed, at: tick)
-            #expect(cadence.displayed == sample(0))
-            #expect(cadence.deadline == start.advanced(by: .seconds(60)))
+            rotation.receive(.init(fallback: incoming, horizons: nil, boosted: false),
+                             now: incoming.observed, at: start.advanced(by: .seconds(second)))
+            #expect(rotation.active == sample(0))
+            if second > 0 { #expect(rotation.deadline == start.advanced(by: .seconds(30))) }
         }
-        cadence.flush(now: end.addingTimeInterval(60), at: start.advanced(by: .seconds(60)))
-        #expect(cadence.previous == sample(0) && cadence.displayed == sample(59))
-        cadence.receive(sample(61), now: end.addingTimeInterval(61), at: start.advanced(by: .seconds(61)))
-        cadence.receive(nil, now: end.addingTimeInterval(62), at: start.advanced(by: .seconds(62)))
-        cadence.flush(now: end.addingTimeInterval(120), at: start.advanced(by: .seconds(120)))
-        #expect(cadence.displayed == nil && cadence.previous == nil && cadence.deadline == nil)
+        rotation.flush(now: end.addingTimeInterval(30), at: start.advanced(by: .seconds(30)))
+        #expect(rotation.scanOrigin == sample(0) && rotation.active == sample(29))
+        rotation.receive(.init(fallback: sample(31), horizons: nil, boosted: false),
+                         now: end.addingTimeInterval(31), at: start.advanced(by: .seconds(31)))
+        rotation.receive(.init(fallback: nil, horizons: nil, boosted: false),
+                         now: end.addingTimeInterval(32), at: start.advanced(by: .seconds(32)))
+        rotation.flush(now: end.addingTimeInterval(60), at: start.advanced(by: .seconds(60)))
+        #expect(rotation.active == nil && rotation.scanOrigin == nil && rotation.deadline == nil)
     }
 
     @Test func incompleteWindowsWaitWithoutDelayingTheFirstReliableReading() {
         let start = ContinuousClock.now
-        var cadence = QuotaPaceCadence()
-        cadence.receive(sample(0, period: 15), now: end, at: start)
-        #expect(cadence.displayed == nil && cadence.deadline == nil)
-        cadence.receive(sample(1, direction: nil), now: end.addingTimeInterval(1), at: start.advanced(by: .seconds(1)))
-        #expect(cadence.displayed == nil)
-        let ready = sample(2, period: 30)
-        cadence.receive(ready, now: ready.observed, at: start.advanced(by: .seconds(2)))
-        #expect(cadence.displayed == ready)
+        var state = QuotaPaceRotation()
+        for item in [sample(0, period: 15), sample(1, direction: nil), sample(2, period: 30)] {
+            state.receive(.init(fallback: item, horizons: nil, boosted: false),
+                          now: item.observed, at: start.advanced(by: .seconds(item.observed.timeIntervalSince(end))))
+            if item.period == 30 { #expect(state.active == item) }
+            else { #expect(state.active == nil && state.deadline == nil) }
+        }
     }
 
     @Test func changingBoostCancelsThePreviousClockAndKeepsEarlySamplesUnrated() {
         let start = ContinuousClock.now
-        var cadence = QuotaPaceCadence()
+        var state = QuotaPaceRotation()
         func update(_ second: Int, boost: Bool) {
             let value = sample(second, period: 15, direction: nil)
-            cadence.receive(value, now: value.observed, at: start.advanced(by: .seconds(second)), boosted: boost)
+            state.receive(.init(fallback: value, horizons: nil, boosted: boost),
+                          now: value.observed, at: start.advanced(by: .seconds(second)))
         }
         update(0, boost: false)
-        #expect(cadence.displayed == nil)
+        #expect(state.active == nil)
         update(1, boost: true)
         update(4, boost: true)
-        #expect(cadence.displayed?.observed == sample(1).observed && cadence.displayed?.direction == nil)
-        #expect(cadence.deadline == start.advanced(by: .seconds(6)))
-        cadence.flush(now: end.addingTimeInterval(6), at: start.advanced(by: .seconds(6)))
-        #expect(cadence.displayed?.observed == sample(4).observed)
-        update(7, boost: true)
-        update(8, boost: false)
-        cadence.flush(now: end.addingTimeInterval(11), at: start.advanced(by: .seconds(11)))
-        #expect(cadence.displayed == nil && cadence.deadline == nil)
+        #expect(state.active?.observed == sample(1).observed && state.active?.direction == nil)
+        #expect(state.deadline == start.advanced(by: .seconds(31)))
+        state.flush(now: end.addingTimeInterval(31), at: start.advanced(by: .seconds(31)))
+        #expect(state.active?.observed == sample(4).observed)
+        update(32, boost: true)
+        update(33, boost: false)
+        state.flush(now: end.addingTimeInterval(61), at: start.advanced(by: .seconds(61)))
+        #expect(state.active == nil && state.deadline == nil)
     }
 
-    @Test func consecutiveMeasuredMinutesKeepTheLastFrameForTheSweep() {
+    @Test func consecutiveMeasuredReadingsKeepTheLastFrameForTheSweep() {
         let start = ContinuousClock.now
-        var cadence = QuotaPaceCadence()
-        let first = sample(0, unit: .quota)
-        let second = sample(59, unit: .quota)
-        cadence.receive(first, now: end, at: start)
-        cadence.receive(second, now: second.observed, at: start.advanced(by: .seconds(59)))
-        cadence.flush(now: end.addingTimeInterval(60.04), at: start.advanced(by: .milliseconds(60040)))
-        #expect(cadence.displayed == second && cadence.previous == first)
+        var state = QuotaPaceRotation()
+        let first = sample(0, period: 30, unit: .quota)
+        let second = sample(29, period: 30, unit: .quota)
+        state.receive(.init(fallback: first, horizons: nil, boosted: false), now: end, at: start)
+        state.receive(.init(fallback: second, horizons: nil, boosted: false),
+                      now: second.observed, at: start.advanced(by: .seconds(29)))
+        state.flush(now: end.addingTimeInterval(30.04), at: start.advanced(by: .milliseconds(30040)))
+        #expect(state.active == second && state.scanOrigin == first)
     }
 
     @Test func expiryReturnsToSamplingAndNeverPublishesExpiredWork() {
         let start = ContinuousClock.now
-        var cadence = QuotaPaceCadence()
+        var state = QuotaPaceRotation()
         let early = sample(0, period: 30, unit: .quota)
         let later = sample(18, unit: .quota)
-        cadence.receive(early, now: end, at: start)
-        cadence.receive(later, now: later.observed, at: start.advanced(by: .seconds(18)))
-        #expect(cadence.deadline == start.advanced(by: .seconds(30)))
-        cadence.flush(now: end.addingTimeInterval(30), at: start.advanced(by: .seconds(30)))
-        #expect(cadence.displayed == nil && cadence.deadline == start.advanced(by: .seconds(60)))
-        cadence.flush(now: end.addingTimeInterval(60), at: start.advanced(by: .seconds(60)))
-        #expect(cadence.displayed == later && cadence.previous == nil)
-        cadence.receive(sample(61), now: end.addingTimeInterval(61), at: start.advanced(by: .seconds(61)))
-        cadence.flush(now: end.addingTimeInterval(300), at: start.advanced(by: .seconds(300)))
-        #expect(cadence.displayed == nil && cadence.deadline == nil)
+        state.receive(.init(fallback: early, horizons: nil, boosted: false), now: end, at: start)
+        state.receive(.init(fallback: later, horizons: nil, boosted: false),
+                      now: later.observed, at: start.advanced(by: .seconds(18)))
+        #expect(state.deadline == start.advanced(by: .seconds(30)))
+        state.flush(now: end.addingTimeInterval(30), at: start.advanced(by: .seconds(30)))
+        #expect(state.active == later && state.scanOrigin == early)
+        state.receive(.init(fallback: sample(31), horizons: nil, boosted: false),
+                      now: end.addingTimeInterval(31), at: start.advanced(by: .seconds(31)))
+        state.flush(now: end.addingTimeInterval(300), at: start.advanced(by: .seconds(300)))
+        #expect(state.active == nil && state.deadline == nil)
     }
 
     @MainActor private func cue(_ bars: [Double], scale: CGFloat = 2,

@@ -134,7 +134,6 @@ struct PetPursuit {
     private var anchor: CGPoint?
     private var settledAt = 0.0
     private var consumed: CGPoint?
-    fileprivate var arrow: PetWindow?
 
     mutating func reset(at point: CGPoint? = nil) {
         anchor = nil
@@ -160,33 +159,6 @@ struct PetPursuit {
     }
 }
 
-/// The rehearsal cursor is a non-interactive jade arrow, deliberately distinct
-/// from the real system cursor. Its tip is at the local point (11, 34).
-private final class PetPracticeArrow: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        let jade = NSColor(red: 0.03, green: 0.54, blue: 0.43, alpha: 1)
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowOffset = NSSize(width: 0, height: -1.5)
-        shadow.shadowBlurRadius = 3
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.34)
-        shadow.set()
-        let arrow = NSBezierPath()
-        arrow.move(to: NSPoint(x: 11, y: 34))
-        for v in [(14, 11), (19, 17), (23, 8), (28, 11), (23, 19), (31, 20)] {
-            arrow.line(to: NSPoint(x: v.0, y: v.1))
-        }
-        arrow.close()
-        arrow.lineJoinStyle = .round
-        arrow.lineWidth = 3.8
-        NSColor.white.setStroke()
-        arrow.stroke()
-        NSGraphicsContext.restoreGraphicsState()
-        jade.setFill()
-        arrow.fill()
-    }
-}
-
 extension PetController {
     func stopPounce() {
         if let jump = pounce {
@@ -198,36 +170,7 @@ extension PetController {
         } else {
             pursuit.leave()
         }
-        pursuit.arrow?.orderOut(nil)
         curiosityAfter = m.now + 0.25
-    }
-
-    /// One click previews the entire action without reading or moving the hardware pointer.
-    func debugPounce() {
-        stopPounce()
-        guard panel.isVisible,
-            let jump = PetPounce.preview(
-                now: m.now, box: panel.frame, screen: safeRect, scale: scaled, speed: 1)
-        else { return }
-        walking = nil
-        pounce = jump
-        panel.ignoresMouseEvents = true
-        if pursuit.arrow == nil {
-            let arrow = PetWindow(PetPracticeArrow(frame: NSRect(x: 0, y: 0, width: 42, height: 44)))
-            arrow.ignoresMouseEvents = true
-            arrow.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
-            pursuit.arrow = arrow
-        }
-        drawArrow(at: jump.expected, age: 0)
-        pursuit.arrow?.orderFrontRegardless()
-    }
-    private func drawArrow(at tip: CGPoint, age: Double) {
-        guard let arrow = pursuit.arrow else { return }
-        let glide = 1 - PetStage.ease(age / 0.32)
-        let free = PetStage.ease((age - PetPounce.release) / 0.38)
-        arrow.setFrameOrigin(
-            CGPoint(x: tip.x - 11 + 9 * glide + free * 20, y: tip.y - 34 + 15 * glide + free * 30))
-        arrow.alphaValue = (1 - 0.55 * glide) * (1 - free)
     }
 
     private static let interruptEvents: [CGEventType] = [
@@ -260,7 +203,7 @@ extension PetController {
                 .offsetBy(dx: box.minX, dy: box.minY).intersection(box)
         guard !pressed, !dragging, walking == nil,
             t >= m.activeUntil, m.pinned == nil, m.theater == nil,
-            hub?.isKeyWindow != true || hub?.frame.contains(q) != true,
+            pageHost?.window?.isKeyWindow != true || pageHost?.window?.frame.contains(q) != true,
             let jump = PetPounce.make(
                 now: t, box: box, hand: q, screen: safeRect, scale: scaled, speed: m.prefs.speed,
                 tug: m.prefs.tug && m.prefs.curious, hitArea: hit)
@@ -277,13 +220,12 @@ extension PetController {
     }
 
     func catchPointer(_ t: Double, quiet: Bool) -> Double? {
-        let rehearsal = pounce?.simulated == true
         let allowed =
-            !quiet && !m.test && m.prefs.curious && !m.prefs.locked && !card.isShown
+            !quiet && !m.test && m.prefs.curious && !m.prefs.locked
             && m.waits.isEmpty && !m.focus.isActive
         // A preview can only animate a synthetic pointer. Never begin a desktop
         // catch during the gap between the end of its jump and the end of its cue.
-        guard panel.isVisible, rehearsal || (allowed && m.debug.current == nil) else {
+        guard panel.isVisible, allowed, m.debug.current == nil else {
             if pounce != nil { stopPounce() } else { pursuit.leave() }
             return nil
         }
@@ -295,32 +237,25 @@ extension PetController {
             curiosityAfter = t + (jump.miss == nil ? 1.6 : 0.35)
             return nil
         }
-        if jump.simulated {
-            let pointer = jump.expected
-            if jump.advance(age, pointer: pointer, pressed: false, permitted: true, move: { _ in true }) {
-                burst(symbol: "heart.fill")
-            }
-            drawArrow(at: jump.expected, age: age)
-        } else {
-            let q = NSEvent.mouseLocation
-            let started = jump.started
-            let interrupted = inputActive(within: t - started)
-            let caught = jump.advance(
-                age, pointer: q, pressed: interrupted, permitted: m.prefs.tug && m.prefs.curious
-            ) { point in
-                // Quartz uses the upper left of the primary display, even for a secondary screen.
-                guard let top = NSScreen.screens.first?.frame.maxY, safeRect.contains(point),
-                    hypot(NSEvent.mouseLocation.x - q.x, NSEvent.mouseLocation.y - q.y) < 0.8,
-                    !inputActive(within: m.now - started)
-                else { return false }
-                return CGWarpMouseCursorPosition(CGPoint(x: point.x, y: top - point.y)) == .success
-            }
-            if caught {
-                burst(symbol: "heart.fill")
-                m.say(["抓到你啦！", "借我抱一小会儿", "小箭头，别跑呀"].randomElement()!, seconds: 1.4)
-            }
-            if !jump.touched && jump.miss == age && !interrupted { m.say("差一点点……", seconds: 1.2) }
+        let q = NSEvent.mouseLocation
+        let started = jump.started
+        let interrupted = inputActive(within: t - started)
+        let caught = jump.advance(
+            age, pointer: q, pressed: interrupted, permitted: m.prefs.tug && m.prefs.curious
+        ) { point in
+            // Quartz uses the upper left of the primary display, even for a secondary screen.
+            guard let top = NSScreen.screens.first?.frame.maxY, safeRect.contains(point),
+                hypot(NSEvent.mouseLocation.x - q.x, NSEvent.mouseLocation.y - q.y) < 0.8,
+                !inputActive(within: m.now - started)
+            else { return false }
+            return CGWarpMouseCursorPosition(CGPoint(x: point.x, y: top - point.y)) == .success
         }
+        if caught {
+            burst(symbol: "heart.fill")
+            m.collect(.paw)
+            m.say(m.moments.line(.catchMouse), seconds: 2.4)
+        }
+        if !jump.touched && jump.miss == age && !interrupted { m.say(m.moments.line(.missMouse), seconds: 2.1) }
         let origin = jump.location(at: age)
         if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
         pounce = jump

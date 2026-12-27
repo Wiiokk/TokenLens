@@ -89,7 +89,7 @@ struct QuotaHistoryView: View {
                         }
                     } else { charts(history) }
                 }
-            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else { LensLoadingStatus(tr("历史读数")).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .padding(20).frame(width: 716, height: provider == .chatgpt ? 538 : 492, alignment: .topLeading)
         .onChange(of: historyScope) {
@@ -103,6 +103,8 @@ struct QuotaHistoryView: View {
                            cli: provider == .claude ? store.account.cliQuota?.observed : provider == .antigravity ? store.antigravityQuota?.observed : nil)) {
             let requested = historyScope
             let range = range(endingAt: .now)
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("历史读数"), since: loadStarted) }
             let result = await store.quotaHistory(for: provider, interval: range, hourly: days == 1)
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .utility) { WindowRecoveryMarks.index(result) }

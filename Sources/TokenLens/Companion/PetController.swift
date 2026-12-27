@@ -29,7 +29,6 @@ final class PetSurface: NSView {
         let m = NSEvent.mouseLocation
         if hypot(m.x - press.x, m.y - press.y) < 3 && !dragged { return }
         if !dragged {
-            manager?.dismissCard()
             dragged = true
             manager?.dragging = true
             manager?.updateRate()
@@ -54,14 +53,10 @@ final class PetSurface: NSView {
             d.m.play("bonus9-2", manual: true)
             d.m.bond()
             d.burst(symbol: "heart.fill")
-            d.m.say("抱紧一点，再抱一会儿")
+            d.m.say(tr("哇啊——我抓紧啦！"))
             return
         }
-        if event.clickCount >= 2 {
-            d.open(0)
-            return
-        }
-        d.toggleCard()
+        d.open(event.clickCount >= 2 ? .home : .usage)
     }
     override func rightMouseDown(with event: NSEvent) {
         if let d = manager { NSMenu.popUpContextMenu(d.menu(), with: event, for: self) }
@@ -101,12 +96,13 @@ struct PetStroll {
     let duration: Double
 }
 @MainActor
-final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
+final class PetController: NSObject {
     let m: PetModel
-    let shortcut = PetShortcut()
     let signals = PetSignals()
-    let card = NSPopover()
-    var studio: NSWindow?
+    let shortcut = PetShortcut()
+    private(set) weak var pageHost: NSView?
+    var available: Bool { !m.test || CommandLine.arguments.contains("--pet-preview") }
+    private var pageVisible: Bool { Self.visible(pageHost?.window) }
     var pursuit = PetPursuit()
     var pounce: PetPounce?
     var curiosityAfter = 0.0
@@ -121,35 +117,30 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
     let pet = PetSurface(frame: NSMakeRect(0, 0, 148, 205))
     lazy var panel = PetWindow(pet)
-    let bubble = NSTextField(labelWithString: "")
+    private let notice = PetNotice()
     lazy var talk: PetWindow = {
         let root = PetNoticeView(frame: NSMakeRect(0, 0, 210, 34))
         root.pressed = { [weak self] in
-            guard let self, self.m.debug.current == nil else { return }
-            if self.m.waits.count == 1, let a = self.m.waits.first {
-                self.m.openAnswer(a)
+            guard let self else { return }
+            if self.m.waits.count == 1, let wait = self.m.waits.first {
+                self.m.openAnswer(wait)
             } else if !self.m.waits.isEmpty {
-                self.toggleCard()
+                self.open(.usage)
             }
         }
-        root.wantsLayer = true
-        root.layer?.cornerRadius = 15
-        root.layer?.backgroundColor = NSColor(red: 0.96, green: 1, blue: 0.975, alpha: 0.97).cgColor
-        root.layer?.borderColor = NSColor(red: 0.52, green: 0.77, blue: 0.68, alpha: 0.8).cgColor
-        root.layer?.borderWidth = 1
-        bubble.textColor = NSColor(red: 0.03, green: 0.32, blue: 0.28, alpha: 1)
-        bubble.alignment = .center
-        bubble.font = .systemFont(ofSize: 12, weight: .medium)
-        bubble.maximumNumberOfLines = 1
+        let bubble = NSHostingView(rootView: PetNoticeLabel(notice: notice)
+            .environment(m.store.settings))
+        bubble.sizingOptions = []
+        bubble.frame = root.bounds
+        bubble.autoresizingMask = [.width, .height]
         root.addSubview(bubble)
         let w = PetWindow(root)
         w.ignoresMouseEvents = true
-        w.hasShadow = true
         return w
     }()
-    var hub: NSWindow?
     private var clock = PetClock()
     private var deadline: Timer?
+    private var pageTick: Timer?
     private var link: CADisplayLink?
     private weak var clockView: NSView?
     private var nativeRate = 60
@@ -167,32 +158,22 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 720)
     }
     var shouldShow: Bool {
-        if m.debug.current != nil { return true }
         if m.hidden || !m.prefs.enabled { return false }
         if !m.prefs.onlyFront { return true }
         let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         return id == "com.openai.chat" || id == "com.openai.codex" || id == Bundle.main.bundleIdentifier
     }
-    func install(openDashboard: @escaping () -> Void, openSession: @escaping (ConsentSession) -> Void) {
-        guard !installed, !m.test || CommandLine.arguments.contains("--pet-preview") else { return }
+    func install(openCompanion: @escaping () -> Void, openDashboard: @escaping () -> Void, openSession: @escaping (ConsentSession) -> Void) {
+        guard !installed, available else { return }
         guard m.atlas.original("pounce") != nil else { return }
         installed = true
-        m.debug.onChange = { [weak self] cue in self?.previewChanged(cue) }
-        m.showStudio = { [weak self] in self?.openStudio() }
-        shortcut.connect { [weak self] in
-            guard let self else { return }
-            // Keep the active tab when bringing an existing panel back to the front.
-            self.open(self.hub?.isVisible == true || self.hub?.isMiniaturized == true ? self.m.tab : 0)
+        shortcut.connect(openCompanion)
+        m.showDashboard = openDashboard
+        m.showSession = openSession
+        m.debug.onChange = { [weak self] _ in
+            self?.stopPounce()
+            self?.updateRate(force: true)
         }
-        m.showDashboard = { [weak self] in
-            self?.dismissCard()
-            openDashboard()
-        }
-        m.showSession = { [weak self] id in
-            self?.dismissCard()
-            openSession(id)
-        }
-        m.openPage = { [weak self] in self?.open($0) }
         m.refreshRequested = { [weak self] in
             guard let self, !self.m.test, !self.m.loading else { return }
             self.m.loading = true
@@ -202,14 +183,14 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 self.m.refresh()
             }
         }
-        card.behavior = .transient
-        card.animates = true
-        card.delegate = self
         m.prefs.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.settingsChanged() }
         }.store(in: &observers)
         m.$hidden.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.visibility() }
+        }.store(in: &observers)
+        m.$tab.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.syncClock() }
         }.store(in: &observers)
         m.$focus.map(\.due).removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.syncClock() }
@@ -256,6 +237,7 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         installed = false
         link?.invalidate()
         deadline?.invalidate()
+        pageTick?.invalidate()
         observers.removeAll()
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -264,10 +246,15 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         savePoint()
     }
     func settingsChanged() {
+        if !m.prefs.keepsakes {
+            if !m.pocket.stamps.isEmpty { m.pocket = PetPocket(day: Calendar.current.startOfDay(for: Date())) }
+            if !m.test && m.prefs.d.object(forKey: PetPocket.key) != nil {
+                m.prefs.d.removeObject(forKey: PetPocket.key)
+            }
+        }
         if !m.prefs.enabled {
             stopPounce()
             walking = nil
-            dismissCard()
             talk.orderOut(nil)
         }
         if !m.prefs.events { m.recentID = nil }
@@ -287,15 +274,14 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         guard now.timeIntervalSince(lastPoll) > 0.46 else { return }
         lastPoll = now
         let snap = signals.poll(m.store, now: now)
-        m.updateActivity(snap.agents)
-        if card.isShown { fitCard() }
+        m.updateActivity(snap.agents, visible: panel.isVisible)
         if !m.store.settings.codexEnabled, m.recentID != nil { m.recentID = nil }
         if m.prefs.events, let id = snap.recentID, id != m.recentID {
             m.recentID = id
             m.lastRefresh = .distantPast
         }
         if snap.newWait != nil, m.prefs.prompts, !m.waits.isEmpty {
-            if pounce?.simulated != true { stopPounce() }
+            stopPounce()
             walking = nil
             burst(symbol: "questionmark.circle.fill")
         }
@@ -303,44 +289,39 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         if m.prefs.lens
             && (lastStamp != m.store.lastUpdated || revision != lastRevision
                 || m.data.scope != m.store.scope
-                || now.timeIntervalSince(m.lastRefresh) > (card.isShown || Self.visible(hub) ? 4 : 25))
+                || now.timeIntervalSince(m.lastRefresh) > (pageVisible && m.tab == .usage ? 4 : 25))
         {
             m.refresh()
             lastStamp = m.store.lastUpdated
             lastRevision = revision
         }
+        if panel.isVisible && m.prefs.events && (m.prefs.chatter || m.prefs.keepsakes) {
+            m.noticeMoment(visible: !pressed && pounce == nil && walking == nil)
+        }
         publishShortcut()
     }
-    func fitCard() {
-        let desired = PetCard.size(waitCount: m.waits.count)
-        if card.contentSize != desired { card.contentSize = desired }
-    }
-    func toggleCard() {
-        if card.isShown {
-            dismissCard()
-            return
+    // Use the host view as the display-link source only while this destination is mounted.
+    // An outgoing host may detach after a rapid return to the companion page.
+    func attachPage(_ view: NSView) {
+        guard view.window != nil else { return }
+        pageHost = view
+        // AppKit can attach during a SwiftUI update. Publish after that transaction.
+        DispatchQueue.main.async { [weak self, weak view] in
+            guard let self, let view, self.pageHost === view, view.window != nil else { return }
+            self.syncClock()
         }
-        if card.contentViewController == nil {
-            card.contentViewController = NSHostingController(rootView: PetCard(m: m, p: m.prefs))
+    }
+
+    func detachPage(_ view: NSView) {
+        guard pageHost === view else { return }
+        pageHost = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pageHost == nil else { return }
+            self.m.endPreview()
+            self.syncClock()
         }
-        stopPounce()
-        walking = nil
-        m.lastRandom = m.now
-        lastPoll = .distantPast
-        m.lastRefresh = .distantPast
-        poll()
-        let edge: NSRectEdge = panel.frame.midX > safeRect.midX ? .minX : .maxX
-        let r = pet.drawing.isEmpty ? pet.bounds : pet.drawing
-        fitCard()
-        card.show(relativeTo: r.insetBy(dx: -3, dy: 0), of: pet, preferredEdge: edge)
-        card.contentViewController?.view.window?.level = .floating
-        fitCard()
     }
-    func dismissCard() { if card.isShown { card.performClose(nil) } }
-    func popoverDidClose(_ notification: Notification) {
-        m.lastRandom = m.now
-        curiosityAfter = m.now + 0.25
-    }
+
     @objc func screens() {
         stopPounce()
         fit()
@@ -368,7 +349,6 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             }
         } else if panel.isVisible {
             stopPounce()
-            dismissCard()
             panel.orderOut(nil)
             talk.orderOut(nil)
         }
@@ -380,7 +360,7 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func updateHitTestAndNotice() {
         if talk.isVisible {
-            let pass = m.prefs.locked || m.waits.isEmpty || m.debug.current != nil
+            let pass = m.prefs.locked || m.waits.isEmpty
             if talk.ignoresMouseEvents != pass { talk.ignoresMouseEvents = pass }
         }
         if panel.isVisible && !pressed && pounce == nil {
@@ -389,7 +369,7 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             let pass = m.prefs.locked || (panel.frame.contains(q) && !hit.contains(q))
             if panel.ignoresMouseEvents != pass { panel.ignoresMouseEvents = pass }
         }
-        if panel.isVisible && (!m.tip.isEmpty || !m.waits.isEmpty || m.debug.current != nil) && !card.isShown {
+        if panel.isVisible && (!m.tip.isEmpty || !m.waits.isEmpty) {
             showTip()
         } else if talk.isVisible {
             talk.orderOut(nil)
@@ -397,26 +377,15 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
     private var lastBubbleLift = 0.0
     func showTip() {
-        let cue = m.debug.current
-        let waiting = cue?.isAlert ?? !m.waits.isEmpty
-        let message =
-            cue.map { "预览 · " + $0.message }
-            ?? (waiting ? (m.waits.count > 1 ? "？  \(m.waits.count) 个会话等你回应  ›" : "？  有件事等你回应  ›") : m.tip)
-        if shown != message {
+        let waiting = !m.waits.isEmpty
+        let message = waiting ? (m.waits.count > 1 ? tr("\(m.waits.count) 个会话等你回应") : tr("那个……这里等你点个头。")) : m.tip
+        if shown != message || notice.waiting != waiting {
             shown = message
-            bubble.stringValue = message
-            bubble.textColor =
-                waiting
-                ? NSColor(red: 0.54, green: 0.25, blue: 0.04, alpha: 1)
-                : NSColor(red: 0.03, green: 0.32, blue: 0.28, alpha: 1)
-            talk.contentView?.layer?.backgroundColor =
-                (waiting
-                ? NSColor(red: 1, green: 0.95, blue: 0.80, alpha: 1)
-                : NSColor(red: 0.96, green: 1, blue: 0.975, alpha: 0.97)).cgColor
-            talk.ignoresMouseEvents = cue != nil || !waiting || m.prefs.locked
-            let width = min(265, max(75, bubble.intrinsicContentSize.width + 25))
-            talk.setContentSize(NSSize(width: width, height: 32))
-            bubble.frame = NSRect(x: 6, y: 5, width: width - 12, height: 21)
+            notice.text = message
+            notice.waiting = waiting
+            talk.ignoresMouseEvents = !waiting || m.prefs.locked
+            let width = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
+            talk.setContentSize(NSSize(width: min(288, max(86, ceil(width) + (waiting ? 66 : 30))), height: 32))
         }
         let r = panel.frame
         let s = safeRect
@@ -460,6 +429,7 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         visibility()
     }
     func walk(_ d: Int, _ duration: Double) {
+        guard panel.isVisible else { return }
         let x = panel.frame.minX
         let dx = Double(d) * min(scaled * 1.05, 160)
         let maxX = safeRect.maxX - panel.frame.width
@@ -552,7 +522,10 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     @objc private func windowChanged(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
-              window === panel || window === hub || window === studio else { return }
+              window === panel || window === pageHost?.window else { return }
+        if notification.name == NSWindow.willCloseNotification, window === pageHost?.window {
+            m.endPreview()
+        }
         // AppKit posts willClose before isVisible changes.
         DispatchQueue.main.async { [weak self] in self?.syncClock() }
     }
@@ -561,7 +534,7 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         guard installed else { return }
         publishShortcut()
         let desktop = Self.visible(panel)
-        let source = desktop ? pet : Self.visible(hub) ? hub?.contentView : Self.visible(studio) ? studio?.contentView : nil
+        let source = desktop ? pet : pageVisible ? pageHost : nil
         let work = clock.work(visible: source != nil, focusDue: m.focus.due)
         if !desktop || work != .render {
             if pounce != nil { stopPounce() }
@@ -570,7 +543,14 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             dragging = false
             walking = nil
         }
-        if work != .render || source !== clockView {
+        // Usage and settings have no animated portrait. A display link may still
+        // wake at the screen's minimum refresh rate despite a low preferred rate.
+        let staticPage = work == .render && !desktop && !m.tab.showsPortrait
+        if !staticPage {
+            pageTick?.invalidate()
+            pageTick = nil
+        }
+        if staticPage || work != .render || source !== clockView {
             link?.invalidate()
             link = nil
             clockView = nil
@@ -593,6 +573,22 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         deadline?.invalidate()
         deadline = nil
         guard work == .render, let source else { return }
+        if staticPage {
+            guard pageTick == nil else { return }
+            let tick = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    guard self.pageTick === timer, self.clock.pauses.isEmpty,
+                          self.pageVisible, !self.m.tab.showsPortrait else { return }
+                    self.poll()
+                    self.m.oneSecond()
+                }
+            }
+            tick.tolerance = 0.15
+            pageTick = tick
+            RunLoop.main.add(tick, forMode: .common)
+            return
+        }
         let process = ProcessInfo.processInfo
         conservative = process.isLowPowerModeEnabled || process.thermalState == .serious || process.thermalState == .critical
         reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -616,7 +612,7 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         let now = m.now
         let high =
             walking != nil || dragging || now < m.activeUntil || m.pinned != nil || pounce != nil
-            || m.debug.current != nil || (m.playing != "idle" && m.playing != "look" && now - m.started < 1.5)
+            || (m.debug.current != nil && pageVisible) || (m.playing != "idle" && m.playing != "look" && now - m.started < 1.5)
         let hz = PetClock.rate(native: nativeRate, animating: high, tracking: m.playing == "look",
                                conserving: conservative || reducedMotion || m.prefs.eco)
         guard force || requestedRate != hz else { return }
@@ -641,7 +637,8 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
     func step() {
         let t = m.now
-        m.debug.tick(t)
+        guard clockView === pet || (link == nil && panel.isVisible) || m.tab.showsPortrait else { return }
+        if m.debug.current != nil && pageVisible { m.debug.tick(t) }
         if let w = walking {
             let phase = min(1, max(0, (t - w.start) / w.duration))
             // Short acceleration and braking, steady velocity through the middle of the run.
@@ -656,11 +653,10 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             }
         }
         let quiet = reducedMotion
-        let look = gaze()
-        let cue = m.debug.current
-        if card.isShown || pounce != nil || cue != nil { m.lastRandom = t }
+        let look = clockView === pet ? gaze() : nil
+        if pounce != nil { m.lastRandom = t }
         let catchAge = clockView === pet ? catchPointer(t, quiet: quiet) : nil
-        if cue == nil && catchAge == nil { m.choose(look) }
+        if catchAge == nil { m.choose(look) }
         let key: String
         let time: Double
         var gaze: Int?
@@ -675,20 +671,6 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         } else if dragging {
             key = dragSide
             time = t
-        } else if let cue {
-            key = cue.pointer ? "idle" : cue.key
-            gaze = cue.gaze
-            let age = m.debug.elapsed(at: t)
-            let span = m.atlas[key].span
-            if ["thinking", "working", "input", "authorization", "multi"].contains(cue.id) {
-                time = PetPacing.hold(key, age: age, span: span)
-                subtle = age > 1.4
-            } else if cue.id.hasPrefix("action-") || cue.id.hasPrefix("story-") || key == "look" || cue.pointer {
-                time = age
-            } else {
-                time = min(age, span * 0.97)
-                subtle = age >= span
-            }
         } else {
             key = m.playing
             if key == "look" { gaze = m.loopFrame }
@@ -703,15 +685,21 @@ final class PetController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         func draw(_ stage: PetStage, _ width: Double, _ height: Double, preview: Bool = false) -> CGRect {
             stage.present(
                 key, time: time, clock: t, gaze: gaze, width: width, height: height,
-                quiet: quiet && cue == nil, fx: !subtle && (m.prefs.fx || cue != nil),
+                quiet: quiet, fx: !subtle && m.prefs.fx,
                 target: preview ? .zero : shift, plain: !m.prefs.inbetweens, subtle: subtle)
         }
-        if Self.visible(hub), let portrait = m.portrait {
-            _ = draw(portrait.stage, portrait.bounds.width, 209, preview: true)
-        }
-        if Self.visible(studio), let preview = m.studioPortrait {
-            _ = draw(preview.stage, preview.bounds.width, 211, preview: true)
-            preview.showTarget(key == "pounce" ? time : nil)
+        if pageVisible {
+            if let portrait = m.portrait, portrait.window != nil {
+                _ = draw(portrait.stage, portrait.bounds.width, 209, preview: true)
+            }
+            if let preview = m.studioPortrait, preview.window != nil {
+                if let cue = m.debug.current {
+                    drawPreview(cue, in: preview, at: t, quiet: quiet)
+                } else {
+                    _ = draw(preview.stage, preview.bounds.width, 211, preview: true)
+                    preview.showTarget(nil)
+                }
+            }
         }
         if clockView === pet || (link == nil && panel.isVisible && clock.pauses.isEmpty) {
             pet.drawing = draw(pet.stage, pet.bounds.width, scaled)

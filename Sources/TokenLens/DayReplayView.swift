@@ -45,7 +45,7 @@ struct DayReplayView: View {
                     eventPanel(replay)
                 }
             } else {
-                ProgressView(tr("正在整理当天记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                LensLoadingStatus(tr("正在整理当天记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .padding(18).frame(width: 800, height: 540)
@@ -53,6 +53,8 @@ struct DayReplayView: View {
             let midnight = Calendar.current.startOfDay(for: day)
             let changedDay = replay?.interval.start != midnight
             if changedDay { playing = false; replay = nil }
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在整理当天记录…"), since: loadStarted) }
             let result = await store.replay(on: midnight, projectID: projectID)
             guard !Task.isCancelled else { return }
             let priorMark = index.flatMap { i in replay.flatMap { $0.marks.indices.contains(i) ? $0.marks[i].id : nil } }

@@ -162,7 +162,8 @@ struct HomeAllowanceCard: View {
     }
 
     private func windowStrip(_ title: String, share: Double?, basis: String, reset: String,
-                             extra: String? = nil, expired: Bool = false, meterUsage: Double? = nil) -> some View {
+                             extra: String? = nil, expired: Bool = false, meterUsage: Double? = nil,
+                             pacing: QuotaReading?, now: Date) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(title).font(.mono(10.5, weight: .semibold)).lineLimit(1)
@@ -175,7 +176,8 @@ struct HomeAllowanceCard: View {
             }
             if let share, !expired {
                 MeterBar(fraction: share, color: meterColor(meterUsage ?? share), height: 3)
-                    .frame(maxWidth: 192).accessibilityHidden(true)
+                    .quotaPaceTick(pacing, remaining: share, now: now, details: expanded)
+                    .frame(maxWidth: 192)
             }
             if !reset.isEmpty { Text(reset).font(.mono(10)).foregroundStyle(.secondary).help(reset) }
             if expanded, let extra {
@@ -210,7 +212,8 @@ struct HomeAllowanceCard: View {
             official && store.plan.officialFromDesktop && !missingReset && !expired ? tr("预计") + reset : reset
         return VStack(alignment: .leading, spacing: 3) {
             windowStrip(title, share: expired ? nil : remaining, basis: basis,
-                        reset: window == nil ? "" : note, extra: detail, expired: expired, meterUsage: window?.share)
+                        reset: window == nil ? "" : note, extra: detail, expired: expired, meterUsage: window?.share,
+                        pacing: store.claudePacingReading(window), now: now)
             if official && !expired { ClaudePaceReadout(pace: pace, compact: false) }
         }
     }
@@ -263,6 +266,13 @@ struct HomeAllowanceCard: View {
         }
     }
 
+    private func modelReading(_ name: String) -> QuotaReading? {
+        guard let usage = store.account.usage, !usage.fromDesktop, !usage.fromCLI,
+              let account = store.account.chatScope else { return nil }
+        let id = name == "Opus" ? "seven_day_opus" : "seven_day_sonnet"
+        return WebQuotaHistory.readings(usage, account: account).first { $0.window == id }
+    }
+
     private func modelWeek(_ name: String, _ value: OfficialUsage.Window, pace: ClaudeQuotaPace?) -> some View {
         let used = value.percent / 100, reset = value.resetsAt
         let now = Date.now
@@ -278,7 +288,8 @@ struct HomeAllowanceCard: View {
                 VStack(alignment: .trailing, spacing: 3) {
                     RollingNumber(Fmt.quotaPercentage(remaining), value: remaining, counting: Fmt.quotaPercentage)
                         .font(.mono(12, weight: .semibold)).monospacedDigit()
-                    MeterBar(fraction: remaining, color: meterColor(used), height: 3).accessibilityHidden(true)
+                    MeterBar(fraction: remaining, color: meterColor(used), height: 3)
+                        .quotaPaceTick(modelReading(name), remaining: remaining, now: now, details: false)
                 }.frame(width: 72)
                 ClaudePaceReadout(pace: pace, compact: true)
                 Spacer(minLength: 0)

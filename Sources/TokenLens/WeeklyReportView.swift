@@ -32,7 +32,7 @@ struct WeeklyReportSheet: View {
                         .padding(.bottom, 6)
                 }
             } else {
-                ProgressView(tr("正在生成周报…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                LensLoadingStatus(tr("正在生成周报…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if saved {
                 Text(tr("已保存")).font(.mono(10)).foregroundStyle(Palette.accent)
@@ -43,6 +43,8 @@ struct WeeklyReportSheet: View {
         .onChange(of: privacy) { _, _ in saved = false }
         .task(id: store.analysisGeneration) {
             guard report == nil, store.appliedRevision == store.revision else { return }
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在生成周报…"), since: loadStarted) }
             guard let current = await store.weeklyReport(), !Task.isCancelled else { return }
             report = current
         }
@@ -155,7 +157,6 @@ struct WeeklyReportCard: View {
                     let verifiedFee = Fmt.billingMoney(Double(report.directWebCalls) * PriceBook.deepSeekSearchRate, currency: .cny)
                     Text(tr("独立搜索与抓取 · 已核对 \(report.directWebCalls) 次") + (presentation.privacy.amounts ? " · " + verifiedFee : ""))
                 }
-                if report.totals.unpriced > 0 { Text(tr("\(report.totals.unpriced) 条金额待核 · 已知分项已计入")) }
                 Text(tr("生成于 ") + report.generatedAt.formatted(.dateTime.year().month().day().hour().minute())
                      + " · " + TimeZone.current.identifier)
             }.font(.system(size: 9, design: .monospaced)).foregroundStyle(muted)

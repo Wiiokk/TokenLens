@@ -7,6 +7,7 @@ struct CodexQuotaOwner: Sendable, Codable {
     private var session: String?
     private(set) var account: String?
     private var forked = false
+    private(set) var history: CodexHistoryBoundary?
     private var ownSegment = false
     private var openAIProvider = false
     private(set) var lastUsage: Date?
@@ -49,6 +50,7 @@ struct CodexQuotaOwner: Sendable, Codable {
     mutating func header(_ object: [String: Any]) {
         guard !seenHeader else { return }
         seenHeader = true
+        history = CodexHistoryBoundary(header: object, created: nil)
         guard let id = (object["id"] ?? object["session_id"]) as? String, !id.isEmpty else { return }
         session = id
         let other = ((object["source"] as? [String: Any])?["subagent"] as? [String: Any])?["other"] as? String
@@ -254,6 +256,7 @@ actor CodexQuotaTail {
                   let payload = object["payload"] as? [String: Any] else { continue }
             let type = object["type"] as? String
             if type == "session_meta" { owner.header(payload); continue }
+            guard owner.history?.includes(object) != false else { continue }
             if type == "turn_context" { owner.context(payload); continue }
             guard let raw = object["timestamp"] as? String, let date = fractional.date(from: raw) ?? plain.date(from: raw) else { continue }
             if type == "token_usage_record" {

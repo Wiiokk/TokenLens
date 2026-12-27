@@ -26,7 +26,10 @@ struct PetStats: Equatable {
         var amount: String?
 
         var source: String { origin ?? (direct ? "账户直读" : "本机快照") }
-        var title: String { pool.isEmpty ? label : pool + " · " + label }
+        var title: String {
+            let name = localizedLabel(label)
+            return pool.isEmpty ? name : pool + " · " + name
+        }
     }
 
     var loaded = false
@@ -49,11 +52,11 @@ struct PetStats: Equatable {
 
     var composition: [Part] {
         [("新输入", totals.input), ("缓存读取", totals.cacheRead), ("缓存写入", totals.cacheWrite), ("输出", totals.output)]
-            .map { Part(id: $0.0, name: $0.0, tokens: $0.1) }
+            .map { Part(id: $0.0, name: localizedLabel($0.0), tokens: $0.1) }
             .filter { $0.tokens > 0 }
     }
 
-    /// A quota tick or opening the card should not rescan today's requests. Only
+    /// A quota tick or opening this tab should not rescan today's requests. Only
     /// cache aggregates, never the ledger or quota responses. Each PetModel owns
     /// its own cache so a different store cannot reuse these numbers.
     @MainActor final class Cache {
@@ -268,6 +271,32 @@ struct PetStats: Equatable {
     }
 }
 
+struct PetUsageRow: View {
+    let row: PetStats.Part
+    let total: Int
+
+    var body: some View {
+        let share = Double(row.tokens) / Double(max(1, total))
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text(row.name).font(.system(size: 12, weight: .medium))
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    Text(Fmt.tokens(row.tokens)).font(.mono(12, weight: .semibold))
+                    Text(Fmt.percent(share)).font(.mono(11)).foregroundStyle(.secondary)
+                        .frame(minWidth: 42, alignment: .trailing)
+                }
+                .fixedSize()
+            }
+            MeterBar(fraction: share, color: PetInk.accent)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+        .help(row.id + " · " + Fmt.exact(row.tokens) + " Token · " + Fmt.percent(share))
+    }
+}
+
 struct PetStatsView: View {
     let stats: PetStats
     private enum Grouping: String, CaseIterable {
@@ -276,10 +305,7 @@ struct PetStatsView: View {
         case composition = "构成"
     }
     @ViewState private var grouping = Grouping.model
-    private let ink = Color.primary
-    private let muted = Color.secondary
-    private let jade = PetInk.jade
-    private let amber = PetInk.amber
+    @ViewState private var expanded = false
 
     private var parts: [PetStats.Part] {
         switch grouping {
@@ -290,194 +316,134 @@ struct PetStatsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                metric("今日 Token · " + stats.scope.label, Fmt.tokens(stats.total), width: 152, big: true)
-                    .help("今日累计 " + Fmt.exact(stats.total) + " Token，含缓存读写")
-                metric("请求", Fmt.exact(stats.requests), width: 72)
-                metric(
-                    "缓存命中", stats.total > stats.totals.output ? Fmt.percent(stats.totals.hitRate) : "—", width: 88)
-            }
-            HStack(spacing: 2) {
-                ForEach(Grouping.allCases, id: \.self) { item in
-                    Button {
-                        grouping = item
-                    } label: {
-                        Text(item.rawValue).font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 8).frame(height: 23)
-                            .foregroundStyle(grouping == item ? PetInk.card : muted)
-                            .background(grouping == item ? PetInk.accent : .clear, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(grouping == item ? .isSelected : [])
-                }
-                Spacer(minLength: 2)
-                if let n = stats.threadTokens ?? stats.latestTokens {
-                    Text((stats.threadTokens == nil ? "最近请求 " : "当前会话今日 ") + Fmt.tokens(n))
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(muted)
-                        .lineLimit(1).minimumScaleFactor(0.85).help(Fmt.exact(n) + " Token")
-                }
-            }
-            breakdown
+        VStack(alignment: .leading, spacing: 12) {
+            summary
             quota
+            breakdown
         }
-        .font(.system(size: 12)).foregroundStyle(ink)
-        .frame(width: 328, alignment: .leading)
         .privacySensitive()
+        .onChange(of: grouping) { expanded = false }
+        .onChange(of: stats.scope) { expanded = false }
     }
 
-    private func metric(_ label: String, _ value: String, width: CGFloat, big: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.system(size: 11)).foregroundStyle(muted)
-            Text(stats.loaded ? value : "—").monospacedDigit()
-                .font(.system(size: big ? 23 : 18, weight: .semibold, design: .rounded))
-                .foregroundStyle(big ? jade : ink).frame(height: 26, alignment: .leading)
+    private var summary: some View {
+        GlassCard(spacing: 12) {
+            HStack(spacing: 10) {
+                metric(tr("Token 总量"), Fmt.tokens(stats.total), primary: true)
+                    .help(stats.loaded ? tr("\(Fmt.exact(stats.total)) Token，含缓存读写") : tr("正在读取今日用量"))
+                Divider().frame(height: 30)
+                metric(tr("请求"), Fmt.exact(stats.requests))
+                metric(tr("缓存命中"), stats.total > stats.totals.output ? Fmt.percent(stats.totals.hitRate) : "—")
+            }
+            if let n = stats.threadTokens ?? stats.latestTokens {
+                Divider()
+                ReadoutRow(key: stats.threadTokens == nil ? tr("最近请求") : tr("当前会话今日"),
+                           value: Fmt.tokens(n) + " Token", color: PetInk.accent)
+                    .help(Fmt.exact(n) + " Token")
+            }
         }
-        .lineLimit(1).minimumScaleFactor(0.75).frame(width: width, alignment: .leading)
+    }
+
+    private func metric(_ label: String, _ value: String, primary: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(stats.loaded ? value : "—")
+                .font(.mono(primary ? 24 : 19, weight: .semibold))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
+                .frame(height: 29, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var breakdown: some View {
         let rows = parts
-        return Group {
+        return GlassCard(spacing: 12) {
+            CardHeader(title: tr("用量分布"), symbol: "chart.bar.fill") {
+                GlassSegments(tr("用量分组"), selection: $grouping, values: Grouping.allCases, label: { localizedLabel($0.rawValue) })
+                    .controlSize(.small).fixedSize()
+            }
             if rows.isEmpty {
-                Text(stats.loaded ? "今天还没有用量记录" : "正在读取今日用量…")
-                    .foregroundStyle(muted).frame(maxWidth: .infinity)
+                Text(stats.loaded ? tr("今天还没有用量记录") : tr("正在读取今日用量…"))
+                    .font(.callout).foregroundStyle(.secondary)
             } else {
-                VStack(spacing: 5) {
-                    PetStatsPages(rows: rows, size: 3) { row in
-                        let share = Double(row.tokens) / Double(max(1, stats.total))
-                        HStack(spacing: 6) {
-                            Text(row.name).lineLimit(1).minimumScaleFactor(0.86)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            bar(share, color: jade).frame(width: 58)
-                            Text(Fmt.tokens(row.tokens)).fontWeight(.semibold)
-                                .frame(width: 74, alignment: .trailing)
-                        }
-                        .padding(.trailing, 8).frame(height: 21)
-                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-                        .help(row.id + " · " + Fmt.exact(row.tokens) + " Token · " + Fmt.percent(share))
-                    }
-                    .id(grouping)
-                    if rows.count == 1 && grouping != .composition {
-                        HStack(spacing: 0) {
-                            detail("新输入", stats.totals.input)
-                            detail("缓存读写", stats.totals.cacheRead + stats.totals.cacheWrite)
-                            detail("输出", stats.totals.output)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
+                ForEach(rows.prefix(expanded ? rows.count : 5)) { row in
+                    PetUsageRow(row: row, total: stats.total)
+                }
+                if rows.count > 5 {
+                    Button(expanded ? tr("收起") : tr("展开全部 \(rows.count) 项")) { expanded.toggle() }
+                        .buttonStyle(LensActionStyle()).controlSize(.small)
+                } else if rows.count == 1 && grouping != .composition {
+                    Divider()
+                    HStack(spacing: 8) {
+                        detail(tr("新输入"), stats.totals.input)
+                        detail(tr("缓存读写"), stats.totals.cacheRead + stats.totals.cacheWrite)
+                        detail(tr("输出"), stats.totals.output)
                     }
                 }
             }
-        }.frame(height: 72, alignment: rows.isEmpty ? .center : .top)
+        }
     }
 
     private func detail(_ title: String, _ value: Int) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title).foregroundStyle(muted).font(.system(size: 10.5))
-            Text(Fmt.tokens(value)).fontWeight(.medium).monospacedDigit()
-        }.frame(maxWidth: .infinity, alignment: .leading).help(Fmt.exact(value) + " Token")
-    }
-
-    private func bar(_ fraction: Double, color: Color) -> some View {
-        GeometryReader { proxy in
-            Capsule().fill(color.opacity(0.13))
-                .overlay(alignment: .leading) {
-                    Capsule().fill(color).frame(width: proxy.size.width * min(1, max(0, fraction)))
-                }
-        }.frame(height: 5).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).foregroundStyle(.secondary).font(.caption)
+            Text(Fmt.tokens(value)).font(.mono(12, weight: .medium))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).help(Fmt.exact(value) + " Token")
+        .accessibilityElement(children: .combine)
     }
 
     private var quota: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(stats.scope == .vendor(.deepseek) ? "账户余额" : "额度剩余").fontWeight(.semibold)
-                Spacer()
-                if let first = stats.allowances.first {
-                    let same = stats.allowances.allSatisfy {
-                        $0.observed == first.observed && $0.source == first.source
-                    }
-                    let source = same ? first.source : "各窗口独立读数"
-                    let stamp = same ? (first.observed.map { " · " + timestamp($0) } ?? "") : ""
-                    Text(source + stamp).font(.system(size: 10.5)).foregroundStyle(muted)
-                }
-            }
+        let balance = stats.scope == .vendor(.deepseek)
+        return GlassCard(spacing: 12) {
+            CardHeader(title: balance ? tr("账户余额") : tr("额度剩余"),
+                       symbol: balance ? "creditcard" : "gauge.with.dots.needle.33percent")
             if stats.allowances.isEmpty {
-                Text(stats.quotaMessage).foregroundStyle(muted).frame(height: 31)
+                Text(localizedLabel(stats.quotaMessage)).font(.callout).foregroundStyle(.secondary)
             } else {
-                PetStatsPages(rows: stats.allowances, size: 2) { meter in
-                    let color = meter.stale ? muted : ((meter.remaining ?? 100) <= 20 ? amber : jade)
-                    HStack(spacing: 5) {
-                        Text(meter.title).frame(width: 95, alignment: .leading)
-                        if let remaining = meter.remaining {
-                            bar(remaining / 100, color: color)
-                            let prefix = meter.stale ? "上次 " : meter.estimated ? "≈" : ""
-                            Text(prefix + Fmt.quotaPercentage(remaining / 100))
-                                .fontWeight(.semibold).foregroundStyle(color)
-                                .frame(width: meter.stale ? 65 : 52, alignment: .trailing)
-                        } else {
-                            Spacer(minLength: 0)
-                            Text((meter.stale ? "上次 " : "") + (meter.amount ?? "—"))
-                                .fontWeight(.semibold).foregroundStyle(color)
-                        }
-                        if stats.scope != .vendor(.deepseek) {
-                            Text(meter.reset.map { timestamp($0) + (meter.estimatedReset ? " 预计重置" : " 重置") } ?? "未报重置时间")
-                                .font(.system(size: 10.5)).foregroundStyle(muted)
-                                .frame(width: 87, alignment: .trailing)
-                        }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 268), spacing: 20)], spacing: 16) {
+                    ForEach(stats.allowances) { meter in
+                        allowance(meter, balance: balance)
                     }
-                    .padding(.trailing, 6).frame(height: 19)
-                    .lineLimit(1).minimumScaleFactor(0.72).monospacedDigit()
-                    .help(meter.title + " · " + meter.source + (meter.observed.map { " · " + timestamp($0) } ?? ""))
                 }
-                .id(stats.scope)
-                .frame(height: stats.allowances.count == 1 ? 22 : 42)
             }
         }
-        .font(.system(size: 11.5)).padding(.horizontal, 12).padding(.vertical, 10)
-        .frame(width: 328).background(PetInk.soft, in: RoundedRectangle(cornerRadius: 13))
     }
 
-    private func timestamp(_ date: Date) -> String {
-        let style = Date.FormatStyle().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
-        return date.formatted(
-            (Calendar.current.isDateInToday(date) ? style : style.month(.defaultDigits).day())
-                .locale(Locale(identifier: "zh_CN")))
-    }
-}
-
-/// Keep every detail accessible without nesting scroll views in a small floating panel.
-private struct PetStatsPages<Row: Identifiable, Content: View>: View {
-    let rows: [Row]
-    let size: Int
-    @ViewBuilder let content: (Row) -> Content
-    @ViewState private var page = 0
-
-    var body: some View {
-        let count = max(1, (rows.count + size - 1) / size)
-        let index = min(page, count - 1)
-        HStack(spacing: 0) {
-            VStack(spacing: 4) {
-                ForEach(rows.dropFirst(index * size).prefix(size)) { row in content(row) }
-            }.frame(maxWidth: .infinity)
-            if count > 1 {
-                Button {
-                    page = (index + 1) % count
-                } label: {
-                    VStack(spacing: 3) {
-                        Text("\(index+1)/\(count)").monospacedDigit()
-                        Image(systemName: "chevron.down")
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(minWidth: 28, minHeight: 38)
-                    .foregroundStyle(PetInk.accent)
-                    .background(PetInk.jade.opacity(0.11), in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .help(index + 1 < count ? "下一页" : "回到第一页")
-                .accessibilityLabel("第 \(index+1) 页，共 \(count) 页，点按翻页")
+    private func allowance(_ meter: PetStats.Allowance, balance: Bool) -> some View {
+        let color: Color = meter.stale ? .secondary : ((meter.remaining ?? 100) <= 20 ? PetInk.amber : PetInk.accent)
+        let source = localizedLabel(meter.source) + (meter.observed.map { " · " + Fmt.quotaResetText($0) } ?? "")
+        let prefix = meter.estimated ? "≈" : ""
+        let value = meter.remaining.map { Fmt.quotaPercentage($0 / 100) } ?? meter.amount ?? "—"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(meter.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                Spacer(minLength: 0)
+                Text(meter.stale ? tr("上次 \(value)") : prefix + value).font(.mono(17, weight: .semibold))
+                    .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             }
+            if let remaining = meter.remaining {
+                MeterBar(fraction: remaining / 100, color: color, height: 5).accessibilityHidden(true)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(source).fixedSize()
+                    Spacer(minLength: 0)
+                    if !balance { resetText(meter).fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(source)
+                    if !balance { resetText(meter) }
+                }
+            }
+            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func resetText(_ meter: PetStats.Allowance) -> Text {
+        guard let reset = meter.reset else { return Text(tr("未报重置时间")) }
+        return Text((meter.estimatedReset ? tr("预计重置 ") : tr("重置 ")) + Fmt.quotaResetText(reset))
     }
 }

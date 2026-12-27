@@ -9,6 +9,8 @@ struct CodexQuotaOutlook: View {
     var expanded = false
     var explainsForecast = true
     var menu = false
+    var hudCountdown: Bool?
+    var hudFaceTitle: String?
     @Environment(\.locale) private var locale
     @Environment(\.dashboardColumns) private var columns
     @Environment(UsageStore.self) private var store
@@ -25,7 +27,7 @@ struct CodexQuotaOutlook: View {
         let estimate: Double?
         let boost: Bool
         let estimateDigits: Int?
-        let state: String
+        let state: AppDiagnostics.WeeklyState
         let direct: Bool
         let observed: Date
         let reset: Date?
@@ -90,8 +92,9 @@ struct CodexQuotaOutlook: View {
                 let label = message.text
                 let deadline = [estimate?.validUntil, reading.bridgeDeadline,
                                 message.deadline].compactMap { $0 }.filter { $0 > asOf }.min()
-                let state = next.pending != nil ? "checking_log" : input.observed < visible.observed ? "older_log" :
-                    reading.bridged ? "last_estimate" : estimate != nil ? "estimated" : label
+                let state: AppDiagnostics.WeeklyState = next.pending != nil ? .checking :
+                    input.observed < visible.observed ? .older : reading.bridged ? .bridged :
+                    estimate != nil ? .estimated : .reason(forecast, at: clock, computing: computing, syncing: syncing)
                 let places = estimate.map {
                     QuotaNumberPlaces(measured: visible.window.remainingPercent, estimate: $0, locale: locale, boosted: highPrecision)
                 }
@@ -102,44 +105,57 @@ struct CodexQuotaOutlook: View {
                 let inline = summary && !menu && report.snapshot.windows.count == 1 && columns?.inlineContext == true
                 let scope = ReadoutScope(root: visible.root, account: visible.account, pool: visible.pool,
                                          window: visible.window.id, minutes: visible.window.minutes, resetAnchor: next.resetAnchor)
-                QuotaWindowLayout(inline: inline, compact: compact) {
-                    CodexQuotaGauge(window: visible.window, now: clock, measuredAt: visible.observed, estimate: estimate,
-                                    showsCalibration: report.supportsCodexWork && visible.window.minutes == 10_080,
-                                    boostEnabled: store.boost.enabled, showsHundredths: highPrecision,
-                                    calibrationLabel: label,
-                                    compact: compact, showDetails: expanded)
-                        .id(scope)
-                } context: {
-                    // Reuse the LIVE expiry boundary so an open, idle panel loses its
-                    // scenario on time without polling the account or the ledger.
-                    TimelineView(.explicit(forecast.refreshDates(at: clock, paceWindow: paceWindow))) { _ in
-                        let clock = max(asOf, Date.now)
-                        let projection = reading.projection(for: visible, at: clock, paceWindow: paceWindow)
-                        if summary {
-                            let evidence = WeeklyReadingSummary(window: visible.window, now: clock,
-                                                                estimate: estimate, calibration: label)
-                            WeeklyReadingContext(summary: evidence, reset: reset, inline: inline, boosted: boosted,
-                                hasOutlook: projection.hasContent && (projection.outcome != .exhausted || !inline)) {
-                                content(projection, at: clock)
+                Group {
+                    if let hudFaceTitle {
+                        let value = places ?? QuotaNumberPlaces(measured: visible.window.remainingPercent, estimate: nil, locale: locale)
+                        HUDQuotaFace(title: hudFaceTitle, label: value.label, percent: value.displayedValue,
+                                     reset: reset, countdown: hudCountdown ?? true,
+                                     icon: highPrecision ? "bolt.fill" : "gauge.with.dots.needle.50percent")
+                    } else {
+                        QuotaWindowLayout(inline: inline, compact: compact) {
+                            CodexQuotaGauge(window: visible.window, now: clock, measuredAt: visible.observed, estimate: estimate,
+                                            showsCalibration: report.supportsCodexWork && visible.window.minutes == 10_080,
+                                            boostEnabled: store.boost.enabled, showsHundredths: highPrecision,
+                                            calibrationLabel: label,
+                                            compact: compact, showDetails: expanded,
+                                            pacing: visible.pacingReading(anchor: next.resetAnchor), hudCountdown: hudCountdown)
+                                .id(scope)
+                        } context: {
+                            // Reuse the LIVE expiry boundary so an open, idle panel loses its
+                            // scenario on time without polling the account or the ledger.
+                            TimelineView(.explicit(forecast.refreshDates(at: clock, paceWindow: paceWindow))) { _ in
+                                let clock = max(asOf, Date.now)
+                                let projection = reading.projection(for: visible, at: clock, paceWindow: paceWindow)
+                                if summary {
+                                    let evidence = WeeklyReadingSummary(window: visible.window, now: clock,
+                                                                        estimate: estimate, calibration: label)
+                                    WeeklyReadingContext(summary: evidence, reset: reset, inline: inline, boosted: boosted,
+                                        hasOutlook: projection.hasContent && (projection.outcome != .exhausted || !inline)) {
+                                        content(projection, at: clock)
+                                    }
+                                } else if projection.hasContent {
+                                    content(projection, at: clock)
+                                } else if hudCountdown == nil && !expanded && report.snapshot.windows.count > 1 {
+                                    QuotaResetCaption(reset: reset)
+                                }
                             }
-                        } else if projection.hasContent {
-                            content(projection, at: clock)
-                        } else if !expanded && report.snapshot.windows.count > 1 {
-                            QuotaResetCaption(reset: reset)
-                        }
-                    }
-                    .id(scope)
-                    .id(paceWindow)
-                    if expanded {
-                        if let pending = next.pending {
-                            Text(tr("最新日志剩余 ") + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + tr(" · 正在核对并发回报"))
-                                .font(.mono(10.5)).foregroundStyle(.secondary)
-                        } else if let extra = forecast.unattributedUsage {
-                            Text(tr("约 \(extra.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(1)))) 个百分点无法与本机请求对应，已暂停估算。"))
-                                .font(.mono(10.5)).foregroundStyle(.secondary)
-                        } else if let fit = forecast.estimate {
-                            Text(calibrationDetail(fit))
-                                .font(.mono(10.5)).foregroundStyle(.secondary)
+                            .id(scope)
+                            .id(paceWindow)
+                            if expanded {
+                                if let pending = next.pending {
+                                    Text(tr("最新日志剩余 ") + Fmt.percent(pending.reading.window.remainingPercent / 100, digits: 0) + tr(" · 正在核对并发回报"))
+                                        .font(.mono(10.5)).foregroundStyle(.secondary)
+                                } else if let extra = forecast.unattributedUsage {
+                                    let amount = extra.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(1)))
+                                    Text(estimate?.usesHistoricalRate == true
+                                         ? tr("约 \(amount) 个百分点来自未核对的消耗。暂用上周期初估，不预测用尽时间。")
+                                         : tr("约 \(amount) 个百分点无法与本机请求对应，已暂停估算。"))
+                                        .font(.mono(10.5)).foregroundStyle(.secondary)
+                                } else if let fit = forecast.estimate {
+                                    Text(calibrationDetail(fit))
+                                        .font(.mono(10.5)).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
                 }
@@ -154,7 +170,7 @@ struct CodexQuotaOutlook: View {
                 .onChange(of: presented, initial: true) {
                     if visible.isAccountWeekly, !store.isDemo {
                         store.diagnostics?.weekly(measured: presented.measured, estimate: presented.estimate,
-                                                  state: presented.state, direct: presented.direct, observed: presented.observed,
+                                                  state: presented.state.rawValue, direct: presented.direct, observed: presented.observed,
                                                   reset: presented.reset, surface: menu ? "menu" : "dashboard", boost: presented.boost,
                                                   estimateDigits: presented.estimateDigits)
                     }
@@ -249,7 +265,7 @@ struct CodexQuotaOutlook: View {
         }
         return VStack(alignment: .leading, spacing: 3) {
             QuotaPaceLine(comparison: projection.comparison, scenario: scenario, now: now, basis: basis,
-                          horizons: projection.horizons,
+                          horizons: projection.horizons, detailHorizons: projection.detailHorizons,
                           placement: .codex(window, among: report.snapshot.windows, at: now))
             if expanded && explainsForecast {
                 Text(basis + (allowance.map { " · " + $0 } ?? ""))
@@ -452,9 +468,13 @@ struct CodexOutlookPreparation {
 extension CodexQuotaForecast {
     func refreshDates(at now: Date, paceWindow: QuotaPaceWindow) -> [Date] {
         let dates = StatusDot.refreshDates(last: lastActivity, presentedAt: now)
-        guard paceWindow != .long, let expiry = dates.last else { return dates }
+        guard let expiry = dates.last else { return dates }
         let samples = paceWindow == .automatic ? [shortComparison, horizons.short, horizons.long] : [shortComparison]
-        let changes = samples.compactMap { $0?.validUntil }.filter { $0 > now && $0 < expiry }
+        var deadlines = paceWindow == .long ? [] : samples.compactMap { $0?.validUntil }
+        if let limit = weeklyPace?.validUntil { deadlines.append(limit) }
+        if paceWindow == .long, pointsPerSecond == nil, shortComparison?.recentRateIsReliable == true,
+           let limit = shortComparison?.validUntil { deadlines.append(limit) }
+        let changes = deadlines.filter { $0 > now && $0 < expiry }
         return changes.isEmpty ? dates : Set(dates + changes).sorted()
     }
 

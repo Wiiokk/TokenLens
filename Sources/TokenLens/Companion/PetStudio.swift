@@ -46,19 +46,19 @@ struct PetCue: Identifiable, Equatable {
     static func scenario(_ s: PetScenario) -> Self {
         let id = s.rawValue
         switch s {
-        case .pounce: return Self(id, "pounce", "抓鼠标", "让我抱一下小箭头！", "cursorarrow.motionlines", 2.5)
-        case .thinking: return Self(id, "think", "GPT 思考", "让我想想看……", "lightbulb.fill", 6.6)
-        case .working: return Self(id, "memo", "执行任务", "正在敲键盘，马上好", "keyboard.fill", 5.4)
-        case .done: return Self(id, "bonus8-2", "任务完成", "这轮忙完啦！", "checkmark.seal.fill", 4.05)
-        case .input: return Self(id, "ask", "等待输入", "有个问题想问你", "questionmark.bubble.fill", 7.5, alert: true)
-        case .authorization: return Self(id, "permit", "等待授权", "有一步需要你授权", "lock.shield.fill", 8.4, alert: true)
+        case .pounce: return Self(id, "pounce", tr("抓鼠标"), tr("哎嘿，逮到啦！"), "cursorarrow.motionlines", 2.5)
+        case .thinking: return Self(id, "think", tr("GPT 思考"), tr("唔……再给我一小会儿。"), "lightbulb.fill", 6.6)
+        case .working: return Self(id, "memo", tr("执行任务"), tr("哒哒哒，爪子要冒烟啦。"), "keyboard.fill", 5.4)
+        case .done: return Self(id, "bonus8-2", tr("任务完成"), tr("这轮收好啦，击掌！"), "checkmark.seal.fill", 4.05)
+        case .input: return Self(id, "ask", tr("等待输入"), tr("有个问题，想听你说。"), "questionmark.bubble.fill", 7.5, alert: true)
+        case .authorization: return Self(id, "permit", tr("等待授权"), tr("有一步，得等你来授权。"), "lock.shield.fill", 8.4, alert: true)
         case .multi:
-            return Self(id, "waiting", "多条待回应", "2 个会话等你回应", "bubble.left.and.bubble.right.fill", 7.8, alert: true)
+            return Self(id, "waiting", tr("多条待回应"), tr("\(2) 个会话等你回应"), "bubble.left.and.bubble.right.fill", 7.8, alert: true)
         case .quota:
-            return Self(id, "quota", "额度不足", "可用额度还剩 5%", "gauge.with.dots.needle.0percent", 7.8, alert: true)
-        case .budget: return Self(id, "bonus3-2", "用量提醒", "到今天的用量提醒线啦", "chart.bar.fill", 6.6, alert: true)
+            return Self(id, "quota", tr("额度不足"), tr("可用额度还剩 5%"), "gauge.with.dots.needle.0percent", 7.8, alert: true)
+        case .budget: return Self(id, "bonus3-2", tr("用量提醒"), tr("今天的用量到约好的刻度啦。"), "chart.bar.fill", 6.6, alert: true)
         case .failed:
-            return Self(id, "failed", "任务失败", "刚才那一步没成功", "exclamationmark.triangle.fill", 6.39, alert: true)
+            return Self(id, "failed", tr("任务失败"), tr("这步没走通……我陪你再看看。"), "exclamationmark.triangle.fill", 6.39, alert: true)
         }
     }
 
@@ -88,9 +88,9 @@ struct PetCue: Identifiable, Equatable {
         let message: String
         switch appetite {
         case .regular: message = food.response
-        case .favorite: message = "你怎么知道我想吃" + food.label + "！"
-        case .another: message = "再来一小口就好～"
-        case .full: message = "吃饱啦，剩下的给你留着。"
+        case .favorite: message = tr("哇！你怎么知道我在想\(food.label)！")
+        case .another: message = tr("真的最后一口，拉钩！")
+        case .full: message = tr("呜，尾巴都要撑圆了……")
         }
         return Self(
             "snack-" + food.id + appetite.rawValue, food.id, "投喂" + food.label, message, "heart.fill", span)
@@ -196,29 +196,19 @@ final class PetDebug: ObservableObject {
     }
 }
 
-private enum StudioInk {
-    static let text = Color.primary
-    static let muted = Color.secondary
-    static let green = PetInk.accent
-    static let mint = PetInk.soft
-    static let gold = PetInk.amber
-    static let coral = PetInk.coral
-    static let paper = PetInk.paper
-}
-
+/// Use one glass surface per column. A separate effect per thumbnail would
+/// make scrolling a large collection unnecessarily expensive.
 private struct StudioButton: ButtonStyle {
-    var active = false
-    var radius: CGFloat = 14
+    var active: Bool
 
-    func makeBody(configuration c: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        c.label
-            .background(active ? StudioInk.mint : PetInk.card, in: shape)
-            .overlay(
-                shape.stroke(active ? StudioInk.green : StudioInk.text.opacity(0.10), lineWidth: active ? 1.45 : 1)
-            )
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        configuration.label
             .contentShape(shape)
-            .opacity(c.isPressed ? 0.65 : 1)
+            .background(active ? PetInk.soft : PetInk.card, in: shape)
+            .overlay(shape.strokeBorder(active ? PetInk.accent : Color.primary.opacity(0.07)))
+            .opacity(configuration.isPressed ? 0.68 : 1)
+            .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -245,107 +235,80 @@ struct PetStudio: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            StudioMonitor(m: m, debug: debug)
-                .frame(width: 288)
-                .background(PetInk.portrait)
-            VStack(alignment: .leading, spacing: 22) {
-                GlassSegments("动作预览", selection: $tab, values: StudioTab.allCases) { item in
-                    item == .motions ? item.rawValue + "  \(m.atlas.items.count)" : item.rawValue
-                }.controlSize(.large)
-                Group {
+        GeometryReader { area in
+            HStack(alignment: .top, spacing: 12) {
+                StudioMonitor(m: m, debug: debug)
+                    .frame(width: min(292, max(226, area.size.width * 0.32)))
+                GlassCard(spacing: 12) {
+                    GlassSegments("动作预览", selection: $tab, values: StudioTab.allCases) { $0.rawValue }
+                        .frame(maxWidth: .infinity)
                     switch tab {
                     case .events: events
                     case .motions: motions
                     case .daily: daily
                     case .theater: theater
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                Label("预览会暂时显示小绫，不会发送消息、授予权限或写入用量记录。", systemImage: "checkmark.shield")
-                    .font(.caption).foregroundStyle(StudioInk.muted)
-            }.padding(.horizontal, 26).padding(.top, 34).padding(.bottom, 20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(StudioInk.paper)
-        }
-        .frame(width: 900, height: 640)
-        .foregroundStyle(StudioInk.text)
-        .tint(StudioInk.green)
-        .environment(m.store.settings)
-        .environment(m.store)
-        .preferredColorScheme(m.store.settings.theme.scheme)
-    }
-
-    private func heading(_ title: String) -> some View {
-        Text(title).font(.system(size: 17, weight: .bold))
-    }
-
-    private func sequence(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: "play.fill")
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 10).frame(height: 26)
-                .foregroundStyle(StudioInk.green)
-                .background(StudioInk.mint, in: Capsule())
-                .contentShape(Capsule())
-        }.buttonStyle(.plain)
-    }
-
-    private var events: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                debug.play(.scenario(.pounce))
-            } label: {
-                HStack(spacing: 14) {
-                    Image(systemName: "cursorarrow.motionlines").font(.title2)
-                        .foregroundStyle(StudioInk.green).frame(width: 42, height: 42)
-                        .background(StudioInk.mint, in: Circle())
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("扑向指针").font(.headline)
-                        Text("用虚拟箭头预览小绫的扑跳，鼠标可以照常使用。")
-                            .font(.callout).foregroundStyle(StudioInk.muted)
-                    }
-                    Spacer()
-                    Image(systemName: "play.fill").foregroundStyle(StudioInk.green)
-                }.padding(16)
-            }.buttonStyle(StudioButton(active: debug.current?.id == "pounce"))
-            HStack {
-                heading("ChatGPT 与用量")
-                Spacer()
-                sequence("连播一次任务") {
-                    debug.play(PetScenario.workday.map(PetCue.scenario))
-                }
-            }.padding(.top, 25).padding(.bottom, 12)
-            LazyVGrid(columns: columns(3, gap: 10), spacing: 10) {
-                ForEach(PetScenario.allCases.filter { $0 != .pounce }, id: \.self) { s in
-                    scenarioButton(s)
                 }
             }
         }
+        .tint(PetInk.accent)
     }
 
-    private func scenarioButton(_ s: PetScenario) -> some View {
-        let cue = PetCue.scenario(s)
-        let warning = s == .quota || s == .budget || s == .failed
-        let color = warning ? StudioInk.coral : cue.isAlert ? StudioInk.gold : StudioInk.green
+    private func sequence(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: "play.fill") }
+            .buttonStyle(LensActionStyle()).controlSize(.small).fixedSize()
+    }
+
+    private var events: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    debug.play(.scenario(.pounce))
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "cursorarrow.motionlines").font(.title2)
+                            .foregroundStyle(PetInk.accent).frame(width: 34, height: 34)
+                            .background(PetInk.soft, in: Circle())
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("扑向指针").font(.headline)
+                            Text("使用虚拟指针，不影响鼠标操作。")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "play.fill").foregroundStyle(PetInk.accent)
+                    }.padding(12)
+                }.buttonStyle(StudioButton(active: debug.current?.id == "pounce"))
+                CardHeader(title: "任务与用量", symbol: "waveform.path.ecg") {
+                    sequence("连播一次任务") {
+                        debug.play(PetScenario.workday.map(PetCue.scenario))
+                    }
+                }
+                LazyVGrid(columns: [.init(.adaptive(minimum: 148), spacing: 8)], spacing: 8) {
+                    ForEach(PetScenario.allCases.filter { $0 != .pounce }, id: \.self) { scenario in
+                        scenarioButton(scenario)
+                    }
+                }
+            }.padding(1)
+        }.scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func scenarioButton(_ scenario: PetScenario) -> some View {
+        let cue = PetCue.scenario(scenario)
+        let warning = scenario == .quota || scenario == .budget || scenario == .failed
+        let color = warning ? PetInk.coral : cue.isAlert ? PetInk.amber : PetInk.accent
         return Button {
             debug.play(cue)
         } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 9) {
-                    Image(systemName: cue.symbol).font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(color).frame(width: 28, height: 28)
-                        .background(color.opacity(0.09), in: Circle())
-                    Text(cue.title).font(.system(size: 14, weight: .semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    Image(systemName: cue.symbol).font(.headline).foregroundStyle(color)
+                        .frame(width: 24, height: 24).background(color.opacity(0.10), in: Circle())
+                    Text(cue.title).font(.headline)
                 }
-                Text(cue.message).font(.system(size: 12)).foregroundStyle(StudioInk.muted)
-                    .lineLimit(1).minimumScaleFactor(0.8)
-            }.padding(.horizontal, 15)
-                .frame(maxWidth: .infinity, alignment: .leading).frame(height: 81)
+                Text(cue.message).font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.86)
+            }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
         }.buttonStyle(StudioButton(active: debug.current?.id == cue.id))
-    }
-
-    private func columns(_ count: Int, gap: CGFloat = 8) -> [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: gap), count: count)
     }
 
     private var actions: [PetDance] {
@@ -360,26 +323,25 @@ struct PetStudio: View {
     private var motions: some View {
         let choices = actions
         let groups = ["全部", "喜欢"] + Set(m.atlas.items.map(\.group)).sorted()
-        return VStack(spacing: 14) {
-            HStack(spacing: 10) {
+        return VStack(spacing: 12) {
+            HStack(spacing: 8) {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("搜索动作", text: $query).textFieldStyle(.plain)
                     if !query.isEmpty {
                         Button {
                             query = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain).help("清空搜索")
+                        }.buttonStyle(.plain).foregroundStyle(.secondary).help("清空搜索")
                     }
-                }.foregroundStyle(StudioInk.muted).padding(.horizontal, 10).frame(height: 31)
-                    .background(StudioInk.text.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                }.padding(.horizontal, 9).frame(height: 27)
+                    .background(Color.primary.opacity(0.055), in: Capsule())
                 Picker("分类", selection: $category) {
                     ForEach(groups, id: \.self) { group in Text(group).tag(group) }
-                }.labelsHidden().frame(width: 100)
-                sequence("连播 \(choices.count) 组") { debug.play(choices.map(PetCue.action)) }.disabled(
-                    choices.isEmpty)
+                }.labelsHidden().frame(width: 82)
+                sequence("连播 \(choices.count) 组") { debug.play(choices.map(PetCue.action)) }
+                    .disabled(choices.isEmpty)
             }
             if choices.isEmpty {
                 ContentUnavailableView(
@@ -387,12 +349,12 @@ struct PetStudio: View {
                     description: Text("换个分类或清空关键词再试试。"))
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns(5), spacing: 9) {
+                    LazyVGrid(columns: [.init(.adaptive(minimum: 86), spacing: 8)], spacing: 8) {
                         ForEach(choices) { dance in
                             thumbnail(.action(dance), name: dance.name)
                         }
                     }.padding(1)
-                }.id([query, category])
+                }.scrollBounceBehavior(.basedOnSize).id([query, category])
             }
         }
     }
@@ -401,96 +363,96 @@ struct PetStudio: View {
         Button {
             debug.play(cue)
         } label: {
-            VStack(spacing: 3) {
-                Image(nsImage: m.atlas.thumbnail(cue.key)).resizable().scaledToFit().frame(height: height)
-                Text(name).font(.system(size: 12, weight: .medium)).lineLimit(1)
-            }.padding(.vertical, 7).frame(maxWidth: .infinity)
+            VStack(spacing: 4) {
+                Image(nsImage: m.atlas.thumbnail(cue.key)).resizable().scaledToFit()
+                    .frame(width: height, height: height).accessibilityHidden(true)
+                Text(name).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
+            }.padding(.vertical, 8).frame(maxWidth: .infinity)
         }.buttonStyle(StudioButton(active: debug.current?.id == cue.id))
     }
 
     private var daily: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            heading("触碰和陪伴")
-            LazyVGrid(columns: columns(5), spacing: 8) {
-                ForEach(PetCue.daily) { cue in
-                    Button {
-                        debug.play(cue)
-                    } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: cue.symbol).font(.system(size: 15)).foregroundStyle(StudioInk.green)
-                                .frame(height: 18)
-                            Text(cue.title).font(.system(size: 12, weight: .medium))
-                        }.frame(maxWidth: .infinity).frame(height: 56)
-                    }.buttonStyle(StudioButton(active: debug.current?.id == cue.id, radius: 12))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                CardHeader(title: "互动", symbol: "hand.tap")
+                LazyVGrid(columns: [.init(.adaptive(minimum: 78), spacing: 8)], spacing: 8) {
+                    ForEach(PetCue.daily) { cue in
+                        Button {
+                            debug.play(cue)
+                        } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: cue.symbol).font(.title3).foregroundStyle(PetInk.accent)
+                                    .frame(height: 18)
+                                Text(cue.title).font(.callout.weight(.medium))
+                            }.frame(maxWidth: .infinity).frame(height: 56)
+                        }.buttonStyle(StudioButton(active: debug.current?.id == cue.id))
+                    }
                 }
-            }
-            HStack {
-                heading("尝一口")
-                Spacer()
-                Picker("投喂反应", selection: $appetite) {
-                    ForEach(PetCue.Appetite.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 269)
-            }.padding(.top, 6)
-            HStack(spacing: 8) {
-                ForEach(PetSnack.pantry) { food in
-                    thumbnail(.treat(food, when: appetite), name: food.label, height: 55)
+                CardHeader(title: "投喂", symbol: "fork.knife") {
+                    GlassSegments("投喂反应", selection: $appetite, values: PetCue.Appetite.allCases) { $0.rawValue }
+                        .controlSize(.small).frame(maxWidth: 240)
                 }
-            }
-            HStack {
-                heading("16 向追视")
-                Spacer()
-                sequence("看一圈") {
-                    debug.play((0..<16).map { .look($0, duration: 0.45) })
+                LazyVGrid(columns: [.init(.adaptive(minimum: 79), spacing: 8)], spacing: 8) {
+                    ForEach(PetSnack.pantry) { food in
+                        thumbnail(.treat(food, when: appetite), name: food.label, height: 55)
+                    }
                 }
-            }.padding(.top, 6)
-            LazyVGrid(columns: columns(8), spacing: 8) {
-                ForEach(0..<16, id: \.self) { n in
-                    Button {
-                        debug.play(.look(n))
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold))
-                                .rotationEffect(.degrees(Double(n) * 22.5)).foregroundStyle(StudioInk.green)
-                            Text(PetCue.directions[n]).font(.system(size: 11.5))
-                        }.frame(maxWidth: .infinity).frame(height: 53)
-                    }.buttonStyle(StudioButton(active: debug.current?.gaze == n, radius: 11))
+                CardHeader(title: "16 向追视", symbol: "eye") {
+                    sequence("看一圈") { debug.play((0..<16).map { .look($0, duration: 0.45) }) }
                 }
+                ViewThatFits(in: .horizontal) {
+                    directions(columns: 8).frame(minWidth: 8 * 54 + 7 * 8)
+                    directions(columns: 4)
+                }
+            }.padding(1)
+        }.scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func directions(columns: Int) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+            ForEach(0..<16, id: \.self) { n in
+                Button {
+                    debug.play(.look(n))
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "arrow.up").font(.headline)
+                            .rotationEffect(.degrees(Double(n) * 22.5)).foregroundStyle(PetInk.accent)
+                        Text(PetCue.directions[n]).font(.caption)
+                    }.frame(maxWidth: .infinity).frame(height: 53)
+                }.buttonStyle(StudioButton(active: debug.current?.gaze == n))
             }
         }
     }
 
     private var theater: some View {
         VStack(spacing: 12) {
-            HStack {
-                heading("剧场连播")
-                Spacer()
+            CardHeader(title: "剧场连播", symbol: "theatermasks") {
                 sequence("全部演出") {
                     debug.play(PetStory.all.flatMap { PetCue.story($0, atlas: m.atlas) })
                 }
             }
             ScrollView {
-                LazyVGrid(columns: columns(2, gap: 10), spacing: 10) {
+                LazyVGrid(columns: [.init(.adaptive(minimum: 202), spacing: 8)], spacing: 8) {
                     ForEach(PetStory.all) { story in
                         Button {
                             debug.play(PetCue.story(story, atlas: m.atlas))
                         } label: {
-                            HStack(spacing: 11) {
+                            HStack(spacing: 10) {
                                 Image(nsImage: m.atlas.thumbnail(story.keys.first ?? "idle"))
-                                    .resizable().scaledToFit().frame(width: 60, height: 74)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(story.title).font(.system(size: 15, weight: .bold))
-                                    Text(story.words.first ?? "").font(.system(size: 12)).foregroundStyle(
-                                        StudioInk.muted
-                                    ).lineLimit(1)
+                                    .resizable().scaledToFit().frame(width: 56, height: 70).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(story.title).font(.headline)
+                                    Text(story.words.first ?? "").font(.callout).foregroundStyle(.secondary)
+                                        .lineLimit(2)
                                     Label("\(story.keys.count) 幕", systemImage: "play.fill")
-                                        .font(.system(size: 11, weight: .medium)).foregroundStyle(StudioInk.green)
+                                        .font(.caption).foregroundStyle(PetInk.accent)
                                 }
                                 Spacer(minLength: 0)
-                            }.padding(.horizontal, 12).frame(maxWidth: .infinity).frame(height: 99)
+                            }.padding(.horizontal, 10).frame(maxWidth: .infinity).frame(height: 96)
                         }.buttonStyle(StudioButton(active: debug.current?.title == story.title))
                     }
                 }.padding(1)
-            }
+            }.scrollBounceBehavior(.basedOnSize)
         }
     }
 }
@@ -501,73 +463,81 @@ private struct StudioMonitor: View {
     private var cue: PetCue? { debug.current }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Text("动作预览").font(.system(size: 20, weight: .bold))
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle().frame(width: 6, height: 6)
-                    Text(cue == nil ? "就绪" : "播放中")
-                        .font(.system(size: 12, weight: .semibold))
-                }.padding(.horizontal, 10).frame(height: 26).background(PetInk.card.opacity(0.75), in: Capsule())
-                    .foregroundStyle(StudioInk.green)
-            }
-            Spacer(minLength: 6)
-            ZStack {
-                Circle().fill(PetInk.card.opacity(0.45)).frame(width: 218)
-                Circle().stroke(PetInk.card.opacity(0.85), lineWidth: 1.3).frame(width: 236)
-                Image(systemName: "sparkle").foregroundStyle(StudioInk.gold).font(.system(size: 18)).offset(
-                    x: 93, y: -76)
-                Image(systemName: "sparkle").foregroundStyle(.white).font(.system(size: 24)).offset(x: -108, y: 51)
-                Ellipse().fill(StudioInk.green.opacity(0.12)).frame(width: 120, height: 10).blur(radius: 3).offset(
-                    y: 113)
-                PetStudioPreview(m: m).frame(width: 224, height: 270).offset(y: -18)
-            }.frame(height: 270)
-            Text(cue?.title ?? m.atlas[m.playing].name)
-                .font(.system(size: 20, weight: .bold)).lineLimit(1)
-            Text(cue?.message ?? "选择右侧任意情境或动作，立即预览。")
-                .font(.system(size: 12.5)).foregroundStyle(StudioInk.muted)
-                .multilineTextAlignment(.center).frame(height: 40)
-            progress
-            Spacer(minLength: 10)
-            VStack(spacing: 14) {
-                HStack(spacing: 10) {
-                    Text("速度").font(.system(size: 13, weight: .medium))
-                    Slider(value: $debug.speed, in: 0.5...1.5, step: 0.25)
-                        .disabled(cue?.pointer == true)
-                        .accessibilityLabel("预览速度")
-                    Button {
-                        debug.speed = 1
-                    } label: {
-                        Text(String(format: "%g×", debug.rate)).font(.system(size: 12, weight: .semibold))
-                            .monospacedDigit().frame(width: 48, height: 24)
-                            .foregroundStyle(StudioInk.green).background(PetInk.card.opacity(0.7), in: Capsule())
-                    }.buttonStyle(.plain).disabled(cue?.pointer == true).help("恢复原速")
-                }
-                HStack {
-                    if cue?.pointer == true {
-                        Text("扑跳按原速播放")
-                            .foregroundStyle(StudioInk.muted).font(.caption)
+        GeometryReader { area in
+            // Keep the AppKit canvas in its original coordinate space so the
+            // virtual pointer stays aligned with the character at every size.
+            let compact = area.size.height < 520
+            let canvasHeight = max(150, area.size.height - (compact ? 270 : 300))
+            let scale = max(0, min(1, canvasHeight / 270, (area.size.width - 28) / 224))
+            ScrollView {
+                VStack(spacing: compact ? 6 : 10) {
+                    CardHeader(title: "预览", symbol: "play.rectangle") {
+                        Text(cue == nil ? "就绪" : "播放中")
+                            .font(.caption.weight(.semibold)).foregroundStyle(PetInk.accent)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(PetInk.soft, in: Capsule())
                     }
                     Spacer(minLength: 0)
-                    Toggle("循环播放", isOn: $debug.loop)
-                        .toggleStyle(.switch).controlSize(.small)
+                    ZStack {
+                        Circle().fill(PetInk.soft).frame(width: 206, height: 206)
+                        PetStudioPreview(m: m).frame(width: 224, height: 270).offset(y: -12)
+                    }
+                    .scaleEffect(scale)
+                    .frame(width: 224 * scale, height: 270 * scale)
+                    .accessibilityHidden(true)
+                    VStack(spacing: 4) {
+                        Text(cue?.title ?? m.atlas[m.playing].name).font(.title3.weight(.semibold))
+                        Text(cue?.message ?? "选择动作开始预览")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
+                    }
+                    Spacer(minLength: 0)
+                    progress
+                    Divider()
+                    controls
+                }.padding(14).frame(maxWidth: .infinity, minHeight: area.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .lensSurface(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Text("速度").font(.callout)
+                Slider(value: $debug.speed, in: 0.5...1.5, step: 0.25)
+                    .disabled(cue?.pointer == true)
+                    .accessibilityLabel("预览速度")
+                Button {
+                    debug.speed = 1
+                } label: {
+                    Text(String(format: "%g×", debug.rate)).font(.mono(11, weight: .semibold))
+                        .foregroundStyle(PetInk.accent).frame(width: 40, height: 22)
+                        .background(PetInk.soft, in: Capsule())
+                }.buttonStyle(.plain).disabled(cue?.pointer == true).help("恢复原速")
+            }
+            HStack(spacing: 6) {
+                if cue?.pointer == true {
+                    Text("扑跳按原速播放").font(.caption).foregroundStyle(.secondary)
                 }
-            }.padding(14).lensSurface(in: RoundedRectangle(cornerRadius: 16))
-            HStack(spacing: 9) {
+                Spacer(minLength: 0)
+                Toggle("循环播放", isOn: $debug.loop)
+                    .toggleStyle(.switch).controlSize(.small)
+            }
+            HStack(spacing: 8) {
                 Button {
                     debug.replay()
                 } label: {
                     Label("重播", systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
-                }.buttonStyle(LingButton()).disabled(!debug.canReplay)
+                }.disabled(!debug.canReplay)
                 Button {
                     debug.stop()
                 } label: {
                     Text("恢复自动").frame(maxWidth: .infinity)
-                }.buttonStyle(LingButton(primary: true)).disabled(cue == nil)
-            }.padding(.top, 16)
-        }.padding(.horizontal, 22).padding(.top, 38).padding(.bottom, 24)
-            .frame(maxHeight: .infinity)
+                }.disabled(cue == nil)
+            }.buttonStyle(LensActionStyle())
+        }
     }
 
     @ViewBuilder private var progress: some View {
@@ -575,22 +545,21 @@ private struct StudioMonitor: View {
             TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                 let elapsed = debug.elapsed(at: m.now)
                 let left = max(0, (cue.duration - elapsed) / debug.rate)
-                VStack(spacing: 6) {
+                VStack(spacing: 5) {
                     ProgressView(value: min(1, elapsed / cue.duration))
                         .progressViewStyle(.linear).controlSize(.small)
                     HStack {
                         Text(debug.count > 1 ? "第 \(debug.index + 1) / \(debug.count) 段" : "本次播放")
                         Spacer()
                         Text(String(format: "剩余 %.1f 秒", left))
-                    }.font(.caption).monospacedDigit().foregroundStyle(StudioInk.muted)
+                    }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
-            }.frame(height: 36)
+            }.frame(height: 32)
         } else {
             HStack(spacing: 5) {
                 Image(systemName: "waveform")
                 Text(m.status).lineLimit(1)
-            }.font(.system(size: 12, weight: .medium)).foregroundStyle(StudioInk.green)
-                .frame(height: 36)
+            }.font(.callout).foregroundStyle(PetInk.accent).frame(height: 32)
         }
     }
 }

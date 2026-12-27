@@ -143,6 +143,7 @@ struct MotionVisit: Equatable {
     static let quietPeriod = 0.65
     static let rapidInputInterval = 0.24
     static let pageEntranceDuration = 0.18
+    static let pageTravel: CGFloat = 26
     static let initial = Self(sequence: 0, animated: false, changedAt: 0)
     let sequence: UInt
     let animated: Bool
@@ -192,11 +193,20 @@ final class SelectionMotion {
     }
 }
 
+private struct DocumentEntranceKey: EnvironmentKey {
+    static let defaultValue: UInt? = nil
+}
+
 private struct PageVisitKey: EnvironmentKey {
     static let defaultValue = MotionVisit.initial
 }
 
 extension EnvironmentValues {
+    var documentEntrance: UInt? {
+        get { self[DocumentEntranceKey.self] }
+        set { self[DocumentEntranceKey.self] = newValue }
+    }
+
     var pageVisit: MotionVisit {
         get { self[PageVisitKey.self] }
         set { self[PageVisitKey.self] = newValue }
@@ -265,7 +275,7 @@ struct PageEntranceOffset: GeometryEffect {
     }
 
     func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: enabled ? 26 * remaining : 0, y: 0))
+        ProjectionTransform(CGAffineTransform(translationX: enabled ? MotionVisit.pageTravel * remaining : 0, y: 0))
     }
 }
 
@@ -295,6 +305,7 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
     var visit: MotionVisit? = nil
     var ready = true
     var fillsViewport = false
+    var nativeEntrance = false
     @ViewBuilder var content: () -> Content
     @ViewState private var local = MotionCadence<Selection>()
     @ViewState private var presentation = NavigationPresentation()
@@ -306,7 +317,8 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
         let route = visit ?? local.observe(selection, at: CACurrentMediaTime(), distinctRoutes: true)
         let enabled = !disabled && !reduced && !ProcessInfo.processInfo.isLowPowerModeEnabled
         let entrance = presentation.entrance(for: route, ready: ready, enabled: enabled)
-        let play = entrance != nil
+        let localEntrance = nativeEntrance ? nil : entrance
+        let play = localEntrance != nil
         let awaitingLayout = started != route.sequence
         Group {
             if fillsViewport {
@@ -316,11 +328,12 @@ struct NavigationSurface<Selection: Hashable, Content: View>: View {
             }
         }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.documentEntrance, nativeEntrance ? entrance : nil)
             .modifier(PageEntranceOffset(remaining: awaitingLayout ? 1 : 0, enabled: play))
             .clipped()
-            .task(id: entrance) {
+            .task(id: localEntrance) {
                 guard !Task.isCancelled else { return }
-                guard let entrance else {
+                guard let entrance = localEntrance else {
                     if started != 0 { started = 0 }
                     return
                 }
@@ -381,6 +394,12 @@ private struct CountUp: View {
                     return
                 }
                 run = Run(timeline: Motion.CountCurve(from: start, to: next), began: CACurrentMediaTime())
+            }
+            .onDisappear {
+                if run != nil {
+                    run = nil
+                    displayed = Motion.CountSample(value: target, label: text)
+                }
             }
             .background {
                 if let run {
@@ -518,8 +537,13 @@ struct Entrance<Trigger: Hashable, Content: View>: View {
                 else { running ? context.date.timeIntervalSince(start) : .infinity }
             content(elapsed)
         }
+        .onChange(of: play) { _, allowed in
+            // Occlusion during a reveal settles it. Reopening the same page
+            // must not flash a partial or empty chart before the timer expires.
+            if !allowed { running = false }
+        }
         .task(id: visit) {
-            guard started != visit.sequence else { return }
+            guard !Task.isCancelled, started != visit.sequence else { return }
             started = visit.sequence
             guard play else { running = false; return }
             start = .now

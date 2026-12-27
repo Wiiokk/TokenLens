@@ -3,18 +3,18 @@ import SwiftUI
 
 extension PetModel {
     var mood: String {
-        if !waits.isEmpty { return "等你" }
-        if focus.isActive { return "专注" }
-        if fullness >= 90 { return "满足" }
-        if fullness < 25 { return "嘴馋" }
-        if count > 0 { return "认真" }
-        return affection > 15 ? "黏人" : "好奇"
+        if !waits.isEmpty { return tr("等你") }
+        if focus.isActive { return tr("专注") }
+        if fullness >= 90 { return tr("满足") }
+        if fullness < 25 { return tr("嘴馋") }
+        if count > 0 { return tr("认真") }
+        return affection > 15 ? tr("黏人") : tr("好奇")
     }
     var caption: String {
-        if pinned != nil { return "循环 · " + atlas[playing].name }
-        if count > 0 { return "陪你工作 · " + atlas[playing].name }
-        if playing == "idle" { return "小狐狸在等你呀" }
-        return "小绫正在" + atlas[playing].name
+        if pinned != nil { return tr("循环 · \(localizedLabel(atlas[playing].name))") }
+        if count > 0 { return tr("陪你工作 · \(localizedLabel(atlas[playing].name))") }
+        if playing == "idle" { return tr("小狐狸在等你呀") }
+        return tr("小绫正在\(localizedLabel(atlas[playing].name))")
     }
     func bond() {
         affection = min(999999, affection + 1)
@@ -28,12 +28,12 @@ struct PetSnack: Identifiable {
     let points: Int
     let response: String
     static let pantry = [
-        PetSnack(id: "bonus2-1", label: "包子", points: 24, response: "小心烫！分你半个。"),
-        PetSnack(id: "bonus2-2", label: "糖葫芦", points: 14, response: "酸得耳朵都竖起来啦！"),
-        PetSnack(id: "bonus2-0", label: "热茶", points: 5, response: "你也记得喝口水呀。"),
-        PetSnack(id: "bonus10-0", label: "桃花糕", points: 18, response: "花瓣粘到鼻尖了……"),
-        PetSnack(id: "bonus10-1", label: "西瓜", points: 13, response: "最甜的那一口，留给你。"),
-        PetSnack(id: "bonus10-2", label: "奶茶", points: 15, response: "咦？还有一颗珍珠。"),
+        PetSnack(id: "bonus2-1", label: tr("包子"), points: 24, response: tr("呼、呼……掰开就不烫啦。")),
+        PetSnack(id: "bonus2-2", label: tr("糖葫芦"), points: 14, response: tr("酸得耳朵都竖起来啦！")),
+        PetSnack(id: "bonus2-0", label: tr("热茶"), points: 5, response: tr("哈……爪爪也暖和了。")),
+        PetSnack(id: "bonus10-0", label: tr("桃花糕"), points: 18, response: tr("花瓣粘到鼻尖了……")),
+        PetSnack(id: "bonus10-1", label: tr("西瓜"), points: 13, response: tr("中间那一勺，你先！")),
+        PetSnack(id: "bonus10-2", label: tr("奶茶"), points: 15, response: tr("嘬——最后一颗藏哪儿啦？")),
     ]
     static func favorite(hour: Int) -> Self {
         pantry[switchHour(hour)]
@@ -54,7 +54,7 @@ struct PetSnack: Identifiable {
 }
 extension PetModel {
     var favoriteSnack: PetSnack { PetSnack.favorite(hour: Calendar.current.component(.hour, from: Date())) }
-    var craving: String { fullness >= 90 ? "吃饱啦，想靠着你歇一会儿" : "今天想尝尝" + favoriteSnack.label }
+    var craving: String { fullness >= 90 ? tr("吃饱啦，想靠着你歇一会儿") : tr("今天想尝尝\(favoriteSnack.label)") }
     func updateHunger() {
         guard let date = prefs.d.object(forKey: "fedAt") as? Date else { return }
         let fresh = PetSnack.satiety(
@@ -72,10 +72,13 @@ extension PetModel {
             prefs.d.set(fullness, forKey: "fullness")
             prefs.d.set(Date(), forKey: "fedAt")
         }
+        collect(.snack)
         play(food.id, manual: true)
         let phrase =
             full
-            ? "吃饱啦，剩下的给你留着。" : repeatTreat ? "再来一小口就好～" : favorite ? "你怎么知道我想吃" + food.label + "！" : food.response
+            ? tr("呜，尾巴都要撑圆了……")
+            : repeatTreat ? tr("真的最后一口，拉钩！")
+            : favorite ? tr("哇！你怎么知道我在想\(food.label)！") : food.response
         say(phrase, seconds: 3.2)
         bond()
         effect("heart.fill")

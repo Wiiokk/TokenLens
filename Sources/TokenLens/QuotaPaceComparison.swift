@@ -22,6 +22,25 @@ struct QuotaPaceComparison: Equatable, Sendable {
     var previous: Double { bars.prefix(bars.count / 2).reduce(0, +) }
     var recent: Double { bars.suffix(bars.count / 2).reduce(0, +) }
 
+    /// Equal-length halves make the relative change in totals a change of rate.
+    /// Never amplify a coarse quota step into an apparently precise percentage.
+    var rateChangeLabel: String? {
+        guard let direction, unobservedBins == 0 else { return nil }
+        let a = previous, b = recent
+        guard a > 0, b >= 0, a.isFinite, b.isFinite,
+              unit == .tokens || a >= 2 * resolution else { return nil }
+        let change = (b / a - 1) * 100
+        guard change.isFinite, abs(change) < 999.5 else { return nil }
+        switch direction {
+        case .steady: guard abs(change) < 19.5 else { return nil }
+        case .faster: guard change > 0 else { return nil }
+        case .slower: guard change < 0 else { return nil }
+        }
+        let magnitude = Int(abs(change).rounded())
+        if magnitude == 0 { return abs(change) < 1e-7 ? "0%" : "<1%" }
+        return (change > 0 ? "+" : "−") + String(magnitude) + "%"
+    }
+
     // Leave a little headroom for a single quantized step. An integer jumping
     // across a bin edge must not rescale every other bar in the chart.
     var resolution: Double = 1
@@ -32,6 +51,7 @@ struct QuotaPaceComparison: Equatable, Sendable {
     var chartMaximum: Double { max(2 * resolution, plotBars.max() ?? 0) }
     var unit: Unit = .quota
     var unobservedBins = 0
+    var history: [Double?] = []
 
     /// A shared square-root scale keeps small bursts legible beside a peak.
     /// The detail view always uses the raw totals and a linear scale.
@@ -60,7 +80,7 @@ struct QuotaPaceComparison: Equatable, Sendable {
             let left = points[index].date > start ? index - 1 : index
             guard left >= 0 else { continue }
             if let result = sample(points[left...], start: start, period: period, short: true) {
-                return result
+                return result.withReadings(points, short: true)
             }
         }
         return nil
@@ -75,7 +95,8 @@ struct QuotaPaceComparison: Equatable, Sendable {
         let oldest = work[first...].first { $0.isConfirmed(since: since, at: now) }?.date ?? last.date
         let span = last.date.timeIntervalSince(oldest)
         let period: TimeInterval = span >= 120 ? 60 : span >= 60 ? 30 : 15
-        return localSample(work, since: since, now: now, oldest: oldest, end: last.date, period: period)
+        return localSample(work, since: since, now: now, oldest: oldest, end: last.date, period: period)?
+            .withReceipts(work, since: since, now: now)
     }
 
     fileprivate static func localSample(_ work: [CodexQuotaWork], since: Date, now: Date,
@@ -138,10 +159,10 @@ struct QuotaPaceComparison: Equatable, Sendable {
                 if weekly {
                     comparison.smoothedRate = weeklyRate(points[left...], start: start, duration: 2 * period)
                 }
-                return comparison
+                return comparison.withReadings(points, short: false)
             }
         }
-        return unrated
+        return unrated?.withReadings(points, short: false)
     }
 
     /// Integrate measured changes over the last 30 minutes, tapering the first
@@ -270,27 +291,32 @@ struct QuotaPaceHorizons: Equatable, Sendable {
     static func adaptive(_ points: [CodexQuotaForecast.Point], work: [CodexQuotaWork] = [],
                          since: Date = .distantPast, now: Date) -> Self {
         guard since <= now, !Task.isCancelled else { return Self() }
-        // One hour plus a bracketing observation and the freshness allowance.
+        // Check corrections over the entire four-window preview, but only let
+        // the last hour (plus its bracket) select the comparison cadence.
+        var historyFloor = max(since, now.addingTimeInterval(-(4 * 3600 + StatusDot.liveWindow)))
         var floor = max(since, now.addingTimeInterval(-(3600 + 450 + StatusDot.liveWindow)))
         let upper = points.partitioningIndex { $0.date > now }
         var lower = points.partitioningIndex { $0.date >= floor }
+        let historyLower = points.partitioningIndex { $0.date >= historyFloor }
         var lastRise: Date?
-        for i in (lower..<upper).reversed() {
+        for i in (historyLower..<upper).reversed() {
             if i.isMultiple(of: 256), Task.isCancelled { return Self() }
             let point = points[i]
             if !(0...100).contains(point.used) {
-                floor = point.date
-                lower = i + 1
+                historyFloor = point.date
+                floor = max(floor, historyFloor)
+                lower = max(lower, i + 1)
                 break
             }
-            guard i > lower else { break }
+            guard i > historyLower else { break }
             let prior = points[i - 1]
             if prior.date >= point.date || prior.used > point.used {
-                floor = point.date
-                lower = i
+                historyFloor = point.date
+                floor = max(floor, historyFloor)
+                lower = max(lower, i)
                 break
             }
-            if lastRise == nil && point.used > prior.used + 1e-7 { lastRise = point.date }
+            if i > lower && lastRise == nil && point.used > prior.used + 1e-7 { lastRise = point.date }
         }
 
         func measured(_ spans: [TimeInterval], short: Bool) -> QuotaPaceComparison? {
@@ -305,13 +331,15 @@ struct QuotaPaceHorizons: Equatable, Sendable {
                                                               short: short),
                       sample.current(at: now) else { continue }
                 if sample.recentRateIsReliable {
-                    if sample.bars.count >= 8 { return sample }
+                    if sample.bars.count >= 8 {
+                        return sample.withReadings(points, since: historyFloor, short: short)
+                    }
                     if fallback?.direction == nil { fallback = sample }
                 } else if short && sample.direction == nil && fallback == nil {
                     fallback = sample
                 }
             }
-            return fallback
+            return fallback?.withReadings(points, since: historyFloor, short: short)
         }
 
         var account = Self()
@@ -331,7 +359,9 @@ struct QuotaPaceHorizons: Equatable, Sendable {
             for span in spans where span == 30 || end.timeIntervalSince(oldest) >= span {
                 guard let sample = QuotaPaceComparison.localSample(work, since: floor, now: now, oldest: oldest,
                                                                   end: end, period: span / 2, adaptive: true) else { continue }
-                if sample.direction != nil || span == 30 { return sample }
+                if sample.direction != nil || span == 30 {
+                    return sample.withReceipts(work, since: historyFloor, now: now)
+                }
             }
             return nil
         }

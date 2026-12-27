@@ -1,7 +1,7 @@
 import SwiftUI
 import Security
 import ServiceManagement
-import UserNotifications
+import LocalAuthentication
 
 enum ThemeMode: String, CaseIterable, Identifiable {
     case system, light, dark
@@ -23,10 +23,11 @@ enum ThemeMode: String, CaseIterable, Identifiable {
 }
 
 enum MenuBarMode: String, CaseIterable, Identifiable {
-    case tokens, cost, both, icon
+    case quota, tokens, cost, both, icon
     var id: String { rawValue }
     var label: String {
         switch self {
+        case .quota: tr("剩余额度")
         case .tokens: tr("今日 Token")
         case .cost: tr("今日费用")
         case .both: tr("Token 与费用")
@@ -117,7 +118,7 @@ final class AppSettings {
     private(set) var onlinePricesUpdatedAt: Date?
     private(set) var onlinePricesLoading = false
     private(set) var onlinePricesError: String?
-    @ObservationIgnored private var lastPriceAttempt: Date?
+    @ObservationIgnored private var priceChecks = PriceCheckPolicy()
 
     private struct PriceCache: Codable {
         let checkedAt: Date
@@ -138,6 +139,20 @@ final class AppSettings {
         }
     }
     var budgetAlert: Double { didSet { save("budgetAlert", budgetAlert) } }
+    var replyNotificationsEnabled: Bool { didSet { defaults.set(replyNotificationsEnabled, forKey: "replyNotificationsEnabled") } }
+    @ObservationIgnored var onArchiveChange: (() -> Void)?
+    var archiveEnabled: Bool { didSet {
+        defaults.set(archiveEnabled, forKey: "archiveEnabled")
+        onArchiveChange?()
+    } }
+    var archiveTools: Bool { didSet {
+        defaults.set(archiveTools, forKey: "archiveTools")
+        onArchiveChange?()
+    } }
+    var hudEnabled: Bool { didSet { defaults.set(hudEnabled, forKey: "hudEnabled") } }
+    var hudEdge: String { didSet { defaults.set(hudEdge, forKey: "hudEdge") } }
+    var hudScreen: String { didSet { defaults.set(hudScreen, forKey: "hudScreen") } }
+    var monthlyFees: [String: Double] { didSet { defaults.set(monthlyFees, forKey: "monthlyFees") } }
     var consentNotificationsEnabled: Bool { didSet { defaults.set(consentNotificationsEnabled, forKey: "consentNotificationsEnabled") } }
     var budgetNotify: Bool { didSet { save("budgetNotify", budgetNotify) } }
     var lastAlertMonth: String { didSet { save("lastAlertMonth", lastAlertMonth) } }
@@ -158,8 +173,9 @@ final class AppSettings {
 
     static var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, deepSeekKeyExists: () -> Bool = { Keychain.exists("deepseek-api-key") }) {
         self.defaults = defaults
+        hasDeepSeekKey = !AppPreferences.isDemo && deepSeekKeyExists()
         let d = defaults
         homeProvider = HomeProvider(rawValue: d.string(forKey: "homeProvider") ?? "") ?? .chatgpt
         currency = Currency(rawValue: d.string(forKey: "currency") ?? "") ?? .cny
@@ -232,6 +248,13 @@ final class AppSettings {
             }
         }
         budgetAlert = d.object(forKey: "budgetAlert") as? Double ?? 0.8
+        replyNotificationsEnabled = d.bool(forKey: "replyNotificationsEnabled")
+        archiveEnabled = d.bool(forKey: "archiveEnabled")
+        archiveTools = d.bool(forKey: "archiveTools")
+        hudEnabled = d.object(forKey: "hudEnabled") as? Bool ?? true
+        hudEdge = d.string(forKey: "hudEdge") ?? "notch"
+        hudScreen = d.string(forKey: "hudScreen") ?? ""
+        monthlyFees = d.dictionary(forKey: "monthlyFees") as? [String: Double] ?? [:]
         consentNotificationsEnabled = d.bool(forKey: "consentNotificationsEnabled")
         budgetNotify = d.object(forKey: "budgetNotify") as? Bool ?? false
         lastAlertMonth = d.string(forKey: "lastAlertMonth") ?? ""
@@ -241,7 +264,7 @@ final class AppSettings {
         codeFont = d.object(forKey: "codeFont") as? Bool ?? true
         glassPanels = d.object(forKey: "glassPanels") as? Bool ?? true
         gridBackdrop = d.object(forKey: "gridBackdrop") as? Bool ?? true
-        menuBarMode = MenuBarMode(rawValue: d.string(forKey: "menuBarMode") ?? "") ?? .tokens
+        menuBarMode = MenuBarMode(rawValue: d.string(forKey: "menuBarMode") ?? "") ?? .quota
         if let data = d.data(forKey: "observedPriceBooks"),
            let snapshots = try? JSONDecoder().decode([ObservedPrices].self, from: data) {
             observedPrices = snapshots
@@ -262,11 +285,14 @@ final class AppSettings {
         pricingRevision += 1
     }
 
+    func observeMissingPrices(_ models: [String: Date]) {
+        priceChecks.missing = models
+        guard autoUpdatePrices, !models.isEmpty else { return }
+        Task { @MainActor [weak self] in await self?.refreshOnlinePricesIfStale() }
+    }
+
     func refreshOnlinePricesIfStale() async {
-        guard autoUpdatePrices else { return }
-        let now = Date()
-        if let checked = onlinePricesUpdatedAt, now.timeIntervalSince(checked) < 86_400 { return }
-        if let attempt = lastPriceAttempt, now.timeIntervalSince(attempt) < 3_600 { return }
+        guard autoUpdatePrices, priceChecks.due(lastSuccess: onlinePricesUpdatedAt, now: .now) else { return }
         await refreshOnlinePrices()
     }
 
@@ -274,11 +300,12 @@ final class AppSettings {
         guard !onlinePricesLoading else { return }
         onlinePricesLoading = true
         onlinePricesError = nil
-        lastPriceAttempt = .now
+        priceChecks.recordAttempt(at: .now)
         defer { onlinePricesLoading = false }
         do {
             var prices = try await fetch()
-            guard Self.validOfficialRules(prices) else { throw CocoaError(.fileReadCorruptFile) }
+            try Task.checkCancellation()
+            guard Self.validOfficialRules(prices) else { throw OnlinePricing.Failure.format }
             // Row identity stays stable across identical downloads.
             let oldIDs = Dictionary(uniqueKeysWithValues: onlinePrices.map { ($0.key, $0.id) })
             for index in prices.indices {
@@ -296,6 +323,8 @@ final class AppSettings {
                 rebuildPriceBook()
                 onChange?()
             }
+        } catch is CancellationError {
+            return
         } catch {
             onlinePricesError = error.localizedDescription
         }
@@ -304,6 +333,7 @@ final class AppSettings {
     private static func validOfficialRules(_ rules: [PriceRule]) -> Bool {
         guard !rules.isEmpty, rules.count <= 2000, Set(rules.map(\.key)).count == rules.count else { return false }
         return rules.allSatisfy { rule in
+            if let factor = rule.publishedFastFactor, !factor.isFinite || factor < 1 { return false }
             if let threshold = rule.longThreshold {
                 guard threshold > 0, rule.longInput != nil, rule.longOutput != nil,
                       rule.longCacheRead != nil || rule.longCacheReadUnavailable == true else { return false }
@@ -388,10 +418,9 @@ final class AppSettings {
 
     // MARK: DeepSeek balance
 
-    /// Stored, so views update the moment a key is saved or removed (a Keychain read is not observable).
-    /// Checked without reading the secret, so launching (or the --dump self-test) never triggers a Keychain prompt.
-    private(set) var hasDeepSeekKey = !AppPreferences.isDemo && Keychain.exists("deepseek-api-key")
-    /// Read once when the balance is first needed; ad-hoc signed builds are asked for access once per build.
+    private(set) var hasDeepSeekKey: Bool
+    // Changing a local build can invalidate a previous Keychain authorization.
+    // A view lifecycle event must never decrypt a password, even for a previously allowed app.
     @ObservationIgnored private var cachedKey: String?
 
     private(set) var deepSeekAccountRevision = 0
@@ -422,8 +451,13 @@ final class AppSettings {
         return removing ? tr("已清除") : tr("已保存到钥匙串")
     }
 
-    func refreshDeepSeekBalance(manual: Bool = true) async {
-        guard !AppPreferences.isDemo, hasDeepSeekKey, !refreshingDeepSeekBalance else { return }
+    func refreshDeepSeekBalance(
+        manual: Bool,
+        readSecret: @escaping @Sendable () -> String? = { Keychain.read("deepseek-api-key") },
+        fetch: (String) async throws(DeepSeekBalance.BalanceError) -> DeepSeekBalance = DeepSeekBalanceClient.fetch(key:)
+    ) async {
+        guard !AppPreferences.isDemo, hasDeepSeekKey, !refreshingDeepSeekBalance,
+              !Task.isCancelled, manual || cachedKey != nil else { return }
         if !manual, let last = deepSeekBalanceAttempt, Date.now.timeIntervalSince(last) < 300 { return }
         deepSeekBalanceAttempt = .now
         let revision = deepSeekAccountRevision
@@ -432,14 +466,15 @@ final class AppSettings {
         defer { if revision == deepSeekAccountRevision { refreshingDeepSeekBalance = false } }
 
         if cachedKey == nil {
-            // Unlocking the Keychain can require a user prompt.
-            let key = await Task.detached { Keychain.read("deepseek-api-key") }.value
+            // Only a direct user action can reach this branch. Keep authorization
+            // independent of a transient SwiftUI view's lifetime.
+            let key = await Task.detached(priority: .userInitiated) { readSecret() }.value
             guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
             cachedKey = key
         }
         guard let key = cachedKey else { deepSeekError = tr("未能读取钥匙串中的 API Key"); return }
         do {
-            let result = try await DeepSeekBalanceClient.fetch(key: key)
+            let result = try await fetch(key)
             guard revision == deepSeekAccountRevision, !Task.isCancelled else { return }
             deepSeekBalance = result
             deepSeekBalanceAt = Date()
@@ -449,25 +484,12 @@ final class AppSettings {
         }
     }
 
-    // MARK: Budget notification
+    // Retain legacy budget settings for existing installations. No alerts are scheduled.
 
     func shouldNotifyBudget(spent: Double, monthKey: String) -> Bool {
         budgetNotify && monthlyBudget > 0 && spent >= monthlyBudget * budgetAlert && lastAlertMonth != monthKey
     }
 
-    func notifyBudgetIfNeeded(spent: Double, monthKey: String) {
-        guard shouldNotifyBudget(spent: spent, monthKey: monthKey) else { return }
-        lastAlertMonth = monthKey
-        let content = UNMutableNotificationContent()
-        content.title = tr("Token Lens 预算提醒")
-        content.body = tr("本月 API 等价费用已达 \(Fmt.money(spent))，为预算 \(Fmt.money(monthlyBudget)) 的 \(Fmt.percent(spent / monthlyBudget, digits: 0))。")
-        let request = UNNotificationRequest(identifier: "budget-\(monthKey)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-    }
 }
 
 /// Minimal generic-password Keychain wrapper.
@@ -499,13 +521,17 @@ enum Keychain {
         return status
     }
 
-    /// Attributes only: no secret is decrypted, so macOS doesn't ask for the keychain password.
+    /// Passive setup only checks metadata, without presenting authentication UI.
     static func exists(_ account: String) -> Bool {
+        let context = LAContext()
+        context.interactionNotAllowed = true
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecUseAuthenticationContext as String: context,
                                     kSecAttrAccount as String: account, kSecReturnAttributes as String: true,
                                     kSecMatchLimit as String: kSecMatchLimitOne]
         var item: CFTypeRef?
-        return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
 
     static func message(_ status: OSStatus) -> String {

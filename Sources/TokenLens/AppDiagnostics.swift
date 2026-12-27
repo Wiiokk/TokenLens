@@ -32,6 +32,15 @@ final class AppDiagnostics: @unchecked Sendable {
         return String(format: "%.*f", locale: Locale(identifier: "en_US_POSIX"), min(2, max(0, digits)), value)
     }
 
+    enum ReplyDecision: String, Sendable { case checking, superseded, confirmed }
+
+    /// Never hand the log a session ID, project name, path or message.
+    func reply(client: Client, outcome: WorkReply.Outcome, decision: ReplyDecision) {
+        queue.async {
+            self.record("notice.issue", "client=\(client.rawValue) event=\(outcome.rawValue) decision=\(decision.rawValue)")
+        }
+    }
+
     func launched() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
@@ -110,13 +119,38 @@ final class AppDiagnostics: @unchecked Sendable {
         }
     }
 
+    // Stable, nonlocalized codes only. Never record an arbitrary status,
+    // project name, or the rotating display copy as a diagnostic.
+    enum WeeklyState: String, Sendable {
+        case checking = "checking_log", older = "older_log", bridged = "last_estimate"
+        case measured, estimated, syncing, calculating, expired, validating, unconfirmed
+        case unaccounted = "shared_debit", sampling, small = "small_change"
+        case unmatched = "unmatched_work", unstable, insufficient
+
+        static func reason(_ forecast: CodexQuotaForecast, at date: Date, computing: Bool, syncing: Bool) -> Self {
+            if forecast.unattributedUsage != nil { return .unaccounted }
+            if syncing { return .syncing }
+            if forecast.atMeasurement { return .measured }
+            if computing { return .calculating }
+            if let estimate = forecast.estimate {
+                return date >= estimate.validUntil ? .expired : .validating
+            }
+            switch forecast.waitingReason {
+            case .insufficientSteps: return .sampling
+            case .awaitingConfirmedWork: return .unconfirmed
+            case .smallChange: return .small
+            case .unmatchedWork: return .unmatched
+            case .unstableCalibration: return .unstable
+            case .unreliableValidation: return .validating
+            case .staleMeasurement: return .expired
+            case nil: return .insufficient
+            }
+        }
+    }
+
     func weekly(measured: Double, estimate: Double?, state: String, direct: Bool, observed: Date,
                 reset: Date?, surface: String = "dashboard", boost: Bool = false, estimateDigits: Int? = nil) {
-        // Only fixed presentation states can enter the log, even if a caller passes free text.
-        let states: Set<String> = ["checking_log", "older_log", "last_estimate", "estimated", "measured", "已与实测同步",
-            "正在同步请求记录", "正在计算估余", "等待新读数", "回测偏差较大", "等待更清晰的变化",
-            "正在积累额度样本", "暂无已记账的新请求", "新增用量尚小", "缺少相似请求样本", "消耗率波动较大", "额度样本不足"]
-        let safeState = states.contains(state) ? state : "unknown"
+        let safeState = WeeklyState(rawValue: state)?.rawValue ?? "unknown"
         let location = surface == "menu" ? "menu" : "dashboard"
         queue.async {
             let fields = "surface=\(location) mode=\(boost ? "boost" : "standard") measured=\(self.percentage(measured)) estimate=\(self.percentage(estimate, digits: estimateDigits ?? (boost ? 2 : 1))) state=\(safeState) source=\(direct ? "account" : "session") reset=\(self.stamp(reset))"

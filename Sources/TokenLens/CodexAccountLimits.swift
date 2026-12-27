@@ -111,15 +111,23 @@ struct CodexAccountLimits: Sendable, Codable, Equatable {
         }
     }
 
-    static func read(root: String) throws -> Self {
+    static func read(root: String, isolated: Bool = false) throws -> Self {
+        try readSession(root: root, isolated: isolated, withEmail: false).limits
+    }
+
+    /// A display address belongs only to this verified in-memory reply. Keeping
+    /// it outside the Codable account model excludes it from both journals.
+    static func readSession(root: String, isolated: Bool = false, withEmail: Bool) throws -> (limits: Self, email: String?) {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw LimitReadError.directory
         }
         guard let binary = executable() else { throw LimitReadError.missing }
         let args = ["app-server", "--stdio"]
-        let result = try request(binary: binary, arguments: args, root: root)
-        return try decode(result, root: root, at: .now)
+        var address: String?
+        let capture: ((String) -> Void)? = withEmail && !isolated ? { address = $0 } : nil
+        let result = try request(binary: binary, arguments: args, root: root, isolated: isolated, onEmail: capture)
+        return (try decode(result, root: root, at: .now), address)
     }
 
     private static func executable() -> URL? {
@@ -135,11 +143,19 @@ struct CodexAccountLimits: Sendable, Codable, Equatable {
 
     /// Run off the main actor. Bound the lifetime and size of the JSONL exchange, even for an
     /// incompatible CLI. No user prompts, workspace context or session commands are sent.
-    static func request(binary: URL, arguments: [String], root: String, timeout: TimeInterval = 15) throws -> [String: Any] {
+    static func request(binary: URL, arguments: [String], root: String, timeout: TimeInterval = 15,
+                        isolated: Bool = false, onEmail: ((String) -> Void)? = nil) throws -> [String: Any] {
         let input = Pipe(), output = Pipe(), child = Process()
         child.executableURL = binary
         child.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
+        if isolated {
+            // The selected home must supply its own login. Don't forward ambient
+            // API keys, session overrides, or the current workspace to the client.
+            let allowed = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "LC_ALL",
+                           "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"]
+            environment = environment.filter { allowed.contains($0.key.uppercased()) }
+        }
         environment["CODEX_HOME"] = root
         child.environment = environment
         child.currentDirectoryURL = URL(fileURLWithPath: "/")
@@ -164,7 +180,7 @@ struct CodexAccountLimits: Sendable, Codable, Equatable {
             }
             child.waitUntilExit()
         }
-        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        var deadline = ProcessInfo.processInfo.systemUptime + timeout
         var buffer = Data()
         func send(_ object: [String: Any]) throws {
             var line = try JSONSerialization.data(withJSONObject: object)
@@ -199,7 +215,23 @@ struct CodexAccountLimits: Sendable, Codable, Equatable {
         _ = try response(0)
         try send(["method": "initialized", "params": [:] as [String: Any]])
         try send(["method": "account/rateLimits/read", "id": 1])
-        return try response(1)
+        let limits = try response(1)
+        if let onEmail, !isolated, let accountID = limits["accountId"] as? String, !accountID.isEmpty {
+            // A client without account/read must not block or invalidate quota.
+            deadline = min(deadline, ProcessInfo.processInfo.systemUptime + 0.35)
+            do {
+                try send(["method": "account/read", "id": 2, "params": ["refreshToken": false]])
+                if let account = try response(2)["account"] as? [String: Any],
+                   account["accountId"] == nil || account["accountId"] as? String == accountID,
+                   let email = account["email"] as? String,
+                   email.utf8.count <= 320, email.split(separator: "@", omittingEmptySubsequences: false).count == 2,
+                   !email.hasPrefix("@"), !email.hasSuffix("@"),
+                   email.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil {
+                    onEmail(email)
+                }
+            } catch { /* Address display is optional. */ }
+        }
+        return limits
     }
 }
 

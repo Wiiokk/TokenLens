@@ -1,99 +1,5 @@
 import SwiftUI
 
-/// Only the small histogram and its direction share a cadence. New receipts
-/// replace the pending sample without pushing back the next display deadline.
-struct QuotaPaceCadence {
-    typealias Instant = ContinuousClock.Instant
-    private(set) var boosted = false
-    private(set) var started = false
-    private(set) var displayed: QuotaPaceComparison?
-    private(set) var previous: QuotaPaceComparison?
-    private var pending: QuotaPaceComparison?
-    private var next: Instant?
-    private var expiry: Instant?
-    // A one-minute comparison can expire after just 30 s. Fresh readings
-    // from the same series keep its last *frame* until the next refresh,
-    // without changing the timestamp, the reported totals or the ETA.
-    private var supportedThrough: Date? {
-        guard let displayed else { return nil }
-        guard displayed.unit == .quota, displayed.direction != nil,
-              let pending, pending.unit == .quota, pending.direction != nil,
-              pending.period == displayed.period, pending.observed > displayed.observed else {
-            return displayed.validUntil
-        }
-        return pending.validUntil
-    }
-
-    func snapshot(at now: Date) -> QuotaPaceComparison? {
-        guard let displayed, displayed.observed <= now, let supportedThrough, now < supportedThrough else { return nil }
-        return displayed
-    }
-
-    var deadline: Instant? {
-        guard pending != nil, let next else { return expiry }
-        return min(expiry ?? next, next)
-    }
-
-    /// Normal mode needs two complete halves covering at least one minute.
-    /// Boost may show partial bars but never invents a direction or an ETA.
-    static func eligible(_ sample: QuotaPaceComparison?, now: Date, boosted: Bool) -> QuotaPaceComparison? {
-        guard let sample, sample.current(at: now) else { return nil }
-        guard boosted || (sample.direction != nil && sample.period >= 30 && sample.unobservedBins == 0) else { return nil }
-        return sample
-    }
-
-    mutating func receive(_ sample: QuotaPaceComparison?, now: Date, at tick: Instant, boosted: Bool = false) {
-        if self.boosted != boosted || sample == nil { self = Self() }
-        started = true
-        self.boosted = boosted
-        let ready = Self.eligible(sample, now: now, boosted: boosted)
-        if let next, tick < next {
-            let continuous = snapshot(at: now) != nil
-            pending = ready == displayed ? nil : ready
-            if continuous, let supportedThrough, supportedThrough > now {
-                expiry = tick.advanced(by: .seconds(supportedThrough.timeIntervalSince(now)))
-            } else {
-                clearChart()
-            }
-        } else if let ready {
-            publish(ready, now: now, at: tick)
-        } else {
-            pending = nil
-            clearChart()
-        }
-    }
-
-    mutating func flush(now: Date, at tick: Instant) {
-        if let next, tick >= next, let incoming = pending {
-            pending = nil
-            if incoming.current(at: now) {
-                publish(incoming, now: now, at: tick)
-                return
-            }
-        }
-        // A short measured series can expire before the next minute. Return
-        // to the hourglass without publishing a queued reading ahead of time.
-        if let expiry, tick >= expiry { clearChart() }
-    }
-
-    private mutating func clearChart() {
-        displayed = nil
-        previous = nil
-        expiry = nil
-    }
-
-    private mutating func publish(_ sample: QuotaPaceComparison, now: Date, at tick: Instant) {
-        // A 60 s reading often expires exactly as the next one arrives. Its
-        // last frame may start the sweep, but never participates in the fit.
-        let continuous = expiry.map { tick <= $0.advanced(by: .milliseconds(250)) } ?? false
-        previous = continuous ? displayed : nil
-        displayed = sample
-        pending = nil
-        next = tick.advanced(by: .seconds(boosted ? 5 : 60))
-        expiry = tick.advanced(by: .seconds(sample.validUntil.timeIntervalSince(now)))
-    }
-}
-
 /// Same compact comparison under the dashboard gauge and in the menu bar.
 /// Each provider supplies its own validated scenario and expiry policy.
 struct QuotaPaceLine: View {
@@ -121,6 +27,7 @@ struct QuotaPaceLine: View {
 
     private let latest: QuotaPaceComparison?
     private let horizons: QuotaPaceHorizons?
+    private let detailHorizons: QuotaPaceHorizons
     private let placement: QuotaPacePlacement
     let scenario: Scenario?
     let now: Date
@@ -129,12 +36,14 @@ struct QuotaPaceLine: View {
     @Environment(\.motionDisabled) private var disabled
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var rotation = QuotaPaceRotation()
-    @ViewState private var presented = false
+    @ViewState private var presented: QuotaPacePreview.Snapshot?
 
     init(comparison: QuotaPaceComparison?, scenario: Scenario?, now: Date, basis: String,
-         horizons: QuotaPaceHorizons? = nil, placement: QuotaPacePlacement = .rotating) {
+         horizons: QuotaPaceHorizons? = nil, detailHorizons: QuotaPaceHorizons? = nil,
+         placement: QuotaPacePlacement = .rotating) {
         latest = comparison
         self.horizons = horizons
+        self.detailHorizons = detailHorizons ?? horizons ?? QuotaPaceHorizons()
         self.placement = horizons == nil ? .rotating : placement
         self.scenario = scenario
         self.now = now
@@ -156,7 +65,7 @@ struct QuotaPaceLine: View {
         return visible.short == nil && visible.long != nil
     }
     private var comparison: QuotaPaceComparison? {
-        if isCurrent { return rotation.active.snapshot(at: now) }
+        if isCurrent { return rotation.snapshot(at: now) }
         return showingLong ? visible.long : visible.short
     }
     private var longLabel: Bool {
@@ -189,7 +98,7 @@ struct QuotaPaceLine: View {
 
     private var color: Color { Self.tint(for: comparison?.direction) }
 
-    fileprivate static func tint(for direction: QuotaPaceComparison.Direction?) -> Color {
+    static func tint(for direction: QuotaPaceComparison.Direction?) -> Color {
         switch direction {
         case .faster: Color(light: 0xB92D25, dark: 0xFF9385)
         case .slower: StatusDot.labelColor
@@ -216,6 +125,7 @@ struct QuotaPaceLine: View {
         var lines = [metric]
         if let comparison {
             lines.append(horizon + tr(" · 近 ") + Self.intervalLabel(2 * comparison.period))
+            if let rate = comparison.rateChangeLabel { lines.append(direction.text + " " + rate) }
         }
         if let scenario { lines.append(scenario.label(at: now)) }
         if let timing { lines.append(tr("预计用尽时间 ") + timing) }
@@ -232,57 +142,47 @@ struct QuotaPaceLine: View {
     }
 
     var body: some View {
-        Button { presented.toggle() } label: {
+        Button {
+            // Pin the click-time data while the pointer inspects the bars.
+            // A background scan or a rotating compact label must not move them.
+            presented = .init(horizons: detailHorizons.preview(showing: comparison, at: now),
+                              scenario: scenario, now: now, basis: basis)
+        } label: {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    if comparison != nil {
+                    if let comparison {
                         QuotaHorizonFlap(long: longLabel, animated: animated)
-                        // Keep both frames mounted so only the plot dissolves.
-                        // The label, rate badge and ETA keep their positions.
-                        ZStack {
-                            if let short = visible.short {
-                                QuotaPaceBars(current: short, previous: rotation.scanOrigin,
-                                              animated: animated, visible: !showingLong,
-                                              scanNumber: rotation.scanNumber, delayScan: rotation.scanAfterFlip)
-                                    .opacity(showingLong ? 0 : 1)
-                            }
-                            if let long = visible.long {
-                                QuotaPaceBars(current: long, previous: rotation.scanOrigin,
-                                              animated: animated, visible: showingLong,
-                                              scanNumber: rotation.scanNumber, delayScan: rotation.scanAfterFlip)
-                                    .opacity(showingLong ? 1 : 0)
-                            }
-                        }
-                        .animation(animated ? .easeInOut(duration: QuotaPaceBars.fadeDuration) : nil, value: showingLong)
-                        .transition(.opacity)
+                        QuotaPaceBars(current: comparison, previous: rotation.scanOrigin,
+                                      animated: animated, scanNumber: rotation.scanNumber)
+                            .transition(.opacity)
                     }
-                    ZStack {
-                        if comparison?.direction == nil {
-                            QuotaPaceHourglass().transition(.opacity)
-                        } else {
-                            badge.id(comparison?.direction).transition(.opacity)
-                        }
-                    }
-                    .frame(width: comparison == nil ? nil : Self.badgeWidth)
-                    .animation(animated ? .easeInOut(duration: QuotaPaceBars.colorDuration) : nil, value: comparison?.direction)
+                    if comparison?.direction == nil { QuotaPaceHourglass().transition(.opacity) }
                 }
                 .quotaSamplingTransition(active: comparison == nil)
                 .fixedSize()
-                if let scenario {
+                if comparison?.direction != nil {
                     ViewThatFits(in: .horizontal) {
-                        if let timing {
+                        if let change = comparison?.rateChangeLabel {
+                            if let timing, let scenario {
+                                HStack(spacing: 5) {
+                                    trendBadge(change: change)
+                                    Text(scenario.label(at: now))
+                                    Text("· " + timing).foregroundStyle(.secondary)
+                                }.fixedSize()
+                            }
                             HStack(spacing: 5) {
-                                Text(scenario.label(at: now))
-                                Text("· " + timing).foregroundStyle(.secondary)
+                                trendBadge(change: change)
+                                if let scenario { Text(scenario.label(at: now)) }
                             }.fixedSize()
                         }
-                        Text(scenario.label(at: now)).fixedSize()
-                        Text(scenario.label(at: now, short: true))
-                            .font(.system(size: 10, weight: .medium))
-                            .fixedSize()
-                        Image(systemName: "clock").foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            trendBadge(change: nil)
+                            if let scenario { countdown(scenario) }
+                        }
                     }
                     .lineLimit(1).monospacedDigit()
+                } else if let scenario {
+                    countdown(scenario)
                 } else if comparison == nil {
                     Text(samplingLabel).foregroundStyle(.secondary)
                 }
@@ -296,7 +196,7 @@ struct QuotaPaceLine: View {
         .accessibilityLabel(metric + tr("趋势"))
         .accessibilityValue(summary)
         .accessibilityHint(tr("查看消耗对比和预计用尽时间"))
-        .popover(isPresented: $presented) { details }
+        .popover(item: $presented) { QuotaPacePreview(snapshot: $0) }
         .onChange(of: input, initial: true) {
             rotation.receive(input, now: now, at: .now)
         }
@@ -309,22 +209,50 @@ struct QuotaPaceLine: View {
         }
     }
 
-    // Reserve the widest translation once so direction changes never shift the ETA.
-    private static let badgeWidth: CGFloat = {
-        let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        let widths = [tr("加快"), tr("平稳"), tr("放缓")].map { ($0 as NSString).size(withAttributes: [.font: font]).width }
-        return max(42, ceil(widths.max() ?? 0) + 22)
-    }()
+    private func countdown(_ scenario: Scenario) -> some View {
+        ViewThatFits(in: .horizontal) {
+            if let timing {
+                HStack(spacing: 5) {
+                    Text(scenario.label(at: now))
+                    Text("· " + timing).foregroundStyle(.secondary)
+                }.fixedSize()
+            }
+            Text(scenario.label(at: now)).fixedSize()
+            Text(scenario.label(at: now, short: true))
+                .font(.system(size: 10, weight: .medium)).fixedSize()
+            Image(systemName: "clock").foregroundStyle(.secondary)
+        }
+        .lineLimit(1).monospacedDigit()
+    }
 
-    private var badge: some View {
-        HStack(spacing: 2) {
-            Image(systemName: direction.icon).font(.system(size: 9, weight: .bold)).frame(width: 10)
-            Text(direction.text).font(.system(size: 10, weight: .semibold))
+    private func trendBadge(change: String?) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: direction.icon)
+                .font(.system(size: 9, weight: .heavy))
+                .frame(width: 13, height: 13)
+                .foregroundStyle(Color(nsColor: .windowBackgroundColor))
+                .background(color, in: Circle())
+            // Measure the same SwiftUI typography that the card uses. A
+            // separate AppKit width could truncate “Steady” at 1x scale.
+            ZStack {
+                Text(tr("加快"))
+                Text(tr("平稳"))
+                Text(tr("放缓"))
+            }
+            .hidden().accessibilityHidden(true)
+            .overlay { Text(direction.text).fixedSize() }
+            .font(.system(size: 10.5, weight: .semibold))
+            .fixedSize()
+            if let change {
+                Text(change).font(.system(size: 10, weight: .bold)).monospacedDigit()
+                    .frame(width: 36, alignment: .trailing)
+            }
         }
         .foregroundStyle(color)
-        .padding(.horizontal, 5).frame(height: 17)
-        .background(color.opacity(0.11), in: Capsule())
+        .padding(.leading, 2).padding(.trailing, 5).frame(height: 17)
+        .background(color.opacity(0.13), in: Capsule())
         .fixedSize()
+        .animation(animated ? .easeInOut(duration: QuotaPaceBars.colorDuration) : nil, value: comparison?.direction)
     }
 
     private func amount(_ value: Double) -> String {
@@ -333,78 +261,12 @@ struct QuotaPaceLine: View {
         return value.formatted(.number.locale(AppLanguage.displayLocale).precision(.fractionLength(0...2))) + tr(" 个百分点")
     }
 
-    private func delta(_ comparison: QuotaPaceComparison) -> String {
-        let change = comparison.recent - comparison.previous
-        if abs(change) < 1e-7 { return tr("两段消耗相同") }
-        return (change > 0 ? tr("多用 ") : tr("少用 ")) + amount(abs(change))
-    }
-
-    var details: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(metric).font(.headline)
-                Spacer()
-                if comparison?.direction != nil { badge }
-            }
-            if comparison?.direction == nil && (comparison?.unobservedBins ?? 0) == 0 {
-                Text(tr("正在积累样本，暂不判断消耗快慢。")).foregroundStyle(.secondary)
-            }
-            if let comparison {
-                Text(horizon + tr(" · 近 ") + Self.intervalLabel(2 * comparison.period))
-                    .font(.system(size: 12, weight: .semibold))
-                let maximum = max(comparison.previous, comparison.recent)
-                if local {
-                    Text(tr("小图统计已确认的本机 Token。额度预测单独使用账户读数。"))
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                } else if comparison.interpolatedBars != nil {
-                    Text(tr("读数较疏，柱高按相邻读数间的平均消耗绘制。"))
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if comparison.unobservedBins > 0 {
-                    Text(tr("已记录 ") + amount(comparison.previous + comparison.recent)).monospacedDigit()
-                    Text(tr("正在积累两段完整记录。")).foregroundStyle(.secondary)
-                } else {
-                    periodRow(tr("前 ") + periodLabel, comparison.previous, maximum, .secondary)
-                    periodRow(tr("近 ") + periodLabel, comparison.recent, maximum, color)
-                }
-                HStack {
-                    Text(tr("截至 ") + comparison.observed.formatted(.dateTime.hour().minute().second()))
-                    Spacer()
-                    if comparison.unobservedBins == 0 { Text(delta(comparison)).monospacedDigit() }
-                }.foregroundStyle(.secondary)
-                Divider()
-            }
-            if let scenario {
-                Text(scenario.label(at: now)).font(.system(size: 14, weight: .semibold)).monospacedDigit()
-            }
-            if let timing { Text(tr("预计用尽时间 ") + timing).monospacedDigit() }
-            if !basis.isEmpty {
-                Text(basis).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .font(.system(size: 11))
-        .frame(width: 246, alignment: .leading)
-        .padding(14)
-    }
-
-    private func periodRow(_ label: String, _ points: Double, _ maximum: Double, _ tint: Color) -> some View {
-        VStack(spacing: 4) {
-            HStack {
-                Text(label)
-                Spacer()
-                Text(amount(points)).monospacedDigit()
-            }
-            MeterBar(fraction: maximum > 0 ? points / maximum : 0, color: tint, height: 4)
-                .accessibilityHidden(true)
-        }
-    }
 }
 
 /// Each bar stretches from a shared foot. The next bar starts rising as the
 /// previous one comes down, without changing the measured values or the layout.
 struct QuotaPaceBars: View {
     nonisolated static let colorDuration = 0.24
-    nonisolated static let fadeDuration = 0.80
     nonisolated private static let canvasHeight: CGFloat = 18
     nonisolated private static let chartHeight: CGFloat = 12
 
@@ -480,6 +342,13 @@ struct QuotaPaceBars: View {
             duration = last + Self.settle
         }
 
+        // Retint each column at its own crest, never the entire series at once.
+        func blend(at index: Int, progress: CGFloat) -> CGFloat {
+            guard old.heights.count == new.heights.count else { return 1 }
+            let x = min(1, max(0, (progress * duration - starts[index]) / Self.crest))
+            return x * x * (3 - 2 * x)
+        }
+
         struct Column: Equatable {
             let height: CGFloat
             let opacity: CGFloat
@@ -487,7 +356,7 @@ struct QuotaPaceBars: View {
         }
 
         func column(at i: Int, progress: CGFloat) -> Column {
-            let from = compatible ? old : new
+            let from = old.heights.count == new.heights.count ? old : new
             let start = from.heights[i], end = new.heights[i]
             let t = progress * duration - starts[i]
             if t <= 0 { return Column(height: start, opacity: from.opacity(at: i)) }
@@ -504,7 +373,9 @@ struct QuotaPaceBars: View {
             let rise = smooth(t / Self.crest)
             let phase = shrinking ? smooth(t / Self.recoil) : rise
             let height = start + (end - start) * phase
-            let opacity = from.opacity(at: i) + (new.opacity(at: i) - from.opacity(at: i)) * phase
+            // Dissolve a change of time scale under the moving crest itself.
+            let fade = compatible ? 1 : 1 - 0.55 * 4 * phase * (1 - phase)
+            let opacity = (from.opacity(at: i) + (new.opacity(at: i) - from.opacity(at: i)) * phase) * fade
             guard end > 0, !new.quiet.contains(i) else { return Column(height: height, opacity: opacity) }
 
             let scan = rise * (1 - smooth((t - Self.crest) / (Self.settle - Self.crest)))
@@ -527,41 +398,37 @@ struct QuotaPaceBars: View {
     let current: QuotaPaceComparison
     let previous: QuotaPaceComparison?
     let animated: Bool
-    let visible: Bool
     let scanNumber: Int
-    let delayScan: Bool
     @Environment(\.displayScale) private var displayScale
+
+    // Animate a monotonically increasing frame number. SwiftUI interpolates
+    // from the painted origin, avoiding a target → zero → target flash.
+    private struct Scan: View, Animatable {
+        let sweep: Sweep
+        let target: CGFloat
+        let scale: CGFloat
+        var animatableData: CGFloat
+
+        var body: some View {
+            let progress = min(1, max(0, 1 + animatableData - target))
+            QuotaPaceBars.plot(sweep, progress: progress, scale: scale)
+        }
+    }
 
     var body: some View {
         let target = Cue(current, scale: displayScale)
         let origin = previous.map { Cue($0, scale: displayScale) } ?? target
-        let sweep = Sweep(from: delayScan ? target : origin, to: target)
-        return Group {
-            if animated {
-                KeyframeAnimator(initialValue: CGFloat(1), trigger: scanNumber) { progress in
-                    Self.plot(sweep, progress: visible ? progress : 1, scale: displayScale)
-                } keyframes: { _ in
-                    KeyframeTrack(\CGFloat.self) {
-                        if visible {
-                            if delayScan {
-                                MoveKeyframe(CGFloat.zero)
-                                LinearKeyframe(0, duration: QuotaHorizonFlap.duration)
-                            } else {
-                                MoveKeyframe(CGFloat.zero)
-                            }
-                            LinearKeyframe(1, duration: sweep.duration + (sweep.compatible ? 0 : Self.fadeDuration))
-                        } else {
-                            MoveKeyframe(CGFloat(1))
-                        }
-                    }
-                }
-            } else {
-                Self.plot(sweep, progress: 1, scale: displayScale)
-            }
-        }
-        .frame(width: 47, height: Self.canvasHeight)
-        .fixedSize()
-        .accessibilityHidden(true)
+        let sweep = Sweep(from: origin, to: target)
+        let frame = CGFloat(scanNumber)
+        Scan(sweep: sweep, target: frame, scale: displayScale, animatableData: frame)
+            // The scan and bar heights share one eased clock. Keep both
+            // endpoints moving so the outermost bars don't appear to pause.
+            .animation(animated && previous != nil
+                       ? .timingCurve(0.32, 0.23, 0.68, 0.77, duration: sweep.duration)
+                       : nil, value: scanNumber)
+            .frame(width: 47, height: Self.canvasHeight)
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 
     private static let historyTint = Color(light: 0x77818B, dark: 0xB3BDC7)
@@ -576,51 +443,38 @@ struct QuotaPaceBars: View {
         }
     }
 
-    static func plot(_ sweep: Sweep, progress timeline: CGFloat, scale: CGFloat) -> some View {
-        // A new scale fades in first so its leading bars get a full scan too.
-        let delay = sweep.compatible ? 0 : Self.fadeDuration
-        let elapsed = timeline * (sweep.duration + delay)
-        let blend = delay > 0 ? min(1, elapsed / delay) : 1
-        let progress = timeline == 1 ? 1 : max(0, (elapsed - delay) / sweep.duration)
-        return Canvas { context, size in
-            func draw(_ cue: Cue, opacity: CGFloat) {
-                let count = cue.heights.count
-                guard count > 0, opacity > 0 else { return }
-                let pitch = (size.width + 1) / CGFloat(count)
-                let width = min(5, ((pitch - 1) * scale).rounded(.down) / scale)
-                var recentTint = QuotaPaceLine.tint(for: cue.direction)
-                if sweep.compatible && sweep.old.direction != cue.direction {
-                    let t = min(1, progress * sweep.duration / Self.colorDuration)
-                    recentTint = QuotaPaceLine.tint(for: sweep.old.direction).mix(with: recentTint, by: t * t * (3 - 2 * t))
+    static func plot(_ sweep: Sweep, progress: CGFloat, scale: CGFloat) -> some View {
+        Canvas { context, size in
+            let cue = sweep.new
+            let count = cue.heights.count
+            guard count > 0 else { return }
+            let pitch = (size.width + 1) / CGFloat(count)
+            let width = min(5, ((pitch - 1) * scale).rounded(.down) / scale)
+            let recentTint = QuotaPaceLine.tint(for: cue.direction)
+            let priorTint = QuotaPaceLine.tint(for: sweep.old.direction)
+            for i in cue.heights.indices {
+                let column = sweep.column(at: i, progress: progress)
+                guard column.height > 0, column.opacity > 0 else { continue }
+                let history = i < count / 2
+                let mix = sweep.blend(at: i, progress: progress)
+                let tint = history ? historyTint : mix == 1 ? recentTint : priorTint.mix(with: recentTint, by: mix)
+                let x = ((CGFloat(i) * pitch + (pitch - 1 - width) / 2) * scale).rounded() / scale
+                let rect = CGRect(x: x, y: cue.baseline - column.height, width: width, height: column.height)
+                let path = Path(roundedRect: rect, cornerRadius: min(column.height, width) / 2)
+                let alpha = column.opacity
+                guard column.scan > 0 else {
+                    context.fill(path, with: .color(tint.opacity(alpha)))
+                    continue
                 }
-                for i in cue.heights.indices {
-                    let column = blend == 1
-                        ? sweep.column(at: i, progress: progress)
-                        : Sweep.Column(height: cue.heights[i], opacity: cue.opacity(at: i))
-                    guard column.height > 0, column.opacity > 0 else { continue }
-                    let history = i < count / 2
-                    let tint = history ? historyTint : recentTint
-                    let x = ((CGFloat(i) * pitch + (pitch - 1 - width) / 2) * scale).rounded() / scale
-                    let rect = CGRect(x: x, y: cue.baseline - column.height, width: width, height: column.height)
-                    let path = Path(roundedRect: rect, cornerRadius: min(column.height, width) / 2)
-                    let alpha = column.opacity * opacity
-                    guard column.scan > 0 else {
-                        context.fill(path, with: .color(tint.opacity(alpha)))
-                        continue
-                    }
-                    // Shade the existing shape once. A second fill would make
-                    // the antialiased edges brighter as the scan passes.
-                    let accent = history ? historyScan : scanTint(for: cue.direction)
-                    let focus = tint.mix(with: accent, by: column.scan)
-                    let gradient = Gradient(colors: [focus.opacity(alpha), tint.opacity(alpha)])
-                    context.fill(path, with: .linearGradient(gradient,
-                        startPoint: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.3),
-                        endPoint: CGPoint(x: rect.midX, y: rect.maxY)))
-                }
+                // Shade the existing shape once. A second fill would make
+                // the antialiased edges brighter as the scan passes.
+                let accent = history ? historyScan : scanTint(for: cue.direction)
+                let focus = tint.mix(with: accent, by: column.scan)
+                let gradient = Gradient(colors: [focus.opacity(alpha), tint.opacity(alpha)])
+                context.fill(path, with: .linearGradient(gradient,
+                    startPoint: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.3),
+                    endPoint: CGPoint(x: rect.midX, y: rect.maxY)))
             }
-            // A different unit or interval has no meaningful per-column delta.
-            if blend < 1 { draw(sweep.old, opacity: 1 - blend) }
-            draw(sweep.new, opacity: blend)
         }
     }
 }

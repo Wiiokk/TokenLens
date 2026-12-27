@@ -95,7 +95,7 @@ struct SessionTimelineView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if !hasCurrentTimeline {
-                ProgressView(tr("正在整理完整会话记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                LensLoadingStatus(tr("正在整理完整会话记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !prepared.estimated.isEmpty && (requests.isEmpty || showEstimates) {
                 estimatedReplies
             } else if requests.isEmpty {
@@ -138,9 +138,6 @@ struct SessionTimelineView: View {
                     RollingNumber(tr("后台/压缩中有 ") + Fmt.tokens(timeline.totals.estimatedTokens) + tr(" tok 为估算"))
                         .font(.mono(10)).foregroundStyle(Palette.warning)
                 }
-                if timeline.totals.unpriced > 0 {
-                    RollingNumber(tr("\(timeline.totals.unpriced) 条金额待核，已知分项已计入。")).font(.mono(10)).foregroundStyle(Palette.warning)
-                }
             }
         }
         .padding(20).frame(width: 900, height: 640)
@@ -148,6 +145,8 @@ struct SessionTimelineView: View {
             let scope = taskID
             async let executionResult = store.executionSnapshot(for: sessionID, fullSession: fullSession,
                                                                  alertClient: activitySession?.client)
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在整理完整会话记录…"), since: loadStarted) }
             let result = await store.timeline(for: sessionID, fullSession: fullSession, client: activitySession?.client)
             guard !Task.isCancelled else { return }
             let rows = await Task.detached(priority: .userInitiated) { TimelinePlotRows(result) }.value

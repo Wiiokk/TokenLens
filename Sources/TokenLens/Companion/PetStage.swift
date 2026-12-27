@@ -301,8 +301,8 @@ final class PetStage {
         let color: NSColor
         switch name {
         case "heart.fill": color = NSColor(red: 1, green: 0.34, blue: 0.47, alpha: 1)
-        case "zzz", "snowflake": color = .systemTeal
-        case "music.note": color = NSColor(red: 0.04, green: 0.70, blue: 0.53, alpha: 1)
+        case "zzz", "snowflake": color = .systemBlue
+        case "music.note": color = .systemIndigo
         default: color = NSColor(red: 1, green: 0.68, blue: 0.08, alpha: 1)
         }
         let style = NSImage.SymbolConfiguration(pointSize: 36, weight: .bold).applying(
@@ -357,7 +357,7 @@ final class PetPortraitView: NSView {
         if target == nil {
             let arrow = CALayer()
             let image = NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(paletteColors: [NSColor.systemTeal]))
+                .withSymbolConfiguration(.init(paletteColors: [NSColor.systemBlue]))
             arrow.contents = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             arrow.contentsGravity = .resizeAspect
             arrow.bounds = CGRect(x: 0, y: 0, width: 23, height: 29)

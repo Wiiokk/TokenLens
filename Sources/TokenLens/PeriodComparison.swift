@@ -264,13 +264,15 @@ struct PeriodComparisonSheet: View {
                         }
                     }
                 }
-            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else { LensLoadingStatus(tr("时段对比")).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .padding(20).frame(width: 716, height: 476)
         .interactionMotion(value: byModel)
         .interactionMotion(value: money)
         .task(id: Query(a: a, b: b, generation: store.analysisGeneration, pricing: settings.pricingRevision, vendor: store.vendorFilter)) {
             result = nil
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("时段对比"), since: loadStarted) }
             let fresh = await store.comparePeriods(a.interval(), b.interval())
             if !Task.isCancelled { result = fresh }
         }

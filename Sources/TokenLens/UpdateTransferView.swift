@@ -21,10 +21,7 @@ struct UpdateTransferView: View {
         if progress.received == total { return tr("正在准备验证…") }
         if progress.bytesPerSecond == 0 { return tr("等待网络传输…") }
         guard let seconds = progress.remainingSeconds else { return tr("正在估算剩余时间…") }
-        if seconds < 60 { return tr("还需约 \(seconds) 秒") }
-        if seconds >= 600 { return tr("还需约 \(Fmt.duration(Double(seconds)))") }
-        let rounded = ((seconds + 2) / 5) * 5
-        return rounded % 60 == 0 ? tr("还需约 \(rounded / 60) 分钟") : tr("还需约 \(rounded / 60) 分 \(rounded % 60) 秒")
+        return Fmt.timeRemaining(seconds)
     }
 
     static func bytes(_ value: Double, speed: Bool = false) -> String {

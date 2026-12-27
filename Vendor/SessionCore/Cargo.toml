@@ -1,0 +1,33 @@
+[workspace]
+members = ["src/crates/*", "src/lens"]
+# The ACP helper is a workspace of its own: its dependencies turn on
+# serde_json's `preserve_order`, which one workspace would share.
+exclude = ["src/apps/acp"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.clippy]
+# Database rows and HUD geometry pass many plain values; naming each tuple
+# or bundling arguments into one-off structs would not make them clearer.
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+# Every crate takes these from here, so one version serves the workspace.
+[workspace.dependencies]
+agent-hud-agents = { path = "src/crates/agents" }
+agent-hud-core = { path = "src/crates/core" }
+agent-hud-l10n = { path = "src/crates/l10n" }
+
+base64 = "=0.22.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+tempfile = "3"

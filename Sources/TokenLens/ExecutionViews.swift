@@ -85,13 +85,15 @@ struct ExecutionSessionView: View {
             }.padding(14)
             Divider()
             if loading {
-                ProgressView(tr("正在整理执行记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                LensLoadingStatus(tr("正在整理执行记录…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ExecutionWorkspace(snapshot: snapshot, scope: tr("当前筛选 · ") + store.snapshot.rangeTitle, sessionID: sessionID)
             }
         }
         .frame(width: 900, height: 640)
         .task(id: sessionID + "|" + String(store.analysisGeneration)) {
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在整理执行记录…"), since: loadStarted) }
             let result = await store.executionSnapshot(for: sessionID)
             guard !Task.isCancelled else { return }
             snapshot = result
@@ -275,10 +277,6 @@ struct ExecutionScoreCard: View {
             if turn.isPartial {
                 Text(tr("此轮部分响应在筛选范围外，完整耗时未计入汇总。"))
                     .font(.mono(9.5)).foregroundStyle(.secondary)
-            }
-            if turn.totals.unpriced > 0 {
-                RollingNumber(tr("\(turn.totals.unpriced) 条记录金额待核，已知分项已计入。"))
-                    .font(.mono(9.5)).foregroundStyle(Palette.warning)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -989,8 +987,7 @@ private struct ExecutionMatrixCard: View {
                     .interactionMotion(value: metric)
             }
             if metric == .cost && snapshot.coverage.unpriced > 0 {
-                RollingNumber(tr("\(snapshot.coverage.unpriced) 条响应金额待核。带 * 的金额仅含已核分项。"))
-                    .font(.mono(9.5)).foregroundStyle(Palette.warning)
+                Text(tr("* 仅含已计费用")).font(.mono(9.5)).foregroundStyle(.secondary)
             }
             if staticPreview {
                 matrixGrid

@@ -2,9 +2,20 @@ import SwiftUI
 
 @main
 struct Entry {
-    static func main() {
-        StartupTrace.mark("boot")
+    @MainActor static func main() {
         let args = CommandLine.arguments
+        if args.contains("--skydive-usage") {
+            guard args.count == 2 else { exit(64) }
+            let snapshot = SkydiveUsageReader.read()
+            do {
+                try FileHandle.standardOutput.write(contentsOf: snapshot.json())
+            } catch {
+                exit(1)
+            }
+            if snapshot.status != .ready { exit(2) }
+            return
+        }
+        StartupTrace.mark("boot")
         if args.count == 2, args[1] == "--claude-cache-statusline" || args[1] == "--claude-cache-tap" {
             ClaudeCacheReplay.capture(passthrough: args[1] == "--claude-cache-tap")
             return
@@ -16,7 +27,9 @@ struct Entry {
         if args.count == 2, args[1] == "--claude-consent-hook" {
             let now = Date.now
             if let data = try? ConsentLedger.readPayload(from: .standardInput) {
-                try? ConsentLedger.handle(data, client: .claudeCode, now: now)
+                if !AgentDecision.handle(data, client: .claudeCode) {
+                    try? ConsentLedger.handle(data, client: .claudeCode, now: now)
+                }
             }
             return
         }
@@ -190,7 +203,7 @@ struct Entry {
 
 enum AppPreferences {
     static var isDemo: Bool {
-        CommandLine.arguments.contains("--demo") || Bundle.main.bundleIdentifier == "local.tokenlens.preview"
+        CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--demo-hud") || Bundle.main.bundleIdentifier == "local.tokenlens.preview"
     }
     static var defaults: UserDefaults {
         isDemo ? (UserDefaults(suiteName: "local.tokenlens.demo.preferences") ?? .standard) : .standard
@@ -215,6 +228,11 @@ struct TokenLensApp: App {
         let diagnostics: AppDiagnostics? = demo ? nil : .standard
         diagnostics?.launched()
         let store = UsageStore(settings: settings, demo: demo, diagnostics: diagnostics)
+        if !demo && CommandLine.arguments.contains("--start-boost") {
+            let stamp = CommandLine.arguments.first { $0.hasPrefix("--boost-since=") }
+            let since = stamp.flatMap { Double($0.dropFirst("--boost-since=".count)) }
+            store.boost.begin(in: store, since: since.map { Date(timeIntervalSince1970: $0) })
+        }
         _navigation = ViewState(initialValue: PageNavigation(defaults: defaults))
         _settings = ViewState(initialValue: settings)
         _store = ViewState(initialValue: store)
@@ -224,10 +242,11 @@ struct TokenLensApp: App {
     var body: some Scene {
         Window("Token Lens", id: "dashboard") {
             RootView(navigation: navigation)
+                .background(ExtraQuotaObserver())
                 .environment(store)
                 .environment(settings)
-                .environment(menuBar.pet.shortcut)
-                .background(MenuBarInstaller(controller: menuBar))
+                .environment(\.companion, menuBar.pet)
+                .background(MenuBarInstaller(controller: menuBar, navigation: navigation))
                 .defaultAppStorage(AppPreferences.defaults)
                 .environment(\.locale, AppLanguage.current.locale)
                 .environment(\.motionDisabled, AppPreferences.isDemo && CommandLine.arguments.contains("--demo-reduced"))
@@ -272,6 +291,7 @@ struct TokenLensApp: App {
 
         Settings {
             SettingsView()
+                .environment(\.companion, menuBar.pet)
                 .defaultAppStorage(AppPreferences.defaults)
                 .environment(\.locale, AppLanguage.current.locale)
                 .environment(store)
@@ -296,8 +316,10 @@ struct PageCommands: Commands {
 
     var body: some Commands {
         CommandMenu(tr("页面")) {
-            ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
-                if p == .execution {
+            ForEach(Array(Page.allCases.filter { $0 != .companion }.enumerated()), id: \.element) { i, p in
+                if p == .hud {
+                    Button(p.title) { navigation.select(p) }.keyboardShortcut("a", modifiers: [.command, .shift])
+                } else if p == .execution {
                     Button(p.title) { navigation.select(p) }.keyboardShortcut("e", modifiers: [.command, .shift])
                 } else {
                     Button(p.title) { navigation.select(p) }

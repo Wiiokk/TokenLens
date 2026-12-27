@@ -103,9 +103,6 @@ struct CostWaterfallView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-            Divider()
-            Text(tr("金额待核   A 期 ") + String(a.unpriced) + tr(" 条   ·   B 期 ") + String(b.unpriced) + tr(" 条"))
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }.padding(14)
             .lensSurface(in: RoundedRectangle(cornerRadius: 11))
@@ -173,7 +170,6 @@ private struct CostProjectDetail: View {
     }
 
     var body: some View {
-        let side = showA ? comparison.first : comparison.second
         let filter = Filter(comparisonID: comparison.id, projects: step.projects, showA: showA, category: category)
         let rows = ready == filter ? matches : []
         let pages = max(1, (rows.count + 49) / 50)
@@ -224,8 +220,6 @@ private struct CostProjectDetail: View {
             .overlay {
                 if ready != filter { ProgressView().controlSize(.small) }
             }
-            let missing = step.projects.reduce(0) { $0 + (side.charges[$1]?.coverage.unpriced ?? 0) }
-            Text(tr("所选项目本期金额待核 ") + String(missing) + tr(" 条")).font(.caption).foregroundStyle(.secondary)
         }.padding(16).frame(width: 650, height: 420)
             .onChange(of: showA) { _, _ in page = 0 }
             .task(id: filter) {
@@ -259,6 +253,6 @@ private struct CostProjectDetail: View {
     private func charge(_ record: AnalysisRecord) -> String {
         guard let category else { return RequestsPage.money(record.charge) }
         if let part = record.parts.first(where: { $0.category == category }) { return Fmt.money(part.amount) }
-        return record.charge.incomplete ? tr("待核") : Fmt.money(0)
+        return record.charge.incomplete ? "—" : Fmt.money(0)
     }
 }

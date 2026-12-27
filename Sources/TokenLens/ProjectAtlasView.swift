@@ -45,9 +45,11 @@ struct ProjectAtlasView: View {
             }
             if let data, query == loadedScope {
                 atlas(data)
-            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else { LensLoadingStatus(tr("月度项目星图")).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.padding(16).frame(width: 775, height: 510)
         .task(id: query) {
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("月度项目星图"), since: loadStarted) }
             let facts = await store.projectDays(domain)
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) { MonthlyAtlas(facts) }

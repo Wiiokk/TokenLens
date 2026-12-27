@@ -1,182 +1,4 @@
 import SwiftUI
-import Charts
-
-// MARK: - Budget
-
-struct BudgetPage: View {
-    @Environment(UsageStore.self) private var store
-    @Environment(AppSettings.self) private var settings
-
-    var body: some View {
-        if store.pricingIsCurrent {
-            budgetContent
-        } else {
-            ProgressView(tr("正在更新预算与费用")).frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private var budgetContent: some View {
-        @Bindable var settings = settings
-        let m = store.month
-        let budget = settings.monthlyBudget
-        let fraction = budget > 0 ? m.spent / budget : 0
-        let empty = m.amount.pricedRecords == 0 && m.amount.unpriced == 0
-        let daily = empty || m.amount.unpriced > 0 ? nil : m.spent / Double(max(1, m.daysElapsed))
-        let forecast = empty ? nil : m.forecast
-        return ScrollView {
-            VStack(spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    GlassCard(padding: 18) {
-                        CardHeader(title: tr("全局月度预算"), subtitle: tr("\(m.monthKey) · 全部来源 · API 等价金额"), symbol: "gauge.with.dots.needle.67percent")
-                        HStack(spacing: 22) {
-                            BudgetRing(fraction: fraction, hasBudget: budget > 0, incomplete: m.amount.unpriced > 0).frame(width: 118, height: 118)
-                            VStack(alignment: .leading, spacing: 10) {
-                                budgetStat(tr("已用"), empty ? tr("暂无记录") : Fmt.coveredMoney(m.amount), numeric: m.amount.pricedRecords > 0 ? m.spent : nil, emphasis: true)
-                                budgetStat(tr("月底预计"), forecast.map { Fmt.money($0) } ?? "—", numeric: forecast)
-                                budgetStat(budget > 0 ? tr("剩余") : tr("预算"), m.remaining(budget: budget).map { Fmt.money($0) } ?? (budget > 0 ? "—" : tr("未设置")), numeric: m.remaining(budget: budget))
-                                budgetStat(tr("日均"), daily.map { Fmt.money($0) } ?? "—", numeric: daily)
-                            }
-                            Spacer()
-                        }
-                        if m.amount.unpriced > 0 {
-                            HStack {
-                                Label(tr("\(m.amount.unpriced) 条金额待核，暂停预测"), systemImage: "exclamationmark.triangle")
-                                    .font(.callout)
-                                Spacer()
-                                OpenPriceSettingsButton()
-                            }
-                        }
-                        if budget > 0, let forecast = m.forecast, forecast > budget {
-                            Label {
-                                RollingNumber(tr("按当前节奏，月底将超出预算 ") + Fmt.money(forecast - budget), value: forecast - budget)
-                            } icon: { Image(systemName: "exclamationmark.triangle.fill") }
-                                .font(.mono(11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .symbolRenderingMode(.multicolor)
-                        }
-                    }
-
-                    GlassCard(padding: 18) {
-                        CardHeader(title: tr("预算设置"), symbol: "slider.horizontal.3")
-                        Form {
-                            TextField(tr("月度预算（\(settings.currency.symbol)）"), value: $settings.monthlyBudget,
-                                      format: .number.precision(.fractionLength(0...2)))
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(tr("提醒阈值"))
-                                    Spacer()
-                                    RollingNumber(Fmt.percent(settings.budgetAlert, digits: 0), value: settings.budgetAlert).monospacedDigit().foregroundStyle(.secondary)
-                                }
-                                Slider(value: $settings.budgetAlert, in: 0.5...1, step: 0.05)
-                                    .accessibilityLabel(tr("预算提醒阈值"))
-                                    .accessibilityValue(Fmt.percent(settings.budgetAlert, digits: 0))
-                            }
-                            Toggle(tr("达到阈值时发送通知"), isOn: $settings.budgetNotify)
-                                .interactionMotion(value: settings.budgetNotify)
-                                .onChange(of: settings.budgetNotify) { _, on in if on { settings.requestNotificationPermission() } }
-                        }
-                        .formStyle(.columns)
-                        .font(.mono(12))
-                    }
-                    .frame(width: 300)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-
-                GlassCard {
-                    CardHeader(title: tr("本月累计花费"), subtitle: tr("全部来源 · ") + m.monthKey, symbol: "chart.line.uptrend.xyaxis")
-                    if empty || m.amount.entirelyUnpriced {
-                        EmptyHint(text: empty ? tr("本月还没有用量记录") : tr("本月记录尚未定价，补齐价格后显示累计金额"))
-                    } else {
-                        HStack(spacing: 12) {
-                            Text(m.amount.unpriced > 0 ? tr("实线 · 已计部分") : tr("实线 · 已计金额"))
-                                .foregroundStyle(Palette.accent)
-                            if budget > 0 {
-                                Text(tr("虚线 · 预算进度参考"))
-                            }
-                        }
-                        .font(.caption)
-                        BudgetChart(month: m, budget: budget).drawOn(trigger: m.monthKey)
-                            .frame(height: 230)
-                    }
-                }
-            }
-            .padding(16)
-        }
-    }
-
-    private func budgetStat(_ label: String, _ value: String, numeric: Double?, emphasis: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(label).font(.mono(10.5)).foregroundStyle(.secondary)
-            RollingNumber(value, value: numeric).font(.mono(emphasis ? 22 : 14, weight: .semibold).monospacedDigit())
-        }
-    }
-}
-
-struct BudgetChart: View {
-    let month: MonthBudget
-    let budget: Double
-    @ViewState private var selection: Date?
-
-    var body: some View {
-        let cal = Calendar.current
-        let start = month.points.first?.date ?? cal.startOfDay(for: .now)
-        let end = cal.date(byAdding: .day, value: month.daysInMonth - 1, to: start)!
-        let nextMonth = cal.date(byAdding: .day, value: month.daysInMonth, to: start)!
-        let pace = StrokeStyle(lineWidth: 1.3, dash: [4, 4])
-        let selected = selection.flatMap { s in month.points.first { cal.isDate($0.date, inSameDayAs: s) } }
-        Chart {
-            ForEach(month.points.filter { !$0.amount.entirelyUnpriced }) { p in
-                AreaMark(x: .value(tr("日期"), p.date, unit: .day), y: .value(tr("累计"), p.spent))
-                    .foregroundStyle(LinearGradient(colors: [Palette.accent.opacity(0.22), Palette.accent.opacity(0.02)],
-                                                    startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value(tr("日期"), p.date, unit: .day), y: .value(tr("累计"), p.spent), series: .value(tr("线"), tr("实际")))
-                    .foregroundStyle(Palette.accent)
-                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
-            }
-            if let latest = month.points.last, !latest.amount.entirelyUnpriced {
-                PointMark(x: .value(tr("日期"), latest.date, unit: .day), y: .value(tr("累计"), latest.spent))
-                    .foregroundStyle(Palette.accent)
-            }
-            if budget > 0 {
-                LineMark(x: .value(tr("日期"), start, unit: .day), y: .value(tr("累计"), budget / Double(month.daysInMonth)),
-                         series: .value(tr("线"), tr("节奏")))
-                    .foregroundStyle(Palette.other)
-                    .lineStyle(pace)
-                LineMark(x: .value(tr("日期"), end, unit: .day), y: .value(tr("累计"), budget), series: .value(tr("线"), tr("节奏")))
-                    .foregroundStyle(Palette.other)
-                    .lineStyle(pace)
-                RuleMark(y: .value(tr("预算"), budget))
-                    .foregroundStyle(Palette.other.opacity(0.5))
-                    .annotation(position: .top, alignment: .leading) {
-                        Text(tr("预算 \(Fmt.money(budget, digits: 0))")).font(.mono(10)).foregroundStyle(.secondary)
-                    }
-            }
-            if let selected {
-                RuleMark(x: .value(tr("日期"), selected.date, unit: .day))
-                    .foregroundStyle(Color.primary.opacity(0.12))
-                    .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                        TooltipSurface {
-                            Text(selected.date.formatted(.dateTime.month().day())).font(.mono(11, weight: .semibold))
-                            TooltipRow(color: Palette.accent, label: tr("累计"), value: Fmt.coveredMoney(selected.amount))
-                        }
-                    }
-            }
-        }
-        .chartXScale(domain: start...nextMonth)
-        .chartXSelection(value: $selection)
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.07))
-                AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, digits: d > 0 && d < 10 ? 2 : 0)).font(.mono(9.5)) } }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: .stride(by: .day, count: 5)) { _ in
-                AxisValueLabel(format: .dateTime.month(.defaultDigits).day()).font(.mono(9.5))
-            }
-        }
-    }
-}
 
 // MARK: - Sources
 
@@ -189,6 +11,7 @@ struct SourcesPage: View {
         ScrollView {
             VStack(spacing: 12) {
                 ScanStatusCard()
+                HUDReadProgressCard(store: store, preferLedger: true)
                 if store.executionGeneration >= 0 {
                     ExecutionCoverageCard(snapshot: store.execution)
                 }
@@ -205,6 +28,7 @@ struct SourcesPage: View {
 
                 GlassCard {
                     CardHeader(title: tr("计价覆盖"), symbol: "tag") {
+                        RangePicker()
                         OpenPriceSettingsButton()
                     }
                     if store.snapshot.models.isEmpty {
@@ -221,7 +45,7 @@ struct SourcesPage: View {
                                 Text(m.model).font(.mono(10.5).monospaced()).foregroundStyle(.secondary)
                                 Spacer()
                                 if m.totals.unpriced > 0 { OpenPriceSettingsButton(model: m.model) }
-                                RollingNumber(m.totals.unpriced > 0 ? tr("待核 \(m.totals.unpriced) 条") : (estimateNote(m) ?? ""), value: m.totals.unpriced > 0 ? Double(m.totals.unpriced) : nil)
+                                Text(m.totals.unpriced > 0 ? Fmt.coveredMoney(m.totals) : (estimateNote(m) ?? ""))
                                     .font(.mono(11)).foregroundStyle(.secondary)
                             }
                         }
@@ -543,7 +367,7 @@ struct DeepSeekCard: View {
                     }.controlSize(.small)
                 } else {
                     Button {
-                        Task { await settings.refreshDeepSeekBalance() }
+                        Task { await settings.refreshDeepSeekBalance(manual: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .symbolEffect(.rotate, options: .repeat(.continuous), isActive: settings.refreshingDeepSeekBalance)
@@ -572,7 +396,8 @@ struct DeepSeekCard: View {
                 }
             } else if settings.refreshingDeepSeekBalance {
                 ProgressView().controlSize(.small)
-
+            } else if settings.hasDeepSeekKey && settings.deepSeekError == nil {
+                Text(tr("点击刷新以读取余额")).font(.callout).foregroundStyle(.secondary)
             }
             if let error = settings.deepSeekError {
                 Label(error, systemImage: "exclamationmark.triangle").font(.mono(11.5)).foregroundStyle(.secondary)

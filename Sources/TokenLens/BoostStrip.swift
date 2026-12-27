@@ -1,8 +1,7 @@
 import SwiftUI
 
 enum BoostStyle {
-    static let change = AnyTransition.offset(y: 9).combined(with: .opacity)
-    static let regular = AnyTransition.offset(y: -9).combined(with: .opacity)
+    // Local to Boost readouts. Never install this color as a window tint.
     static let tint = Color(light: 0xAF4D05, dark: 0xFFAD54)
     static let amber = Color(hex: 0xF08826)
     static let accent = Color(light: 0xB65006, dark: 0xF08826)
@@ -13,13 +12,17 @@ struct BoostSwitch: View {
     @Environment(\.motionDisabled) private var disabled
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.pixelLength) private var pixel
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let on = store.boost.enabled
+        let animate = !reduced && !disabled && !solid && contrast != .increased
         Button { store.boost.toggle(in: store) } label: {
             HStack(spacing: 4) {
                 Image(systemName: on ? "bolt.fill" : "bolt")
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(animate ? .symbolEffect(.replace) : .identity)
+                    .symbolEffect(.bounce, options: .speed(1.25), value: animate && on)
                 Text("Boost").font(.mono(11, weight: .semibold))
             }
             .fixedSize()
@@ -32,7 +35,7 @@ struct BoostSwitch: View {
             .interactionMotion(value: on)
         }
         .buttonStyle(.plain)
-        .background(BoostWave(on: on, animated: !reduced && !disabled))
+        .background(BoostWave(on: on, animated: animate))
         .help(on ? tr("停止本次 Boost 计数") : tr("开启 Boost，日志写入后立即累计新请求的 Token"))
         .accessibilityLabel(tr("Boost 实时计数"))
         .accessibilityValue(on ? tr("已开启") : tr("已关闭"))
@@ -122,13 +125,16 @@ private struct BoostProjectMenu: View {
 /// Switching to an editor beside Token Lens still lets the user watch the numbers.
 struct BoostVisibility: NSViewRepresentable {
     let monitor: BoostMonitor
-    func makeNSView(context: Context) -> Sensor { Sensor(monitor) }
+    var surface: BoostMonitor.Surface = .dashboard
+    func makeNSView(context: Context) -> Sensor { Sensor(monitor, surface: surface) }
     func updateNSView(_ view: Sensor, context: Context) {}
 
     final class Sensor: NSView {
         weak var monitor: BoostMonitor?
-        init(_ monitor: BoostMonitor) {
+        private let surface: BoostMonitor.Surface
+        init(_ monitor: BoostMonitor, surface: BoostMonitor.Surface) {
             self.monitor = monitor
+            self.surface = surface
             super.init(frame: .zero)
         }
         required init?(coder: NSCoder) { nil }
@@ -153,7 +159,7 @@ struct BoostVisibility: NSViewRepresentable {
             let process = ProcessInfo.processInfo
             let hot = process.thermalState == .critical || process.thermalState == .serious
             let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
-            monitor?.setVisibility(visible, conserving: hot || process.isLowPowerModeEnabled)
+            monitor?.setVisibility(visible, conserving: hot || process.isLowPowerModeEnabled, surface: surface)
         }
     }
 }

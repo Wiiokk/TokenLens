@@ -47,7 +47,7 @@ struct UsageReviewSheet: View {
                     }.padding(2)
                 }.id(tab).interactionMotion(value: tab)
             } else if refreshing {
-                ProgressView(tr("正在核对用量…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                LensLoadingStatus(tr("正在核对用量…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(tr("账本正在更新"), systemImage: "arrow.clockwise",
                                        description: Text(tr("更新完成后可重新生成复盘。")))
@@ -58,6 +58,8 @@ struct UsageReviewSheet: View {
         // not trigger a year-long aggregation every second.
         .task(id: refresh) {
             refreshing = true
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在核对用量…"), since: loadStarted) }
             let snapshot = await store.reviewUsage()
             guard !Task.isCancelled else { return }
             data = snapshot
@@ -80,9 +82,7 @@ struct UsageReviewSheet: View {
                     Spacer()
                     if data.canCompare {
                         Text(tr("较上一等长时段 ") + delta(current.totals.cost - previous.totals.cost, data.currency))
-                    } else if current.totals.unpriced > 0 || previous.totals.unpriced > 0 {
-                        Text(tr("本期 \(current.totals.unpriced) 条待核 · 上期 \(previous.totals.unpriced) 条待核"))
-                    } else { Text(tr("上期无记录")) }
+                    } else if previous.totals.requests == 0 { Text(tr("上期无记录")) }
                 }.font(.callout).foregroundStyle(.secondary)
                 ForEach(CostCategory.allCases) { category in
                     let amount = current.components[category] ?? 0
@@ -131,12 +131,12 @@ struct UsageReviewSheet: View {
                 }
             }
         }
+        if store.pricingIsCurrent { SubscriptionValueCard(month: store.month) }
     }
 
     @ViewBuilder private func forExpense(_ label: String, _ amount: PricedAmount, currency: Currency) -> some View {
         if amount.pricedRecords > 0 || amount.unpriced > 0 {
-            let known = amount.entirelyUnpriced ? "" : Fmt.money(amount.value, currency: currency)
-            LabeledContent(label, value: amount.unpriced == 0 ? known : tr("\(known)  \(amount.unpriced) 条待核"))
+            LabeledContent(label, value: Fmt.coveredMoney(amount, currency: currency))
         }
     }
 
@@ -172,7 +172,7 @@ struct UsageReviewSheet: View {
                     }
                     HStack(spacing: 20) {
                         stat(tr("请求"), tr("\(totals.requests) 次"))
-                        stat(tr("平均费用"), sample.meanCost.map { Fmt.billingMoney($0, currency: data.currency) } ?? tr("待核"))
+                        stat(tr("平均费用"), sample.meanCost.map { Fmt.billingMoney($0, currency: data.currency) } ?? "—")
                         stat(tr("缓存命中"), totals.promptSum > 0 ? Fmt.percent(totals.hitRate) : "—")
                         stat(tr("首 Token"), sample.turns > 0 ? String(format: "%.2f s", sample.firstTokenMs / Double(sample.turns) / 1000) : "—")
                             .help(tr("有等待记录的 \(sample.turns) 个回合，每回合只计一次"))
@@ -195,11 +195,7 @@ struct UsageReviewSheet: View {
             }
             if let best = y.bestCacheDay {
                 Divider()
-                LabeledContent(tr("缓存命中最高 · 每天至少 10 次请求"), value: best.date.formatted(.dateTime.month().day()) + "  " + Fmt.percent(best.share))
-            }
-            if let budget = y.budget, y.closedMonths > 0 {
-                LabeledContent(tr("按当前月预算 ") + Fmt.money(budget, currency: currency) + tr(" 回算 · 已结束且可完整计价的月份"),
-                               value: "\(y.withinBudget) / \(y.closedMonths)")
+                LabeledContent(tr("缓存命中最高 · 每天至少 10 次请求"), value: best.date.formatted(.dateTime.locale(AppLanguage.displayLocale).month().day()) + "  " + Fmt.percent(best.share))
             }
         }
         if !y.milestones.isEmpty {
@@ -207,7 +203,7 @@ struct UsageReviewSheet: View {
                 CardHeader(title: tr("项目里程碑"), symbol: "flag")
                 ForEach(y.milestones) { milestone in
                     HStack {
-                        Text(milestone.date.formatted(.dateTime.month().day())).foregroundStyle(.secondary)
+                        Text(milestone.date.formatted(.dateTime.locale(AppLanguage.displayLocale).month().day())).foregroundStyle(.secondary)
                         Text(store.projectCatalog.label(milestone.projectID))
                         Text(milestone.title).fontWeight(.medium).lineLimit(2)
                         Spacer()

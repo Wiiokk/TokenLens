@@ -212,7 +212,8 @@ struct ClaudePaceReadout: View {
                             tr("按 Claude 账户近 ") + Fmt.duration($0.period) + tr(" 的额度消耗推算。")
                         } ?? tr("竖柱显示 Claude 账户的实测消耗，时间预测还需要更多连续读数。")
                         QuotaPaceLine(comparison: comparison, scenario: pace.scenario(at: now), now: now,
-                                      basis: basis, horizons: horizons, placement: pace.placement(at: now, mode: mode))
+                                      basis: basis, horizons: horizons, detailHorizons: pace.horizons,
+                                      placement: pace.placement(at: now, mode: mode))
                             .id(PaceScope(account: pace.reading.scope, window: pace.reading.windowKey,
                                           reset: pace.reading.reset, mode: mode))
                             .transition(.opacity)

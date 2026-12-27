@@ -6,6 +6,38 @@ struct CodexQuotaWorkTests {
     private let now = Date()
     private let account = LedgerIndex.key("account-A")
 
+    @Test func cachedOrderIsIsolatedAcrossAccountsReplacementsAndExpiredWork() {
+        func receipt(_ id: String, age: Double, _ status: CodexWorkReceipt.Status, owner: String? = nil,
+                     observed: Double = 0) -> CodexWorkReceipt {
+            let work = CodexQuotaWork(id: id, date: now.addingTimeInterval(-age), tokens: 300, model: "fixture")
+            return .init(account: owner ?? account, work: work, status: status, observed: now.addingTimeInterval(observed))
+        }
+        var ledger = CodexWorkLedger()
+        let original = [receipt("a", age: 4, .provisional, observed: -3), receipt("c", age: 10, .confirmed),
+                        receipt("e", age: 4, .provisional), receipt("b", age: 10, .confirmed),
+                        receipt("c", age: 12, .excluded, owner: "other")]
+        for row in original { ledger.add(row) }
+        ledger.prepareForLiveUpdates()
+        func ids(_ source: CodexWorkLedger, _ pending: [CodexWorkReceipt] = [], after delay: Double = 0,
+                 early: Bool = true) -> [String]? {
+            source.evidence(account: account, adding: pending, allowProvisional: early,
+                            now: now.addingTimeInterval(delay))?.map(\.id)
+        }
+        #expect(ids(ledger) == ["b", "c", "a", "e"])
+        #expect(ids(ledger, early: false) == ["b", "c"])
+        #expect(ids(ledger, after: 900) == ["b", "c"])
+        #expect(ids(ledger, after: 48 * 3600) == [])
+        let changes = [receipt("a", age: 20, .confirmed), receipt("a", age: 2, .provisional),
+                       receipt("b", age: 10, .excluded), receipt("x", age: 6, .confirmed),
+                       receipt("c", age: 1, .uncovered, owner: "other")]
+        var copy = ledger
+        for row in changes { copy.add(row) }
+        #expect(ids(ledger, changes) == ["a", "c", "x", "e"])
+        #expect(ids(copy) == ids(ledger, changes))
+        #expect(ids(ledger, [receipt("pending", age: 1, .uncovered)]) == nil)
+        #expect(ids(ledger) == ["b", "c", "a", "e"])
+    }
+
     private func starting(review: Bool = false) -> CodexQuotaOwner {
         var owner = CodexQuotaOwner()
         owner.header(["id": "mine", "account_scoped": true, "creator_account_id": "account-A", "model_provider": "openai",

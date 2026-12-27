@@ -58,6 +58,7 @@ struct OfficialUsage: Sendable, Equatable {
 /// so failures fall back to the local estimate.
 @MainActor @Observable
 final class ClaudeAccount {
+    @ObservationIgnored weak var transcriptArchive: ChatArchive?
     enum Status: Equatable {
         case disconnected, checking, connected, needsLogin
         case failed(String)
@@ -234,6 +235,17 @@ final class ClaudeAccount {
             if reply.status == 200,
                let conversation = try? JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any],
                ledger.write(conversation: conversation, id: id) {
+                if defaults.bool(forKey: "archiveEnabled"), let transcriptArchive {
+                    let rows = ChatArchive.webMessages(conversation)
+                    do {
+                        try await transcriptArchive.captureWeb(rows, session: organization + "|" + id,
+                                                               date: OfficialUsage.date(updated) ?? .now)
+                    } catch {
+                        failure = tr("部分对话未同步，稍后重试")
+                        break
+                    }
+                    guard current() else { return }
+                }
                 index[id] = updated
                 wrote += 1
             } else {

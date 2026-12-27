@@ -3,7 +3,8 @@ import QuartzCore
 import SwiftUI
 
 /// The origin is the actual switch, even with the sidebar hidden or a resized window.
-/// The only animated layer is a soft, translucent wave. It never snapshots the dashboard.
+/// A single finite CA transaction drives the amber pulse and a group of
+/// small orbiting stars. No SwiftUI frame ticks, bitmaps, or idle refreshes.
 struct BoostWave: NSViewRepresentable {
     let on: Bool
     let animated: Bool
@@ -20,6 +21,7 @@ struct BoostWave: NSViewRepresentable {
         private let cadence: MotionCadence<Bool>
         private var enabled: Bool
         private weak var wave: CAGradientLayer?
+        private weak var sparks: CALayer?
 
         init(initial: Bool) {
             enabled = initial
@@ -38,6 +40,8 @@ struct BoostWave: NSViewRepresentable {
         func clear() {
             wave?.removeFromSuperlayer()
             wave = nil
+            sparks?.removeFromSuperlayer()
+            sparks = nil
         }
 
         func update(_ on: Bool, animated: Bool) {
@@ -84,11 +88,66 @@ struct BoostWave: NSViewRepresentable {
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            CATransaction.setCompletionBlock { [weak light] in light?.removeFromSuperlayer() }
+            let stars = CALayer()
+            stars.position = point
+            if on {
+                host.addSublayer(stars)
+                flare(in: stars, duration: duration)
+                sparks = stars
+            }
+            CATransaction.setCompletionBlock { [weak light, weak stars] in
+                light?.removeFromSuperlayer()
+                stars?.removeFromSuperlayer()
+            }
             host.addSublayer(light)
             light.add(animation, forKey: "boostWave")
             CATransaction.commit()
             wave = light
+        }
+
+        /// Stagger the four-point glints around the switch. Shape and
+        /// trajectory are fixed at ignition. Rapid reversal clears the group.
+        private func flare(in root: CALayer, duration: Double) {
+            let gold = NSColor(srgbRed: 1, green: 0.78, blue: 0.39, alpha: 1).cgColor
+            let amber = NSColor(BoostStyle.amber).cgColor
+            for i in 0..<8 {
+                let spark = CAShapeLayer()
+                let angle = 0.21 + CGFloat(i) * .pi / 4
+                let r: CGFloat = i.isMultiple(of: 3) ? 5.8 : 3.6
+                let p = CGMutablePath()
+                p.move(to: CGPoint(x: 0, y: -r))
+                for k in 0..<4 {
+                    let a = CGFloat(k) * .pi / 2
+                    p.addQuadCurve(to: CGPoint(x: r * cos(a), y: r * sin(a)), control: .zero)
+                }
+                p.closeSubpath()
+                spark.path = p
+                spark.fillColor = [gold, amber, NSColor.white.cgColor][i % 3]
+                spark.opacity = 0
+                spark.contentsScale = window?.backingScaleFactor ?? 2
+                root.addSublayer(spark)
+                let path = CGMutablePath()
+                let reach: CGFloat = i.isMultiple(of: 2) ? 77 : 55
+                path.move(to: CGPoint(x: 20 * cos(angle), y: 7 * sin(angle)))
+                path.addQuadCurve(to: CGPoint(x: reach * cos(angle + 0.55), y: reach * 0.65 * sin(angle + 0.55)),
+                                  control: CGPoint(x: reach * cos(angle), y: reach * 0.65 * sin(angle)))
+                let travel = CAKeyframeAnimation(keyPath: "position")
+                travel.path = path
+                travel.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                let twinkle = CAKeyframeAnimation(keyPath: "opacity")
+                twinkle.values = [0, 1, 0.82, 0]
+                twinkle.keyTimes = [0, 0.22, 0.51, 1]
+                let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+                scale.values = [0.12, 1.15, 0.84, 0.08]
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = -0.45
+                spin.toValue = 1.1
+                let group = CAAnimationGroup()
+                group.animations = [travel, twinkle, scale, spin]
+                group.duration = duration * 0.79
+                group.beginTime = CACurrentMediaTime() + Double(i % 4) * 0.035
+                spark.add(group, forKey: "twinkle")
+            }
         }
     }
 }

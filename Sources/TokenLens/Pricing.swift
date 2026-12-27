@@ -32,6 +32,9 @@ struct PriceRule: Codable, Identifiable, Hashable, Sendable {
     /// Scheduled change in all token rates; the cutoff uses the timestamp of the request.
     var rateChangeAt: Date? = nil
     var rateChangeFactor: Double? = nil
+    /// Optional for existing local rules and price history. Set only from
+    /// complete, proportional Standard and Fast tables for the exact model.
+    var publishedFastFactor: Double? = nil
     var note: String = ""
 
     var key: String { pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -223,6 +226,7 @@ struct PriceBook: Sendable {
         switch (event.vendor, speed) {
         case (.anthropic, "fast"): return 2
         case (.openai, "fast"), (.openai, "priority"):
+            if let factor = rule.publishedFastFactor, factor.isFinite, factor >= 1 { return factor }
             switch rule.key {
             case "gpt-5.5": return 2.5
             case "gpt-4.1", "gpt-4.1-mini": return 1.75
@@ -408,7 +412,7 @@ struct PriceBook: Sendable {
         if let change = r.rateChangeAt, e.date >= change { out.append(tr("促销结束后标准价")) }
         if let factor = servedFactor(r, e) {
             if factor != 1 { out.append(RequestMode.speedLabel(e.mode.speed ?? "fast") + " ×" + factor.formatted()) }
-        } else { out.append(tr("响应档位价格待核")) }
+        } else { out.append(tr("该档位未定价")) }
         if let t = r.longThreshold, e.promptSize > t { out.append(tr("长上下文价（>\(t / 1000)K）")) }
         if e.write1h > 0 && r.vendor == .anthropic && (long ? r.longCacheWrite ?? r.cacheWrite : r.cacheWrite) == nil {
             out.append(tr("1 小时缓存写 ×2"))

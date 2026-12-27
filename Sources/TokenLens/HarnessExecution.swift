@@ -31,6 +31,10 @@ struct HarnessActivityState: Codable, Sendable {
             }
         }
         if let turn = turnID ?? currentTurn {
+            if var record = ledger.turns[turn], record.endedAt == nil, date > record.observedAt {
+                record.observedAt = date
+                ledger.turns[turn] = record
+            }
             if type == "session/title-llm-request" || type == "web/deepseek-search-llm-request" {
                 let id = turn + "|" + type + "|" + (sequence.map(String.init) ?? String(date.timeIntervalSince1970))
                 ledger.activities[id] = ExecutionActivity(id: id, threadID: thread, turnID: turn, kind: .auxiliary,
@@ -54,6 +58,12 @@ struct HarnessActivityState: Codable, Sendable {
             turn.observedAt = max(date, turn.observedAt)
             turn.model = model
             if type == "turn/start" {
+                if let end = turn.endedAt {
+                    guard date > end, turn.status == "failed" || turn.status == "interrupted" else { return }
+                    turn.endedAt = nil
+                    turn.durationMs = nil
+                    turn.status = "inProgress"
+                }
                 turn.startedAt = date
                 firstAttemptTurn = turnID
                 currentTurn = turnID

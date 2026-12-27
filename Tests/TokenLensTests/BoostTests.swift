@@ -49,6 +49,29 @@ struct BoostTests {
                    output: 10, write5m: 0, write1h: 0, cacheRead: 0, fast: false)
     }
 
+    @MainActor @Test func monitorSharesProviderTotalsAndRejectsLateWritesAcrossRestarts() throws {
+        let scope = UsageScope.vendor(.openai)
+        let monitor = BoostMonitor()
+        monitor.reset(scope: scope, since: start)
+        let event = row("initial", tokens: 200)
+        let receipt = try #require(BoostReading(event, scope: scope, since: start))
+        let revised = try #require(BoostReading(row("initial", tokens: 280), scope: scope, since: start))
+        let other = try #require(BoostReading(row("second", at: 2, tokens: 360, project: "Lyra"), scope: scope, since: start))
+        monitor.ingestTail([receipt, receipt, other], at: start.addingTimeInterval(3))
+        monitor.ingestTail([revised, receipt], at: start.addingTimeInterval(4))
+        #expect(monitor.readout.requests == 2 && monitor.readout.tokens == 640)
+        #expect(monitor.providerReadouts[.chatgpt] == monitor.readout)
+        monitor.select("Lyra")
+        #expect(monitor.readout.requests == 1 && monitor.readout.tokens == 360)
+        #expect(monitor.providerReadouts[.chatgpt] == monitor.readout)
+        monitor.reset(scope: nil)
+        monitor.ingestTail([other])
+        #expect(monitor.readout.requests == 0 && monitor.providerReadouts.isEmpty)
+        monitor.reset(scope: scope, since: start.addingTimeInterval(5))
+        monitor.ingestTail([revised, other])
+        #expect(monitor.readout.tokens == 0 && monitor.project == nil)
+    }
+
     @Test func sessionScopeProjectsAndLedgerHandoff() throws {
         let scope = UsageScope.vendor(.openai)
         var counter = BoostCounter(start: start, scope: scope)

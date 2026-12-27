@@ -77,25 +77,30 @@ struct SessionsPage: View {
     @Bindable var browser: SessionBrowserState
 
     var body: some View {
+        history.padding(14)
+    }
+
+    private var history: some View {
         let key = SessionListQuery(filter: filter, interval: store.snapshot.interval, vendor: store.snapshot.vendor, client: store.snapshot.client,
                                    currency: store.settings.displayBook.display, generation: store.analysisGeneration)
         let loaded = browser.applied?.sharesScope(with: key) == true
         let result = browser.result
         let rows = loaded ? result.rows : []
-        VStack(spacing: 10) {
+        return VStack(spacing: 10) {
             SummaryStrip(items: summary(loaded ? result : nil))
             HStack(spacing: 10) {
                 ClientFilterPicker(client: $filter.client)
                 if filter.client != nil || !filter.query.isEmpty {
                     Button(tr("清除筛选")) { filter.client = nil; filter.query = "" }.buttonStyle(.link)
                 }
-                Spacer()
+                Spacer(minLength: 4)
+                RangePicker()
             }
             GlassCard(padding: 8) {
                 // Do not insert an empty NSTableView and replace all rows while
                 // AppKit is still asking its delegate to measure the first batch.
                 if browser.applied == nil {
-                    ProgressView(tr("正在整理会话…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    LensLoadingStatus(tr("正在整理会话…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     SessionTable(rows: rows, selection: $browser.selection, sortOrder: $filter.sort)
                     .contextMenu(forSelectionType: SessionRow.ID.self) { ids in
@@ -120,12 +125,13 @@ struct SessionsPage: View {
                 Spacer()
             }
         }
-        .padding(14)
         .task(id: key) {
             guard browser.applied != key else { return }
             if !filter.query.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
             }
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在整理会话…"), since: loadStarted) }
             let input = store.snapshot.sessions
             let worker = Task.detached(priority: .userInitiated) {
                 SessionListResult(rows: key.filter.apply(to: input))
@@ -249,7 +255,7 @@ struct SessionInspector: View {
                     Label(row.vendor.label + " · " + localizedLabel(row.client.rawValue), systemImage: row.vendor.symbol)
                         .font(.mono(11, weight: .medium)).foregroundStyle(.secondary)
                     Text(row.title).font(.mono(15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-                    Text(tr("\(row.project) · \(row.start.formatted(.dateTime.month().day().hour().minute())) 起 · 活跃 \(Fmt.shortDuration(row.duration))")
+                    Text(tr("\(row.project) · \(row.start.formatted(.dateTime.locale(AppLanguage.displayLocale).month().day().hour().minute())) 起 · 活跃 \(Fmt.shortDuration(row.duration))")
                          + (row.span > row.duration * 1.5 && row.span > 3600 ? tr("（跨 \(Fmt.shortDuration(row.span))）") : ""))
                         .font(.mono(11)).foregroundStyle(.secondary)
                 }
@@ -265,16 +271,12 @@ struct SessionInspector: View {
                     inspectorStat(tr("命中率"), Fmt.percent(timeline.totals.hitRate))
                 }
 
-                HStack {
-                    Button { showModelComparison = true } label: {
-                        Label(tr("换模型试算"), systemImage: "arrow.left.arrow.right")
-                    }
-                    if row.client != .chat {
-                        Button { showExecution = true } label: {
-                            Label(tr("执行乐谱与协作"), systemImage: "chart.bar.doc.horizontal")
-                        }
-                    }
-                }.buttonStyle(.glass).controlSize(.small)
+                ViewThatFits(in: .horizontal) {
+                    HStack { sessionActions }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading) { sessionActions }
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(tr("Token 构成")).font(.mono(12, weight: .semibold))
@@ -401,6 +403,18 @@ struct SessionInspector: View {
         }
         .lensSheet(isPresented: $showTimeline) { SessionTimelineView(sessionID: row.id, title: row.title) }
         .lensSheet(isPresented: $showExecution) { ExecutionSessionView(sessionID: row.id) }
+    }
+
+    @ViewBuilder private var sessionActions: some View {
+        Button { showModelComparison = true } label: {
+            Label(tr("换模型试算"), systemImage: "arrow.left.arrow.right")
+        }
+        if row.client != .chat {
+            Button { showExecution = true } label: {
+                Label(tr("执行分析"), systemImage: "chart.bar.doc.horizontal")
+            }
+            .help(tr("执行乐谱与协作"))
+        }
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

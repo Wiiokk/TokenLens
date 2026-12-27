@@ -1,7 +1,28 @@
 import SwiftUI
+import QuartzCore
 
 @Observable final class VisibleDocument {
     var page: Page?
+}
+
+/// A hidden table can stay attached for scroll and selection continuity. Its
+/// retained SwiftUI subtree no longer animates incoming ledger updates.
+private struct ResidentTable<Content: View>: View {
+    let page: Page
+    let visibility: VisibleDocument
+    let content: Content
+    @Environment(\.motionDisabled) private var disabled
+
+    var body: some View {
+        let paused = disabled || visibility.page != page
+        content.environment(\.motionDisabled, paused)
+            .transaction {
+                if paused {
+                    $0.animation = nil
+                    $0.disablesAnimations = true
+                }
+            }
+    }
 }
 
 /// Keep table views warm during rapid navigation. Detach chart pages as soon
@@ -13,8 +34,16 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> Viewport { Viewport() }
 
     func updateNSView(_ viewport: Viewport, context: Context) {
-        let root = AnyView(content().environment(\.self, context.environment).environment(viewport.visibility))
+        let body = content()
+        let root: AnyView
+        if page == .requests || page == .sessions {
+            root = AnyView(ResidentTable(page: page, visibility: viewport.visibility, content: body)
+                .environment(\.self, context.environment).environment(viewport.visibility))
+        } else {
+            root = AnyView(body.environment(\.self, context.environment).environment(viewport.visibility))
+        }
         viewport.show(page, root: root)
+        viewport.present(context.environment.documentEntrance)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Viewport, context: Context) -> CGSize? {
@@ -27,6 +56,25 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
         private var current: Page?
         private let document = NSView()
         private var coolDown: Task<Void, Never>?
+        private var lastEntrance: UInt?
+
+        // Only the document layer moves. AppKit's split panes, table geometry,
+        // toolbar and hit targets remain at their final positions throughout.
+        func present(_ sequence: UInt?) {
+            guard lastEntrance != sequence else { return }
+            lastEntrance = sequence
+            guard let layer = document.layer else { return }
+            let key = "TokenLens.documentEntrance"
+            layer.removeAnimation(forKey: key)
+            guard sequence != nil else { return }
+            let slide = CABasicAnimation(keyPath: "transform.translation.x")
+            slide.isAdditive = true
+            slide.fromValue = MotionVisit.pageTravel
+            slide.toValue = 0
+            slide.duration = MotionVisit.pageEntranceDuration
+            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(slide, forKey: key)
+        }
 
         private func coolHiddenPages() {
             for (page, host) in hosts where page != current && page != .requests && host.superview != nil {
@@ -36,7 +84,7 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
 
         private func scheduleCoolDown() {
             coolDown?.cancel()
-            if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            if ProcessInfo.processInfo.isLowPowerModeEnabled || window?.occlusionState.contains(.visible) != true {
                 coolHiddenPages()
                 return
             }
@@ -101,6 +149,11 @@ struct FrequentPageHost<Content: View>: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if window == nil {
+                coolDown?.cancel()
+                present(nil)
+                coolHiddenPages()
+            }
             needsLayout = true
         }
 

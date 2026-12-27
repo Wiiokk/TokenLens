@@ -32,7 +32,7 @@ struct QuotaPaceRotation {
 
         func eligible(at now: Date) -> QuotaPaceHorizons {
             func ready(_ value: QuotaPaceComparison?) -> QuotaPaceComparison? {
-                QuotaPaceCadence.eligible(value, now: now, boosted: boosted)
+                QuotaPaceRotation.eligible(value, now: now, boosted: boosted)
             }
             guard let horizons else { return .init(short: ready(fallback)) }
             var short = ready(horizons.short)
@@ -53,74 +53,120 @@ struct QuotaPaceRotation {
         }
     }
 
-    private var short = QuotaPaceCadence()
-    private var long = QuotaPaceCadence()
+    /// A partial Boost preview is useful, but its bars do not imply a reliable trend.
+    static func eligible(_ sample: QuotaPaceComparison?, now: Date, boosted: Bool) -> QuotaPaceComparison? {
+        guard let sample, sample.current(at: now) else { return nil }
+        guard boosted || (sample.direction != nil && sample.period >= 30 && sample.unobservedBins == 0) else { return nil }
+        return sample
+    }
+
+    private var latest = QuotaPaceHorizons()
     private var phaseStart: Instant?
+    private var frameAt: Instant?
+    private var expiry: Instant?
     private var motion = false
-    private(set) var scanAt: Instant?
     private(set) var scanNumber = 0
-    private(set) var scanAfterFlip = false
     private(set) var scanOrigin: QuotaPaceComparison?
     private(set) var placement: QuotaPacePlacement = .rotating
     private(set) var switchAt: Instant?
     private(set) var showingLong = false
-    var started: Bool { short.started || long.started }
-    var boosted: Bool { short.boosted }
-    var deadline: Instant? { [scanAt, switchAt, short.deadline, long.deadline].compactMap { $0 }.min() }
-    var active: QuotaPaceCadence { showingLong ? long : short }
-    var displayed: QuotaPaceHorizons { .init(short: short.displayed, long: long.displayed) }
+    private(set) var started = false
+    private(set) var boosted = false
+    private(set) var displayed = QuotaPaceHorizons()
+    var active: QuotaPaceComparison? { showingLong ? displayed.long : displayed.short }
+
+    /// A supported frame may live up to its replacement slot. Fresh matching
+    /// observations extend the display only, never the forecast or its timestamp.
+    private func supportedUntil(_ current: QuotaPaceComparison?, by incoming: QuotaPaceComparison?) -> Date? {
+        guard let current else { return nil }
+        guard let incoming, incoming.unit == current.unit, incoming.period == current.period,
+              incoming.observed > current.observed, incoming.direction != nil else { return current.validUntil }
+        return incoming.validUntil
+    }
+
+    func snapshot(at now: Date) -> QuotaPaceComparison? {
+        let waiting = showingLong ? latest.long : latest.short
+        guard let active, active.observed <= now,
+              let end = supportedUntil(active, by: waiting), end > now else { return nil }
+        return active
+    }
+
+    // With no pending change there is no wakeup just to replay a highlight.
+    var deadline: Instant? {
+        [latest == displayed ? nil : frameAt, switchAt, expiry].compactMap { $0 }.min()
+    }
 
     mutating func receive(_ input: Input, now: Date, at tick: Instant) {
-        let previous = displayed
+        if input.boosted != boosted || placement != input.placement {
+            self = Self()
+        }
+        started = true
         motion = input.motion
+        boosted = input.boosted
         placement = input.placement
-        let pair = input.eligible(at: now)
-        short.receive(pair.short, now: now, at: tick, boosted: input.boosted)
-        long.receive(pair.long, now: now, at: tick, boosted: input.boosted)
-        reconcile(at: tick, previous: previous)
+        latest = input.eligible(at: now)
+        reconcile(now: now, at: tick)
     }
 
     mutating func flush(now: Date, at tick: Instant) {
-        let previous = displayed
-        short.flush(now: now, at: tick)
-        long.flush(now: now, at: tick)
-        reconcile(at: tick, previous: previous)
+        if latest.short?.current(at: now) != true { latest.short = nil }
+        if latest.long?.current(at: now) != true { latest.long = nil }
+        reconcile(now: now, at: tick)
     }
 
-    // One clock for refresh, expiry, light and horizon. A Boost reading may
-    // change the heights every five seconds but cannot restart the light.
-    private mutating func reconcile(at tick: Instant, previous: QuotaPaceHorizons) {
+    // One publication commits both horizons, the active badge and the sweep.
+    // Neither a late timer nor a second receipt at the boundary starts a replay.
+    private mutating func reconcile(now: Date, at tick: Instant) {
+        let old = active
         let wasLong = showingLong
+        // No timer is armed for an empty slot. If the first fresh sample
+        // arrives just before a flip, merge it into that flip instead of
+        // starting a sweep that cannot finish.
+        if let boundary = frameAt, let flip = switchAt, tick >= boundary,
+           tick < flip, flip - tick < .seconds(2) { frameAt = flip }
+        let due = frameAt.map { tick >= $0 } ?? true
+        let flipDue = switchAt.map { tick >= $0 } ?? false
+        func frame(_ current: QuotaPaceComparison?, _ incoming: QuotaPaceComparison?) -> QuotaPaceComparison? {
+            guard !due, !flipDue, incoming != nil, let end = supportedUntil(current, by: incoming),
+                  end > now else { return incoming }
+            return current
+        }
+        displayed = .init(short: frame(displayed.short, latest.short), long: frame(displayed.long, latest.long))
         selectHorizon(at: tick)
-        guard motion, let sample = active.displayed, sample.direction != nil else {
-            scanAt = nil
+        let changedHorizon = wasLong != showingLong
+        if changedHorizon {
+            // A disappearing scale or a flip must use the newest visible reading.
+            displayed = latest
+            selectHorizon(at: tick)
+        }
+
+        guard let current = active else {
+            frameAt = nil
+            expiry = nil
             scanOrigin = nil
             return
         }
-        guard let due = scanAt else {
-            scanAt = tick.advanced(by: Self.scanInterval)
-            return
+        if due || changedHorizon {
+            let anchor = frameAt.flatMap { tick >= $0 && tick - $0 < .seconds(1) ? $0 : nil } ?? tick
+            frameAt = anchor.advanced(by: Self.scanInterval)
         }
-        guard tick >= due else { return }
+        let expires = [supportedUntil(displayed.short, by: latest.short),
+                       supportedUntil(displayed.long, by: latest.long)].compactMap { $0 }.min()
+        expiry = expires.map { tick.advanced(by: .seconds(max(0, $0.timeIntervalSince(now)))) }
+
+        guard motion else { scanOrigin = nil; return }
+        guard let old, old != current || changedHorizon else { return }
+        scanOrigin = old
         scanNumber += 1
-        scanAfterFlip = wasLong != showingLong
-        // Never replay an older height change when a scan has no new data.
-        let prior = showingLong ? previous.long : previous.short
-        scanOrigin = prior == sample ? nil : prior
-        // Absorb timer tolerance without scheduling a catch-up burst after sleep.
-        let anchor = tick - due < .seconds(1) ? due : tick
-        scanAt = anchor.advanced(by: Self.scanInterval)
     }
 
     private mutating func selectHorizon(at tick: Instant) {
-        // Retain time already spent on the surviving scale if the other
-        // briefly expires. An absent scale must not schedule a wake-up.
-        if active.displayed == nil {
-            showingLong = long.displayed != nil
+        if active == nil {
+            showingLong = displayed.long != nil
             phaseStart = nil
         }
-        if phaseStart == nil, active.displayed != nil { phaseStart = tick }
-        guard let near = short.displayed, let far = long.displayed,
+        if phaseStart == nil, active != nil { phaseStart = tick }
+        guard let near = displayed.short, let far = displayed.long,
               near.direction != nil, far.direction != nil,
               near.unit == far.unit, near.period < far.period, let start = phaseStart else {
             switchAt = nil
@@ -128,7 +174,6 @@ struct QuotaPaceRotation {
         }
         let next = start.advanced(by: Self.dwell)
         guard tick >= next else { switchAt = next; return }
-        // Never replay missed flips after sleep.
         showingLong.toggle()
         let anchor = tick - next < .seconds(1) ? next : tick
         phaseStart = anchor

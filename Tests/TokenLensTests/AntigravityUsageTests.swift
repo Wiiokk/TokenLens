@@ -187,3 +187,19 @@ extension AntigravityUsageTests {
         #expect(AntigravityWorkspace.directories(for: [file.path]).isEmpty)
     }
 }
+
+extension AntigravityUsageTests {
+    @Test func retryAndUnknownResultDoNotConsumeThePendingTurnOrReportAnError() throws {
+        for (status, expected) in [("SUCCESS", "completed"), ("ERROR", "failed"), ("CANCELLED", "interrupted")] {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let input = #"{"event":"step_update","step_update":{"conversation_id":"demo","step_index":0,"state":"DONE","step_type":"user_input"}}"#
+            func end(_ value: String) -> String {
+                #"{"event":"result","result":{"conversation_id":"demo","status":"\#(value)"}}"#
+            }
+            _ = try capture([stream[0], input, stream[2], end("RETRYING"), end("UNKNOWN"), end(status)], at: root)
+            let result = UsageLoader.load(config: config(root), cache: [:])
+            #expect(result.execution.turns["antigravity:demo:turn:0"]?.status == expected)
+        }
+    }
+}

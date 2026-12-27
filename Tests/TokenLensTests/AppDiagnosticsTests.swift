@@ -3,6 +3,24 @@ import Testing
 @testable import TokenLens
 
 struct AppDiagnosticsTests {
+    @Test func weeklyReasonDoesNotDependOnTranslatedOrRotatingText() {
+        var value = CodexQuotaForecast.empty
+        func reason(syncing: Bool = false, computing: Bool = false) -> AppDiagnostics.WeeklyState {
+            .reason(value, at: .now, computing: computing, syncing: syncing)
+        }
+        #expect(reason(computing: true) == .calculating)
+        value.waitingReason = .awaitingConfirmedWork
+        #expect(reason() == .unconfirmed)
+        value.waitingReason = .unmatchedWork
+        #expect(reason() == .unmatched)
+        value.atMeasurement = true
+        #expect(reason() == .measured)
+        #expect(reason(syncing: true) == .syncing)
+        value.unattributedUsage = 1.2
+        #expect(reason() == .unaccounted)
+        #expect(AppDiagnostics.WeeklyState(rawValue: "sensitive info") == nil)
+    }
+
     private func directory() -> URL {
         FileManager.default.temporaryDirectory.appending(path: "tokenlens-diagnostic-tests-\(UUID())")
     }

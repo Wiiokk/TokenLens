@@ -46,15 +46,45 @@ struct CodexWorkLedger: Sendable {
     private var rows: [String: [String: CodexWorkReceipt]] = [:]
     private(set) var digest = 0
 
+    // A completed scan is shared by the dashboard and live tail. Only sort
+    // accounts that are actually viewed, once for this immutable snapshot.
+    // A write detaches the cache before mutating the value-type dictionary.
+    private final class Order: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sorted: [String: [CodexWorkReceipt]] = [:]
+
+        func values(for account: String, rows: [String: CodexWorkReceipt]) -> [CodexWorkReceipt] {
+            lock.withLock {
+                if let existing = sorted[account] { return existing }
+                let values = rows.values.sorted(by: CodexWorkLedger.earlier)
+                sorted[account] = values
+                return values
+            }
+        }
+    }
+    private var order: Order?
+    mutating func prepareForLiveUpdates() {
+        if !rows.isEmpty && order == nil { order = Order() }
+    }
+
+    private static func earlier(_ a: CodexWorkReceipt, _ b: CodexWorkReceipt) -> Bool {
+        if a.work.date != b.work.date { return a.work.date < b.work.date }
+        return a.work.id < b.work.id
+    }
+
+    private static func replaces(_ old: CodexWorkReceipt?, with new: CodexWorkReceipt) -> Bool {
+        guard let old else { return true }
+        if new.status == .provisional { return old.status == .provisional && old.observed < new.observed }
+        return old.status == .provisional ||
+            (old.observed, old.status.rawValue) < (new.observed, new.status.rawValue)
+    }
+
     mutating func add(_ receipt: CodexWorkReceipt) {
         let account = receipt.account, id = receipt.work.id
-        if let old = rows[account]?[id] {
-            if old == receipt || (old.status != .provisional && receipt.status == .provisional)
-                || (old.status == .provisional && receipt.status == .provisional && old.observed >= receipt.observed)
-                || (old.status != .provisional && receipt.status != .provisional &&
-                    (old.observed, old.status.rawValue) >= (receipt.observed, receipt.status.rawValue)) { return }
-            digest ^= old.hashValue
-        }
+        let old = rows[account]?[id]
+        guard Self.replaces(old, with: receipt) else { return }
+        order = nil
+        if let old { digest ^= old.hashValue }
         rows[account, default: [:]][id] = receipt
         digest ^= receipt.hashValue
     }
@@ -66,22 +96,39 @@ struct CodexWorkLedger: Sendable {
     /// nil means the verified stream has an outstanding attribution gap. An empty
     /// array is a complete ledger with no applicable work for this account.
     func evidence(account: String, adding extra: [CodexWorkReceipt], allowProvisional: Bool, now: Date) -> [CodexQuotaWork]? {
-        var ledger = self
-        for receipt in extra where receipt.account == account { ledger.add(receipt) }
+        let base = rows[account] ?? [:]
+        var updates: [String: CodexWorkReceipt] = [:]
+        for row in extra where row.account == account {
+            let id = row.work.id
+            if Self.replaces(updates[id] ?? base[id], with: row) { updates[id] = row }
+        }
+        let ordered = order?.values(for: account, rows: base) ?? base.values.sorted(by: Self.earlier)
+        let tail = updates.values.sorted(by: Self.earlier)
         let lower = now.addingTimeInterval(-48 * 3600)
-        guard let values = ledger.rows[account]?.values else { return [] }
-        // An exceptional burst exhausted this stream's in-flight pool matching buffer.
-        // Keep the official value until uncertain work can no longer affect a live estimate.
-        guard !values.contains(where: { $0.status == .uncovered && $0.observed <= now
-            && now.timeIntervalSince($0.work.date) < 900 }) else { return nil }
-        return values.compactMap { row in
-            guard row.work.date >= lower, row.work.date <= now, row.observed <= now,
-                  row.status == .confirmed || (allowProvisional && row.status == .provisional) else { return nil }
+        var result: [CodexQuotaWork] = []
+        result.reserveCapacity(ordered.count + tail.count)
+        var i = 0, j = 0
+        while i < ordered.count || j < tail.count {
+            let row: CodexWorkReceipt
+            if j < tail.count && (i == ordered.count || Self.earlier(tail[j], ordered[i])) {
+                row = tail[j]
+                j += 1
+            } else {
+                row = ordered[i]
+                i += 1
+                if !updates.isEmpty && updates[row.work.id] != nil { continue }
+            }
+            // Time and policy are evaluated on every read, including cache hits.
+            guard row.observed <= now, row.work.date >= lower else { continue }
+            let age = now.timeIntervalSince(row.work.date)
+            if row.status == .uncovered && age < 900 { return nil }
+            guard age >= 0, row.status == .confirmed ||
+                    (allowProvisional && row.status == .provisional && age <= 900) else { continue }
             var work = row.work
             work.provisional = row.status == .provisional
             work.confirmedAt = row.status == .confirmed ? row.observed : nil
-            if work.provisional && now.timeIntervalSince(work.date) > 900 { return nil }
-            return work
-        }.sorted { ($0.date, $0.id) < ($1.date, $1.id) }
+            result.append(work)
+        }
+        return result
     }
 }

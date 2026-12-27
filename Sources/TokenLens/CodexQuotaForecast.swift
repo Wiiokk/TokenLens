@@ -39,6 +39,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
     var shortComparison: QuotaPaceComparison?
     var horizons = QuotaPaceHorizons()
     var estimate: CodexQuotaEstimate?
+    var weeklyPace: WeeklyDepletionPace?
     var atMeasurement = false
     var waitingReason: CodexQuotaEstimate.WaitingReason?
     var lastActivity: Date?
@@ -148,10 +149,15 @@ struct CodexQuotaForecast: Equatable, Sendable {
             }
         }
         var shared: CodexQuotaEstimate.SharedUsage? = isShared ? .init() : nil
-        let fit: CodexQuotaEstimate.Fit = report.supportsCodexWork
+        var fit: CodexQuotaEstimate.Fit = report.supportsCodexWork
             ? CodexQuotaEstimate.evaluate(points: points, work: work, reset: reset, now: now, weekly: weekly,
                                           boosted: boosted, shared: &shared)
             : .unavailable
+        if weekly, boosted, fit == .waiting(.insufficientSteps) || (fit == .atMeasurement && shared?.unexplained != nil),
+           let early = CodexQuotaEstimate.boostStart(readings: readings, root: root, account: account,
+               pool: report.id, window: window.id, reset: reset, points: points, work: work, now: now) {
+            fit = .estimated(early)
+        }
         // Start the pace at the new measured balance, even once estimates resume.
         // A one-time unexplained debit must not become the projected burn rate.
         var cutoff = snapshot.observedAt.addingTimeInterval(-lookback)
@@ -204,9 +210,10 @@ struct CodexQuotaForecast: Equatable, Sendable {
         // affects the calibrated estimate, the weighted rate or the ETA.
         let horizons = QuotaPaceHorizons.adaptive(points, work: report.supportsCodexWork ? work : [],
                                                    since: receiptStart, now: now)
+        let weeklyPace = weekly && shared?.unexplained == nil ? WeeklyDepletionPace.fit(points) : nil
         return Self(sampleCount: points.count, duration: span, pointsPerSecond: rate, trace: trace, comparison: comparison,
                     shortComparison: short, horizons: horizons,
-                    estimate: fit.estimate, atMeasurement: fit == .atMeasurement, waitingReason: fit.waitingReason,
+                    estimate: fit.estimate, weeklyPace: weeklyPace, atMeasurement: fit == .atMeasurement, waitingReason: fit.waitingReason,
                     lastActivity: activity, unattributedUsage: shared?.unexplained)
     }
 
@@ -257,6 +264,7 @@ struct CodexQuotaForecast: Equatable, Sendable {
         var outcome: Outcome?
         var comparison: QuotaPaceComparison?
         var horizons: QuotaPaceHorizons?
+        var detailHorizons = QuotaPaceHorizons()
         var rate: Double?
         var rateDuration: TimeInterval?
         var weightedRate = false
@@ -286,13 +294,14 @@ struct CodexQuotaForecast: Equatable, Sendable {
         let maxAge = min(12 * 3_600, max(1_800, Double(window.minutes ?? 0) * 60 / 8))
         guard now.timeIntervalSince(observed) <= maxAge else { return projection }
         let measured = comparison.flatMap { $0.current(at: now) ? $0 : nil }
-        let short = paceWindow != .long ? shortComparison.flatMap { $0.current(at: now) ? $0 : nil } : nil
+        let short = shortComparison.flatMap { $0.current(at: now) ? $0 : nil }
+        projection.detailHorizons = QuotaPaceHorizons(short: horizons.short ?? short, long: horizons.long ?? measured)
         if paceWindow == .automatic {
             projection.horizons = horizons
             projection.comparison = [horizons.short, horizons.long, short, measured]
                 .compactMap { $0 }.first { $0.current(at: now) }
         } else {
-            projection.comparison = short ?? measured
+            projection.comparison = paceWindow == .long ? measured : short ?? measured
         }
         // Only a resolved short quota series can supply an early ETA. Never
         // multiply a local token rate by the remaining account percentage.
@@ -300,7 +309,11 @@ struct CodexQuotaForecast: Equatable, Sendable {
             guard value.unit == .quota, value.period >= 30, value.recentRateIsReliable else { return nil }
             return (value.previous + value.recent) / (2 * value.period)
         }
-        guard var rate = pointsPerSecond ?? earlyRate else { return projection }
+        // A local response cannot reactivate a stale account burn rate.
+        if window.minutes == 10_080, now.timeIntervalSince(observed) >= 900 { return projection }
+        let pace = weeklyPace.flatMap { now < $0.validUntil ? $0 : nil }
+        if weeklyPace != nil && pace == nil { return projection }
+        guard var rate = pointsPerSecond ?? pace?.rate ?? earlyRate else { return projection }
         guard rate > 0 else {
             projection.outcome = .steady
             return projection
@@ -315,6 +328,13 @@ struct CodexQuotaForecast: Equatable, Sendable {
                 rate = comparison.recent / comparison.period
                 projection.rateDuration = comparison.period
             }
+        }
+        // Retain the stable measured rate for ordinary rounding jitter. Prefer
+        // the step model at startup and when confirmed changes depart from it.
+        if let pace, pointsPerSecond == nil || abs(pace.rate - rate) > 0.15 * rate {
+            rate = pace.rate
+            projection.weightedRate = true
+            projection.rateDuration = pace.duration
         }
         projection.rate = rate
         let end = now.addingTimeInterval(remaining / rate)

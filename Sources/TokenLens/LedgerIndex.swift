@@ -24,7 +24,7 @@ struct LedgerIndex: Sendable {
 
     static let standard: Self = {
         let base = ProcessInfo.processInfo.environment["TOKENLENS_INDEX_DIR"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "local.tokenlens.app/LedgerIndex")
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: ("local.tokenlens.app") + "/LedgerIndex")
         return Self(directory: base.appending(path: "v2"))
     }()
 
@@ -92,7 +92,8 @@ struct LedgerIndex: Sendable {
             self.identity = identity
             appendWitness = p.appendWitness
             modified = p.modified; offset = p.offset; revision = p.revision
-            events = p.events.map(Row.init); fallback = p.fallback.map(Row.init)
+            events = p.events.map(Row.init)
+            fallback = p.hasRecords && !p.events.isEmpty ? [] : p.fallback.map(Row.init)
             hasRecords = p.hasRecords; titles = p.titles; promptRanges = p.promptRanges
             quotaWork = p.quotaWork.isEmpty ? nil : p.quotaWork
             harness = p.harness
@@ -100,6 +101,37 @@ struct LedgerIndex: Sendable {
             execution = p.execution; compactions = p.compactions; costStates = p.costStates
             errors = p.errors; limitHits = p.limitHits; quota = p.quotaHistory
             chatGPTByAccount = p.chatGPTByAccount.isEmpty ? nil : p.chatGPTByAccount
+        }
+
+        // Old v2 caches can contain two full representations of a transcript.
+        // Read quota and execution independently, but skip materializing the
+        // running totals if this file already has per-response usage. Keep
+        // encoding the existing key so earlier versions can read new caches.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            quotaSchema = try c.decodeIfPresent(Int.self, forKey: .quotaSchema)
+            quotaWork = try c.decodeIfPresent([CodexWorkReceipt].self, forKey: .quotaWork)
+            billingSchema = try c.decode(Int.self, forKey: .billingSchema)
+            providerExecutionSchema = try c.decodeIfPresent(Int.self, forKey: .providerExecutionSchema)
+            identity = try c.decode(LedgerFileIdentity.self, forKey: .identity)
+            modified = try c.decode(Date.self, forKey: .modified)
+            offset = try c.decode(Int.self, forKey: .offset)
+            appendWitness = try c.decodeIfPresent(Data.self, forKey: .appendWitness)
+            revision = try c.decode(Int.self, forKey: .revision)
+            hasRecords = try c.decode(Bool.self, forKey: .hasRecords)
+            events = try c.decode([Row].self, forKey: .events)
+            fallback = hasRecords && !events.isEmpty ? [] : try c.decode([Row].self, forKey: .fallback)
+            titles = try c.decode([String: String].self, forKey: .titles)
+            promptRanges = try c.decode([String: Range<Int>].self, forKey: .promptRanges)
+            harness = try c.decodeIfPresent(HarnessState.self, forKey: .harness)
+            codex = try c.decodeIfPresent(CodexState.self, forKey: .codex)
+            execution = try c.decode(ExecutionLedger.self, forKey: .execution)
+            compactions = try c.decode([Compaction].self, forKey: .compactions)
+            costStates = try c.decode([CostState].self, forKey: .costStates)
+            errors = try c.decode([ApiError].self, forKey: .errors)
+            limitHits = try c.decode([LimitHit].self, forKey: .limitHits)
+            quota = try c.decode([CodexQuota].self, forKey: .quota)
+            chatGPTByAccount = try c.decodeIfPresent([String: CodexQuota].self, forKey: .chatGPTByAccount)
         }
 
         func restore(path: String) -> FileParse {
@@ -132,6 +164,12 @@ struct LedgerIndex: Sendable {
               kind != .codex || entry.codex?.waits?.needsQuestionReplay != true,
               kind != .harness || entry.harness != nil,
               identity == nil || identity == entry.identity else { return nil }
+        // Only legacy child/fork indexes can contain replayed parent events.
+        // Keep all unrelated indexes usable after an upgrade.
+        if kind == .codex, entry.codex?.history == nil, let owner = entry.codex?.sessionId,
+           let thread = entry.execution.threads[owner], thread.parentID != nil || thread.forkParentID != nil {
+            return nil
+        }
         return entry.restore(path: path)
     }
 

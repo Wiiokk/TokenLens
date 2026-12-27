@@ -71,6 +71,9 @@ struct ClaudeExecution {
             for block in blocks where block["type"] as? String == "tool_use" {
                 guard let id = block["id"] as? String else { continue }
                 let activity = "claude:\(thread):tool:\(id)"
+                if block["name"] as? String == "TodoWrite", let input = block["input"] as? [String: Any] {
+                    turn.updatePlan(input["todos"], at: date)
+                }
                 if ledger.activities[activity] == nil {
                     ledger.activities[activity] = ExecutionActivity(id: activity, threadID: thread, turnID: key,
                         kind: Self.toolKind(block["name"] as? String), endedAt: date, status: "requested")
@@ -83,6 +86,8 @@ struct ClaudeExecution {
             guard var item = ledger.activities[activity], item.endedAt <= date else { continue }
             item.endedAt = date
             item.status = result["is_error"] as? Bool == true ? "failed" : "completed"
+            // These tools target one file per successful invocation. Count operations, never unique paths.
+            if item.kind == .edit, item.status == "completed" { item.fileChanges = 1 }
             ledger.activities[activity] = item
         }
         if branchedPrompts.contains(key) {

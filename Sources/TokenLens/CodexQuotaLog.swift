@@ -107,6 +107,12 @@ struct CodexQuotaLog: Sendable {
         ReportedQuota(id: quota.poolID, label: CodexAccountLimits.displayName(quota.poolID), snapshot: quota)
     }
 
+    private static func precedes(_ a: QuotaReading, _ b: QuotaReading) -> Bool {
+        // The window key contains interpolated strings. Build it only on a tie.
+        if a.date != b.date { return a.date < b.date }
+        return (a.windowKey, a.used, a.reset ?? .distantPast) < (b.windowKey, b.used, b.reset ?? .distantPast)
+    }
+
     func history(direct samples: [CodexAccountLimits], since: Date = .distantPast, extra: [CodexQuota] = []) -> [QuotaReading] {
         let direct = samples.last
         if let direct, direct.root != root { return [] }
@@ -118,11 +124,17 @@ struct CodexQuotaLog: Sendable {
         func accepts(_ row: QuotaReading) -> Bool {
             row.date >= since && row.account == account && (account != nil || row.poolID == anchor?.poolID)
         }
-        var rows = Set<QuotaReading>()
+        // Both indexes were already deduplicated at insertion. Hash only
+        // the pending tail, which can overlap either index and itself.
+        var rows = [QuotaReading]()
         if direct == nil || account != nil {
-            rows = since >= recentSince ? Set(recentWindows.filter(accepts)) : windows.filter(accepts)
+            rows = since >= recentSince ? recentWindows.filter(accepts) : Array(windows.filter(accepts))
+            var tail = Set<QuotaReading>()
             for sample in extra where sample.observedAt >= since && sample.accountKey == account {
-                for row in QuotaReading.points(sample, root: root, pool: sample.poolID) where accepts(row) { rows.insert(row) }
+                for row in QuotaReading.points(sample, root: root, pool: sample.poolID)
+                    where accepts(row) && !windows.contains(row) && tail.insert(row).inserted {
+                    rows.append(row)
+                }
             }
         }
         // Direct readings supersede logs at the same time. Keep disagreements
@@ -138,12 +150,13 @@ struct CodexQuotaLog: Sendable {
                 }
             }
         }
-        rows = rows.filter { !directKeys.contains($0.identity) }
-        rows.formUnion(directRows)
-        return rows.sorted {
-            ($0.date, $0.windowKey, $0.used, $0.reset ?? .distantPast)
-                < ($1.date, $1.windowKey, $1.used, $1.reset ?? .distantPast)
+        if !directRows.isEmpty {
+            let times = Set(directRows.map(\.date))
+            rows.removeAll { times.contains($0.date) && directKeys.contains($0.identity) }
+            rows.append(contentsOf: directRows)
         }
+        rows.sort(by: Self.precedes)
+        return rows
     }
 }
 

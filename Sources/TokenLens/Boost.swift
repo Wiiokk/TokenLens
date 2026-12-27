@@ -10,6 +10,7 @@ struct BoostReading: Equatable, Sendable {
     let project: String
     let model: String
     let scope: UsageScope
+    let provider: HomeProvider
     let cost: LedgerCharge
     let pricingRevision: Int
 
@@ -26,6 +27,7 @@ struct BoostReading: Equatable, Sendable {
         project = event.project
         model = event.model
         self.scope = scope
+        self.provider = .hudProvider(event.client)
     }
 }
 
@@ -49,6 +51,8 @@ struct BoostCounter {
     private var pending: [String: (reading: BoostReading, arrived: Date)] = [:]
     private var all = Readout()
     private var byProject: [String: Readout] = [:]
+    private var byProvider: [HomeProvider: Readout] = [:]
+    private var byProviderProject: [HomeProvider: [String: Readout]] = [:]
 
     init(start: Date, scope: UsageScope) {
         self.start = start
@@ -64,7 +68,7 @@ struct BoostCounter {
             pending[row.id] = (row, now)
             changed = true
             // A renamed project or a corrected earlier timestamp can change the previous leader.
-            if let previous, previous.project != row.project || previous.date > row.date { rebuild = true }
+            if let previous, previous.project != row.project || previous.provider != row.provider || previous.date > row.date { rebuild = true }
             if !rebuild { include(row, replacing: previous) }
         }
         if rebuild { rebuildReadouts() }
@@ -100,14 +104,23 @@ struct BoostCounter {
 
     private mutating func include(_ row: BoostReading, replacing previous: BoostReading? = nil) {
         all.include(row, replacing: previous)
+        byProvider[row.provider, default: Readout()].include(row, replacing: previous)
+        byProviderProject[row.provider, default: [:]][row.project, default: Readout()].include(row, replacing: previous)
         byProject[row.project, default: Readout()].include(row, replacing: previous)
     }
 
     private mutating func rebuildReadouts() {
         all = Readout()
         byProject.removeAll(keepingCapacity: true)
+        byProvider.removeAll(keepingCapacity: true)
+        byProviderProject.removeAll(keepingCapacity: true)
         for row in confirmed.values where pending[row.id] == nil { include(row) }
         for item in pending.values { include(item.reading) }
+    }
+
+    func providerReadouts(project: String?) -> [HomeProvider: Readout] {
+        guard let project else { return byProvider }
+        return byProviderProject.compactMapValues { $0[project] }
     }
 
     func readout(project: String?) -> Readout {
@@ -372,13 +385,17 @@ final class BoostMonitor {
     private(set) var started: Date?
     private(set) var project: String?
     private(set) var readout = BoostCounter.Readout()
+    private(set) var providerReadouts: [HomeProvider: BoostCounter.Readout] = [:]
     private(set) var outstanding: [String: BoostReading] = [:]
     private(set) var conserving = false
     var enabled: Bool { started != nil }
     var acceptsRapidUpdates: Bool { enabled && visible && !conserving }
     @ObservationIgnored private var counter: BoostCounter?
     @ObservationIgnored private weak var store: UsageStore?
-    @ObservationIgnored private var visible = false
+    enum Surface { case dashboard, hud }
+    private var visibleSurfaces: Set<Surface> = []
+    private var visible: Bool { !visibleSurfaces.isEmpty }
+    var hudVisible: Bool { visibleSurfaces.contains(.hud) && !conserving }
     @ObservationIgnored private var roots: [BoostTail.Root] = []
     @ObservationIgnored private var connection: Task<Void, Never>?
     @ObservationIgnored private var refreshAfterConnection = false
@@ -392,12 +409,21 @@ final class BoostMonitor {
         reset(scope: enabled ? nil : owner.scope)
     }
 
-    func reset(scope: UsageScope?) {
+    // A local update may supply the start of the run it is replacing.
+    // Rebuild totals from the scoped ledger instead of trusting saved counts.
+    func begin(in owner: UsageStore, since requested: Date?, now: Date = .now) {
+        store = owner
+        let start = requested.flatMap { (0...86_400).contains(now.timeIntervalSince($0)) ? $0 : nil }
+        reset(scope: owner.scope, since: start ?? now)
+    }
+
+    func reset(scope: UsageScope?, since: Date = .now) {
         disconnect()
-        started = scope == nil ? nil : .now
+        started = scope == nil ? nil : since
         counter = scope.map { BoostCounter(start: started ?? .now, scope: $0) }
         project = nil
         readout = .init()
+        providerReadouts = [:]
         outstanding = [:]
         connect()
     }
@@ -407,11 +433,14 @@ final class BoostMonitor {
         publish()
     }
 
-    func setVisibility(_ isVisible: Bool, conserving energySaving: Bool) {
-        guard visible != isVisible || conserving != energySaving else { return }
-        visible = isVisible
-        conserving = energySaving
-        connect()
+    func setVisibility(_ isVisible: Bool, conserving energySaving: Bool, surface: Surface = .dashboard) {
+        let wasActive = acceptsRapidUpdates
+        if visibleSurfaces.contains(surface) != isVisible {
+            if isVisible { visibleSurfaces.insert(surface) } else { visibleSurfaces.remove(surface) }
+        }
+        if conserving != energySaving { conserving = energySaving }
+        // A second visible surface shares the current descriptors and cursor.
+        if wasActive != acceptsRapidUpdates { connect() }
     }
 
     func reconcile(_ events: [UsageEvent], scannedFrom cutoff: Date) {
@@ -421,9 +450,18 @@ final class BoostMonitor {
         connect()
     }
 
+    /// The rapid path is shared by the header and by the provider readout.
+    /// Repeated file notifications for an unchanged request must not replay
+    /// a counter, rebuild projections or invalidate the visible dashboard.
+    func ingestTail(_ readings: [BoostReading], at now: Date = .now) {
+        if counter?.append(readings, at: now) == true { publish() }
+    }
+
     private func publish() {
         let next = counter?.readout(project: project) ?? .init()
         if next != readout { readout = next }
+        let split = counter?.providerReadouts(project: project) ?? [:]
+        if providerReadouts != split { providerReadouts = split }
         if let snapshot = store?.snapshot { updateProjection(over: snapshot) }
     }
 
@@ -506,10 +544,10 @@ final class BoostMonitor {
                                              pricingRevision: store.snapshot.pricingRevision)
                 guard self.tail === reader, !Task.isCancelled else { return }
                 guard update.requiresScan || !update.rows.isEmpty else { continue }
-                let advanced = self.counter?.append(update.rows, at: .now) == true
-                if advanced { self.publish() }
-                // Replayed blocks may carry revised metadata, but only new usage needs an expedited scan.
-                store.requestReload(boostWrite: update.requiresScan || advanced)
+                self.ingestTail(update.rows)
+                // Successful tail reads already reached the live counter above.
+                // Re-reading the entire ledger for every ID defeats the tail.
+                store.requestReload(boostWrite: update.requiresScan, ambient: !update.requiresScan)
             }
         }
     }

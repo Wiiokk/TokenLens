@@ -112,7 +112,7 @@ struct ProjectStoryView: View {
                 }.chartXScale(domain: interval.start...interval.end)
                     .chartXSelection(value: $picked).frame(height: 112)
                     .onChange(of: picked) { _, new in if let new { selectedDay = cal.startOfDay(for: new) } }
-            } else { ProgressView().frame(maxWidth: .infinity).frame(height: 112) }
+            } else { LensLoadingStatus(tr("正在整理当天记录…")).frame(maxWidth: .infinity).frame(height: 112) }
             HStack {
                 Text(tr("项目里程碑")).font(.headline)
                 Spacer()
@@ -134,7 +134,7 @@ struct ProjectStoryView: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(mark.title).fontWeight(.medium).lineLimit(1)
-                                        Text(mark.date.formatted(date: .abbreviated, time: .omitted) + " · " + localizedLabel(mark.origin.rawValue))
+                                        Text(mark.date.formatted(.dateTime.locale(AppLanguage.displayLocale).year().month().day()) + " · " + localizedLabel(mark.origin.rawValue))
                                             .font(.caption).foregroundStyle(.secondary)
                                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
@@ -151,7 +151,7 @@ struct ProjectStoryView: View {
                 VStack(alignment: .leading) {
                     if let day = selectedDay {
                         HStack {
-                            Text(day.formatted(date: .abbreviated, time: .omitted)).font(.headline)
+                            Text(day.formatted(.dateTime.locale(AppLanguage.displayLocale).year().month().day())).font(.headline)
                             Spacer()
                             Button(tr("回放当天")) { replay = DayCell(date: day) }.disabled(day > Date.now)
                         }
@@ -179,6 +179,8 @@ struct ProjectStoryView: View {
             let git = Task.detached(priority: .utility) {
                 repositories.flatMap { Task.isCancelled ? [] : ProjectTags.load(for: $0) }
             }
+            let loadStarted = LensWorkClock()
+            defer { LensLoadClock.finish(tr("正在整理当天记录…"), since: loadStarted) }
             let result = await store.projectDays(interval, projectID: projectID)
             guard !Task.isCancelled else { git.cancel(); return }
             days = result; factsGeneration = store.analysisGeneration

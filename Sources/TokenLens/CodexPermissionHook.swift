@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 /// The permission hook fires just before Codex asks. Completion of the same
-/// operation (or the end of its turn) retires the signal. No approval decision is returned.
+/// operation (or the end of its turn) retires the signal. Only explicit one-time decisions leave the optional prompt.
 struct CodexPermissionHook {
     struct Entry: Codable, Equatable {
         let signal: AgentSignal
@@ -14,7 +14,7 @@ struct CodexPermissionHook {
     let root: String
     let directory: URL
     private let executable: String
-    init(root: String, directory: URL = ConsentLedger.directory, executable: String = "/Applications/Token Lens.app/Contents/MacOS/TokenLens") {
+    init(root: String, directory: URL = ConsentLedger.directory, executable: String = AgentDecision.callback) {
         self.root = SourceLocator.resolved(root)
         self.directory = directory
         self.executable = executable
@@ -67,12 +67,12 @@ struct CodexPermissionHook {
         DistributedNotificationCenter.default().postNotificationName(ConsentLedger.notification, object: nil, userInfo: nil, deliverImmediately: true)
     }
 
-    static func capture(key: String) {
+    @MainActor static func capture(key: String) {
         let defaults = UserDefaults.standard
         let hook = Self(root: defaults.string(forKey: "codexPath") ?? SourceLocator.home + "/.codex")
         guard (defaults.object(forKey: "codexEnabled") as? Bool) != false, key == hook.rootKey,
               let data = try? ConsentLedger.readPayload(from: .standardInput) else { return }
-        try? hook.receive(data, now: .now)
+        if !AgentDecision.handle(data, client: .codex) { try? hook.receive(data, now: .now) }
     }
 
     private var rules: [(String, [String: Any])] {

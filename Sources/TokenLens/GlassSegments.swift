@@ -7,7 +7,6 @@ struct GlassSegments<Value: Hashable>: View {
     let values: [Value]
     let image: ((Value) -> NSImage?)?
     let label: (Value) -> String
-    @Environment(UsageStore.self) private var store: UsageStore?
 
     init(_ title: String, selection: Binding<Value>, values: [Value],
          image: ((Value) -> NSImage?)? = nil, label: @escaping (Value) -> String) {
@@ -20,7 +19,7 @@ struct GlassSegments<Value: Hashable>: View {
 
     var body: some View {
         SegmentField(title: title, labels: values.map(label), images: image.map { values.map($0) },
-                     selected: values.firstIndex(of: selection), boosted: store?.boost.enabled == true) { index in
+                     selected: values.firstIndex(of: selection)) { index in
             guard values.indices.contains(index), selection != values[index] else { return }
             selection = values[index]
         }
@@ -34,7 +33,6 @@ private struct SegmentField: NSViewRepresentable {
     let labels: [String]
     let images: [NSImage?]?
     let selected: Int?
-    let boosted: Bool
     let choose: (Int) -> Void
 
     func makeNSView(context: Context) -> GlassSegmentControl {
@@ -69,8 +67,6 @@ private struct SegmentField: NSViewRepresentable {
         let index = selected ?? -1
         if control.selectedSegment != index { control.selectedSegment = index }
         if control.isEnabled != context.environment.isEnabled { control.isEnabled = context.environment.isEnabled }
-        let tint = boosted ? NSColor(BoostStyle.accent) : nil
-        if control.selectedSegmentBezelColor != tint { control.selectedSegmentBezelColor = tint }
         if control.accessibilityLabel() != title { control.setAccessibilityLabel(title) }
     }
 

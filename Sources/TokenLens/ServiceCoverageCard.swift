@@ -199,8 +199,10 @@ private struct AntigravityMeter: View {
                 }
             }
             if let fraction {
-                MeterBar(fraction: fraction, color: tint, height: 3).frame(maxWidth: menu ? 192 : 216)
-                    .accessibilityHidden(true)
+                let observation = stale ? nil : snapshot.historyReadings().percentages.first { $0.window == item.id }
+                MeterBar(fraction: fraction, color: tint, height: 3)
+                    .quotaPaceTick(observation, remaining: fraction, now: date, details: expanded)
+                    .frame(maxWidth: menu ? 192 : 216)
             }
             if available && !stale && (sampling || comparison != nil || outcome != nil) {
                 ZStack(alignment: .leading) {
@@ -212,7 +214,8 @@ private struct AntigravityMeter: View {
                             return tr("按近期加权平均，每小时消耗 ") + rate + tr(" 个百分点")
                         } ?? tr("竖柱显示当前额度池的实测消耗，时间预测需通过回测。")
                         QuotaPaceLine(comparison: comparison, scenario: outcome.map(scenario), now: date,
-                                      basis: basis, horizons: horizons, placement: placement)
+                                      basis: basis, horizons: horizons, detailHorizons: assessment?.horizons,
+                                      placement: placement)
                             .id(mode)
                             .transition(.opacity)
                     }

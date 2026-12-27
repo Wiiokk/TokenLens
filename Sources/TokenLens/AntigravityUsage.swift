@@ -75,6 +75,7 @@ struct AntigravityStep: Codable {
     // The capture writes normalized metadata only. Native transcript timestamps denote creation.
     var capturedKind: ExecutionActivityKind?
     var capturedFailure: Bool?
+    var capturedInterrupted: Bool?
     var capturedChildren: [String]?
     var observedCompletion: Bool?
     var thinkingLevel: String?
@@ -136,7 +137,8 @@ enum AntigravityParser {
                     // A repeated stream can report a cumulative duration. Use only the observed
                     // input-to-result span for this same input step and conversation.
                     record.durationMs = date > start ? date.timeIntervalSince(start) * 1000 : nil
-                    record.status = row.capturedFailure == true ? "failed" : "completed"
+                    record.status = row.capturedInterrupted == true ? "interrupted" :
+                        (row.capturedFailure == true ? "failed" : "completed")
                     p.execution.turns[id] = record
                 }
                 if p.antigravityTurnID == id { p.antigravityTurnID = nil }
@@ -328,10 +330,18 @@ enum AntigravityCapture {
                 return
             }
             if envelope.event == "result", let result = envelope.result,
-               let input = inputSteps.removeValue(forKey: result.conversationId), let status = result.status {
-                let row = AntigravityStep(stepIndex: input, type: "TOKENLENS_TURN_END", status: "DONE",
-                    createdAt: formatter.string(from: clock()), capturedFailure: status != "SUCCESS")
+               let input = inputSteps[result.conversationId], let status = result.status {
+                var row = AntigravityStep(stepIndex: input, type: "TOKENLENS_TURN_END", status: "DONE",
+                    createdAt: formatter.string(from: clock()))
+                // Unknown / retry statuses are not proof that the agent failed.
+                switch status.uppercased() {
+                case "SUCCESS": row.capturedFailure = false
+                case "FAILED", "FAILURE", "ERROR": row.capturedFailure = true
+                case "CANCELLED", "CANCELED", "INTERRUPTED", "ABORTED": row.capturedInterrupted = true
+                default: return
+                }
                 try append(row, session: result.conversationId)
+                inputSteps[result.conversationId] = nil
                 return
             }
             guard envelope.event == "step_update", let step = envelope.stepUpdate, step.state == "DONE",

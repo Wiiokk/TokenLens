@@ -8,27 +8,37 @@ import Testing
 struct PetStudioTests {
     private final class Clock { var now = 100.0 }
 
-    @Test func usageAndFeedingCardsFitBeforeAndAfterWaitsArrive() throws {
+    @Test func inlineUsageFitsNarrowAndWidePanesWithoutClippingWaits() throws {
         _ = NSApplication.shared
-        let domain = "tokenlens.tests.pet-card." + UUID().uuidString
+        let domain = "tokenlens.tests.pet-usage." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let settings = AppSettings(defaults: defaults)
         let model = PetModel(store: UsageStore(settings: settings, demo: true), test: true)
         model.refresh()
 
-        for (count, height) in [391, 451, 505, 505].enumerated() {
-            model.waits = (0..<count).map { _ in
-                AgentSignal(client: .codex, session: UUID().uuidString, project: "Demo",
-                            phase: .waiting, agents: 0, observed: .now, since: .now)
+        let page = NSHostingController(rootView: PetLensPage(m: model, p: model.prefs)
+            .environment(settings).environment(model.store).environment(\.motionDisabled, true))
+        let pantry = NSHostingController(rootView: PetPantry(m: model).environment(settings))
+        for width: CGFloat in [360, 950] {
+            let pane = CGSize(width: width, height: 420)
+            var previous: CGFloat = 0
+            for count in [1, 2, 3] {
+                model.waits = (0..<count).map { _ in
+                    AgentSignal(client: .codex, session: UUID().uuidString, project: "Demo",
+                                phase: .waiting, agents: 0, observed: .now, since: .now)
+                }
+                // Extra rows belong to the main scroll view, never to a second scrolling card.
+                let waits = NSHostingController(rootView: PetWaits(m: model)
+                    .fixedSize(horizontal: false, vertical: true).environment(settings))
+                let size = waits.sizeThatFits(in: pane)
+                #expect(size.height > previous && size.width <= width)
+                previous = size.height
+                let viewport = page.sizeThatFits(in: pane)
+                #expect(viewport.width == width && viewport.height <= pane.height)
             }
-            let expected = PetCard.size(waitCount: count)
-            #expect(expected == NSSize(width: 360, height: CGFloat(height)))
-            for feeding in [false, true] {
-                let card = PetCard(m: model, p: model.prefs, feeding: feeding)
-                let host = NSHostingView(rootView: card)
-                #expect(host.fittingSize == expected)
-            }
+            let food = pantry.sizeThatFits(in: pane)
+            #expect(food.width == width && food.height <= pane.height)
         }
     }
 

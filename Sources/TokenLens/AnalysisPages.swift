@@ -46,10 +46,6 @@ struct TrendsPage: View {
                     } else if metric == .cost && s.totals.amount.entirelyUnpriced {
                         EmptyHint(text: tr("当前范围的记录均未定价")).frame(height: 190)
                     } else {
-                        if metric == .cost && s.totals.unpriced > 0 {
-                            Text(tr("已计费用 · ") + String(s.totals.unpriced) + tr(" 条待核"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
                         StackedTrendChart(snapshot: s, metric: metric, stack: stack, height: 190, sharedCursor: cursor)
                     }
                 }
@@ -259,7 +255,7 @@ struct ModelsPage: View {
                         }
                     }
                     GlassCard(spacing: 8) {
-                        CardHeader(title: tr("费用占比"), subtitle: s.totals.unpriced == 0 ? tr("全部计价") : tr("\(s.totals.unpriced) 条待核 · 已计下限"), symbol: "yensign.circle", tag: "cost") { OpenPriceSettingsButton() }
+                        CardHeader(title: tr("费用占比"), subtitle: s.totals.unpriced == 0 ? tr("全部计价") : tr("已计费用"), symbol: "yensign.circle", tag: "cost") { OpenPriceSettingsButton() }
                         if byCost.isEmpty { EmptyHint() } else {
                             RankedBarList(rows: byCost.prefix(8).map { m in
                                 RankedRow(id: m.id, name: m.name, detail: m.vendor.label, color: m.color,
@@ -290,7 +286,7 @@ struct ModelsPage: View {
                   note: top.map { Fmt.percent(Double($0.tokens) / Double(max(1, t.total)), digits: 0) }, isName: true),
             .init(label: tr("综合单价"), value: Fmt.unitCost(t, per: t.total, scale: 1_000_000, unit: "/M")),
             .init(label: tr("缓存节省"), value: Fmt.coveredMoney(t, value: t.saved)),
-            .init(label: tr("金额待核模型"), value: "\(unpriced)", note: unpriced > 0 ? tr("查看价格设置") : (s.models.isEmpty ? nil : tr("当前记录均已计价"))),
+            .init(label: tr("计价覆盖"), value: s.models.isEmpty ? "—" : "\(s.models.count - unpriced) / \(s.models.count)", note: tr("模型")),
         ]
     }
 }
@@ -351,7 +347,7 @@ struct ProjectsPage: View {
             .init(label: tr("项目"), value: "\(s.projects.count)"),
             .init(label: tr("会话"), value: "\(s.sessionCount)"),
             .init(label: tr("用量最多"), value: top?.name ?? "—", note: top.map { Fmt.tokens($0.tokens) }, isName: true),
-            .init(label: "无文件夹会话", value: loose.map { Fmt.percent(Double($0.tokens) / Double(max(1, s.totals.total)), digits: 0) } ?? "0%",
+            .init(label: tr("无文件夹会话"), value: loose.map { Fmt.percent(Double($0.tokens) / Double(max(1, s.totals.total)), digits: 0) } ?? "0%",
                   note: tr("占总量")),
         ]
     }

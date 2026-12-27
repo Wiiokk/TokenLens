@@ -82,10 +82,7 @@ struct YearProgress: Sendable {
     var longestRun = 0
     var projects = Set<String>()
     var milestones: [ProjectMilestone] = []
-    var closedMonths = 0
-    var withinBudget = 0
     var bestCacheDay: (date: Date, share: Double)?
-    var budget: Double?
 }
 
 /// Built only when the review is opened. Group by response evidence, never by
@@ -108,7 +105,7 @@ struct UsageInsights: Sendable {
     static func build(events: [UsageEvent], charges: [LedgerCharge], ledger: ExecutionLedger,
                       scope: UsageScope, book: PriceBook, period: DateInterval, now: Date,
                       catalog: ProjectCatalog = .init(), history: [ObservedPrices] = [],
-                      milestones: [ProjectMilestone] = [], budget: Double = 0,
+                      milestones: [ProjectMilestone] = [],
                       calendar: Calendar = .current) -> Self {
         var result = Self()
         result.scope = scope.label
@@ -116,14 +113,14 @@ struct UsageInsights: Sendable {
         let end = max(period.start, min(period.end, now))
         result.interval = DateInterval(start: period.start, end: end)
         let prior = period.start.addingTimeInterval(-result.interval.duration)
-        guard events.count == charges.count, let year = calendar.dateInterval(of: .year, for: now),
-              let month = calendar.dateInterval(of: .month, for: now) else { return result }
+        guard events.count == charges.count,
+              let year = calendar.dateInterval(of: .year, for: now) else { return result }
         result.year.year = calendar.component(.year, from: now)
         let schedules = history.filter { $0.date <= end }.sorted { $0.date < $1.date }
         var priceIndex = 0
         var observed: PriceBook?
-        var days: [Date: Totals] = [:], months: [Date: Totals] = [:]
-        var dayWindow: DateInterval?, monthWindow: DateInterval?
+        var days: [Date: Totals] = [:]
+        var dayWindow: DateInterval?
         var seen = Set<String>()
         var sessionTurns = Set<String>()
         let start = events.partitioningIndex { $0.date >= min(year.start, prior) }
@@ -137,13 +134,9 @@ struct UsageInsights: Sendable {
             let charge = charges[i]
             if e.date >= year.start {
                 if dayWindow == nil || e.date >= dayWindow!.end { dayWindow = calendar.dateInterval(of: .day, for: e.date) }
-                if monthWindow == nil || e.date >= monthWindow!.end { monthWindow = calendar.dateInterval(of: .month, for: e.date) }
                 if e.kind == .request, let day = dayWindow?.start {
                     days[day, default: Totals()].add(e, cost: charge)
                     if !project.isEmpty { result.year.projects.insert(project) }
-                }
-                if let stamp = monthWindow?.start, stamp < month.start {
-                    months[stamp, default: Totals()].add(e, cost: charge)
                 }
             }
             guard e.date >= prior, e.date < end else { continue }
@@ -193,13 +186,6 @@ struct UsageInsights: Sendable {
         result.year.milestones = milestones.filter {
             $0.date >= year.start && $0.date <= now && result.year.projects.contains(catalog.rootID($0.projectID))
         }.sorted { $0.date > $1.date }
-        if scope == .all, budget > 0 {
-            result.year.budget = budget
-            for t in months.values where t.unpriced == 0 {
-                result.year.closedMonths += 1
-                if t.cost <= budget { result.year.withinBudget += 1 }
-            }
-        }
         return result
     }
 }
