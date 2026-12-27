@@ -22,7 +22,7 @@ Each download is a 4K, 60 fps HEVC file with chapter markers and optional text c
 
 ## How we recorded it
 
-These are recordings of Token Lens running on macOS. The app read a separate sample ledger. Scripted interactions drove native controls. We composited the pointer, click feedback, type and lighting in post, then rendered at 60 fps. The CSV is shown in a separate preview of the exported file. The message in the agent workspace stays a draft.
+These are recordings of Token Lens running on macOS. The app read a separate sample ledger. We scripted the native controls and retimed a second recording of the chart switch to keep the bars steady. The cursor, click feedback, titles, lighting, glass ring and Ling’s closing wave were composited in post. The final render runs at 60 fps. The CSV is shown in a separate preview of the exported file. The message in the agent workspace stays a draft.
 
 The quota and price examples illustrate the interface. Availability depends on the client and account. The music is an original score made with Sound. There is no narration.
 
@@ -106,54 +106,54 @@ The quota and price examples illustrate the interface. Availability depends on t
 
 | Time | Chapter | On screen |
 | --- | --- | --- |
-| 00:00 | **Token Lens** | See where your AI coding tools spend tokens on your Mac. |
-| 00:05 | **Which day stands out?** | Select a week, then switch from cumulative usage to daily additions. |
-| 00:11 | **One task. One counter.** | Start Boost to measure new requests. Stop it without losing your history. |
-| 00:18 | **Liquid Glass** | Open Appearance and switch from the lightweight material to Liquid Glass. |
-| 00:24 |  | Slide from 30% to 90% transparency. Turn off the grid for a quieter background. |
-| 00:30 |  | Check the same charts in light mode, with the glass panels in place. |
-| 00:35 | **Stay in your editor.** | Hover over the notch to check your rate, quota and active sessions. |
-| 00:39 |  | Prefer a capsule? Hover, click to switch providers, then move away to close it. |
-| 00:46 | **A reply from Orbit Studio** | See which project replied. Questions and approvals can stay until you respond. |
-| 00:51 | **Four tools, one dashboard.** | Switch between ChatGPT, Claude, Antigravity and DeepSeek without leaving the dashboard. |
-| 00:58 | **How long will it last?** | Compare usage with quota resets. An ≈ marks an estimate, not an account reading. |
-| 01:03 |  | Compare the short and long windows to see whether your pace is changing. |
-| 01:08 | **Follow a single request.** | Type a project name, select a request and inspect the input, output and cache reads. |
-| 01:14 |  | Inspect the exported CSV. This file uses aliases for projects and sessions. |
-| 01:19 | **Where did the tokens go?** | Trace a path through the model, pin cache reads, then switch to estimated API cost. |
-| 01:27 | **Inside a single turn** | Open a session to see new tokens per turn and how the context window filled up. |
-| 01:32 |  | Select a turn to inspect its calls. Dashed lines mark context compaction. |
-| 01:37 | **What if you switched models?** | Reprice the same usage with another model without resending a prompt. |
-| 01:44 | **Find a conversation.** | Opt in to encrypted local chat storage, then search for a project or phrase. |
-| 01:51 | **Who needs an answer?** | Check live tasks and draft a message to a local agent. This draft stays unsent. |
-| 01:58 | **Read the timeline.** | Line up agent activity, tool calls and model timing on the same clock. |
-| 02:05 | **What changed this week?** | Compare two periods. Group by model and see what drove the change in cost. |
-| 02:11 | **Compare more than price.** | Compare token costs, recorded effort levels and latency. Review your year in one place. |
-| 02:18 | **A project over time** | Group related folders and check the project’s sessions against its milestones. |
-| 02:25 | **Replay a day.** | Replay requests in time order, one project per lane. Quiet stretches are skipped. |
-| 02:31 |  | Play the monthly map to spot projects that were active on the same days. |
-| 02:36 | **Choose what to read.** | Check client folders, then pick which additional histories to index locally. |
-| 02:42 | **A week worth sharing** | Preview the report and choose whether to show names and costs before export. |
-| 02:48 | **Make it yours.** | Pick a material, set separate lights for work and idle time, and adjust alert timing. |
-| 02:55 | **Take a break with Ling.** | Visit Ling in the sidebar. Pick a snack and watch her reaction. |
-| 03:01 |  | Try a move, then start a focus timer for your next session. |
-| 03:07 | **Token Lens for Mac** | Download Token Lens on GitHub. All usage in this film is sample data. |
+| 00:00 | **Token Lens** | Token Lens for Mac. |
+| 00:05 | **The busiest day** | The week came to 22.9 million tokens. Sunday alone took 4.81 million. |
+| 00:11 | **A separate count with Boost** | Boost counts new requests from here. The dashboard still shows the full month. |
+| 00:18 | **Liquid Glass** | Here’s the same window in two materials. |
+| 00:24 |  | Transparency goes from 30% to 90%. Then the grid disappears. |
+| 00:30 |  | Back on the dashboard, the date controls sit above the charts. |
+| 00:35 | **At the top of the screen** | Hover over the notch for your current rate, quota and running sessions. |
+| 00:39 |  | On a screen without a notch, the same panel opens from a pill. Click a provider to switch. |
+| 00:46 | **A reply from Orbit Studio** | Questions and approval requests can stay on screen until you dismiss them. |
+| 00:51 | **Four providers** | Each provider has its own usage history and account readings. |
+| 00:58 | **Until the next reset** | The history marks each reset. An ≈ means the reading is an estimate. |
+| 01:03 |  | A burst in the last few minutes can look quite different from the longer trend. |
+| 01:08 | **One request** | A project search narrows the list. Each row shows fresh input, output and cache reads. |
+| 01:14 |  | In this CSV, numbers stand in for project and session names. |
+| 01:19 | **Where the tokens went** | Cache reads account for most of the tokens here. Watch what happens when the chart switches to cost. |
+| 01:27 | **Turn by turn** | Each bar is one turn. The graph below tracks how much context was in use. |
+| 01:32 |  | Turn 62 added 43.9K tokens. The dashed lines mark context compaction. |
+| 01:37 | **Same work, different model** | Token Lens applies a second price list to the same usage. No requests are sent again. |
+| 01:44 | **Search past chats** | Local encrypted chat history is optional. Saving tool content takes a separate switch. |
+| 01:51 | **Waiting for a reply** | The workspace shows which agents are busy and which need you. This message stays a draft. |
+| 01:58 | **Time spent on tools** | Compare overlapping work with the time each model and tool took. |
+| 02:05 | **Weekly costs** | The waterfall shows how each model changed the estimated cost. |
+| 02:11 | **Price and latency** | Compare service tiers and response times, then look back over the year. |
+| 02:18 | **Project history** | Group the folders for one project and match sessions to dates that matter. |
+| 02:25 | **A day in replay** | Each lane follows one project. Playback skips the gaps between requests. |
+| 02:31 |  | A line connects projects that were active on the same day. |
+| 02:36 | **Local sources** | See which folders Token Lens reads. Add other sources only when you need them. |
+| 02:42 | **Sharing a weekly report** | Before sharing, choose whether to include project names and costs in the image. |
+| 02:48 | **Your desktop HUD** | Choose separate lights for work and idle time, then set how long replies stay visible. |
+| 02:55 | **A break with Ling** | Pick a snack and watch her reaction. |
+| 03:01 |  | A quick look at her moves, then 25 minutes of focus. |
+| 03:07 | **Token Lens for Mac** | Ling waves goodbye. github.com/Wiiokk/TokenLens |
 
 ## Trailer · 01:00
 
 | Time | Chapter | On screen |
 | --- | --- | --- |
-| 00:00 | **Token Lens** | Track AI usage on your Mac. |
-| 00:04 | **From a month to a day** | Switch from totals to daily usage. |
-| 00:09 | **Count from this click.** | Start Boost to count only new requests. |
-| 00:15 | **Liquid Glass** | Switch materials and adjust transparency as you work. |
-| 00:21 | **Stay in your editor.** | Hover for quota and sessions. Click to switch tools. |
-| 00:26 | **Orbit Studio replied.** | Know which project needs you. |
-| 00:30 | **A single request** | Inspect each response and its cache reads. |
-| 00:35 | **Follow the tokens.** | Trace projects, models and cache use. |
-| 00:41 | **See each turn.** | Inspect calls, cache hits and context compaction. |
-| 00:47 | **What if you switched?** | Reprice the same usage without resending prompts. |
-| 00:51 | **Time to focus.** | Start a focus timer with Ling. |
-| 00:56 | **Token Lens** | Get Token Lens on GitHub. |
+| 00:00 | **Token Lens** | Token Lens for Mac. |
+| 00:04 | **This week** | 22.9 million tokens this week. 4.81 million on Sunday alone. |
+| 00:09 | **Boost** | Boost starts a separate count for this change. |
+| 00:15 | **Liquid Glass** | The Liquid Glass window gets more transparent. |
+| 00:21 | **Quota** | A hover at the top of the screen reveals the remaining quota. |
+| 00:26 | **A reply** | A reply from Orbit Studio appears below the notch. |
+| 00:30 | **One request** | This request reused 143,277 cached tokens. |
+| 00:35 | **Eight projects** | Across eight projects, 61.3% of this month’s tokens came from the cache. |
+| 00:41 | **Turn 62** | 80 turns in this session. Turn 62 added 43.9K tokens. |
+| 00:47 | **Model prices** | Same usage. What would another model cost? |
+| 00:51 | **Focus with Ling** | One more 25-minute session with Ling. |
+| 00:56 | **Ling** | Ling waves goodbye. github.com/Wiiokk/TokenLens |
 
 [User guide](./guide.en.md) · [Token Lens v0.25.0](https://github.com/Wiiokk/TokenLens/releases/tag/v0.25.0)
