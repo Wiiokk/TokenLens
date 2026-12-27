@@ -6,6 +6,8 @@
 
 Each download is a 4K, 60 fps HEVC file with chapter markers and optional text captions. Use the chapter menu in your player or jump to one of the times below. For a smaller download, try the [H.264 trailer at 1080p](https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-1080p.mp4).
 
+**In the trailer** · At 00:15, watch the desktop colors move through the sidebar as the window slides across the screen. At 00:55, keep an eye on Ling.
+
 ## Where to start
 
 | I want to… | Product tour | Walkthrough |
@@ -22,7 +24,7 @@ Each download is a 4K, 60 fps HEVC file with chapter markers and optional text c
 
 ## How we recorded it
 
-These are recordings of Token Lens running on macOS. The app read a separate sample ledger. We scripted the native controls and retimed a second recording of the chart switch to keep the bars steady. The cursor, click feedback, titles, lighting, glass ring and Ling’s closing wave were composited in post. The final render runs at 60 fps. The CSV is shown in a separate preview of the exported file. The message in the agent workspace stays a draft.
+We recorded the native macOS app with a sample ledger and scripted the controls. For privacy, the recording window included its own wallpaper behind the native Liquid Glass views. We timed the window drag and a second recording of the chart to play smoothly at 60 fps. The cursor, click feedback, titles, lighting, opening ring and Ling’s leap into it were added in post. The CSV preview shows the exported file. The message in the agent workspace stays a draft.
 
 The quota and price examples illustrate the interface. Availability depends on the client and account. The music is an original score made with Sound. There is no narration.
 
@@ -100,7 +102,7 @@ The quota and price examples illustrate the interface. Availability depends on t
 | 05:59 |  | Pick a snack and watch her reaction. Favorites are marked with a heart. |
 | 06:05 |  | Browse Ling’s moves. Use the heart to save a favorite. |
 | 06:09 |  | Start a focus timer and get back to work with Ling beside you. |
-| 06:14 | **Get Token Lens** | Download the Mac app on GitHub. |
+| 06:13 | **Get Token Lens** | Download the Mac app on GitHub. |
 
 ## Product tour · 03:12
 
@@ -137,7 +139,7 @@ The quota and price examples illustrate the interface. Availability depends on t
 | 02:48 | **Your desktop HUD** | Choose separate lights for work and idle time, then set how long replies stay visible. |
 | 02:55 | **A break with Ling** | Pick a snack and watch her reaction. |
 | 03:01 |  | A quick look at her moves, then 25 minutes of focus. |
-| 03:07 | **Token Lens for Mac** | Ling waves goodbye. github.com/Wiiokk/TokenLens |
+| 03:06 | **Token Lens for Mac** | Ling nudges the signal bars out of the ring and takes their place. github.com/Wiiokk/TokenLens |
 
 ## Trailer · 01:00
 
@@ -146,7 +148,7 @@ The quota and price examples illustrate the interface. Availability depends on t
 | 00:00 | **Token Lens** | Token Lens for Mac. |
 | 00:04 | **This week** | 22.9 million tokens this week. 4.81 million on Sunday alone. |
 | 00:09 | **Boost** | Boost starts a separate count for this change. |
-| 00:15 | **Liquid Glass** | The Liquid Glass window gets more transparent. |
+| 00:15 | **Liquid Glass** | Drag the window and watch the desktop colors shift through Liquid Glass. |
 | 00:21 | **Quota** | A hover at the top of the screen reveals the remaining quota. |
 | 00:26 | **A reply** | A reply from Orbit Studio appears below the notch. |
 | 00:30 | **One request** | This request reused 143,277 cached tokens. |
@@ -154,6 +156,6 @@ The quota and price examples illustrate the interface. Availability depends on t
 | 00:41 | **Turn 62** | 80 turns in this session. Turn 62 added 43.9K tokens. |
 | 00:47 | **Model prices** | Same usage. What would another model cost? |
 | 00:51 | **Focus with Ling** | One more 25-minute session with Ling. |
-| 00:56 | **Ling** | Ling waves goodbye. github.com/Wiiokk/TokenLens |
+| 00:55 | **Ling** | Ling nudges the signal bars out of the ring and takes their place. github.com/Wiiokk/TokenLens |
 
 [User guide](./guide.en.md) · [Token Lens v0.25.0](https://github.com/Wiiokk/TokenLens/releases/tag/v0.25.0)
