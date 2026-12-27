@@ -1,17 +1,6 @@
 # Token Lens · Security
 
-[简体中文](#zh)　·　[English](#en)　·　[한국어](#ko)
-
-<a id="zh"></a>
-## 私下报告安全问题
-
-发现数据泄露、越权读取或更新验证异常时，请使用 [GitHub 私密安全报告](https://github.com/Wiiokk/TokenLens/security/advisories/new)。请勿在公开 Issue 或讨论中披露漏洞细节。
-
-- 写明 Token Lens 版本和构建号、macOS 版本、受影响的功能、预期行为与实际影响。尽量用虚构数据描述最少的复现步骤。
-- 即使私下报告，也请勿上传原始账本、会话、配置、诊断日志、导出文件、API 密钥、令牌、Cookie 或签名私钥。
-- 如需附图或文字片段，请先遮盖姓名、账户、路径、项目名、会话标识和提示词。CSV 即使使用别名也可能保留时间、模型、费用和用量。
-
-[数据与联网说明](docs/guide.zh-CN.md#privacy)
+[English](#en) · [简体中文](#zh)　·　[한국어](#ko)
 
 <a id="en"></a>
 ## Report a security issue privately
@@ -23,6 +12,17 @@ If you notice exposed data, unauthorized access or a problem with update verific
 - Redact names, accounts, paths, project names, session IDs and prompts from screenshots or excerpts. CSV files with aliases can still reveal timestamps, models, costs and usage.
 
 [Data and network access](docs/guide.en.md#privacy)
+
+<a id="zh"></a>
+## 私下报告安全问题
+
+发现数据泄露、越权读取或更新验证异常时，请使用 [GitHub 私密安全报告](https://github.com/Wiiokk/TokenLens/security/advisories/new)。请勿在公开 Issue 或讨论中披露漏洞细节。
+
+- 写明 Token Lens 版本和构建号、macOS 版本、受影响的功能、预期行为与实际影响。尽量用虚构数据描述最少的复现步骤。
+- 即使私下报告，也请勿上传原始账本、会话、配置、诊断日志、导出文件、API 密钥、令牌、Cookie 或签名私钥。
+- 如需附图或文字片段，请先遮盖姓名、账户、路径、项目名、会话标识和提示词。CSV 即使使用别名也可能保留时间、模型、费用和用量。
+
+[数据与联网说明](docs/guide.zh-CN.md#privacy)
 
 <a id="ko"></a>
 ## 보안 문제 비공개 신고

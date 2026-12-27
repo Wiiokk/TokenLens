@@ -1,67 +1,101 @@
 <p align="center">
-  <img src="docs/images/banner.png" width="1100" alt="Token Lens">
+  <a href="./README.md">English</a> &nbsp;·&nbsp; <a href="./README.zh-CN.md">简体中文</a> &nbsp;·&nbsp; <a href="./README.ko.md">한국어</a> &nbsp;·&nbsp; <a href="./README.ja.md">日本語</a> &nbsp;·&nbsp; <a href="./README.es.md">Español</a> &nbsp;·&nbsp; <a href="./README.fr.md">Français</a> &nbsp;·&nbsp; <a href="./README.de.md">Deutsch</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong>
 </p>
 
 <p align="center">
-  <a href="./README.md">简体中文</a> · <a href="./README.en.md">English</a> · <a href="./README.ko.md">한국어</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.es.md">Español</a> · <a href="./README.fr.md">Français</a> · <a href="./README.de.md">Deutsch</a> · <strong>Português (Brasil)</strong>
+  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><img src="./docs/images/0.25/cover-pt-BR.jpg" width="1080" alt="Token Lens · Para onde foram os seus tokens este mês?"></a>
 </p>
 
 <p align="center">
-  <strong>Acompanhe no Mac o uso de IA, a cota restante e o custo equivalente pelas tarifas da API.</strong><br>
-  Codex · Claude · Antigravity · DeepSeek
+  <strong><a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-v0.25.0-macOS-arm64.zip">↓ Baixar para Mac</a></strong>
+  &nbsp; · &nbsp; <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4">▶ Baixar o trailer · 1:00</a>
+  &nbsp; · &nbsp; <a href="./docs/guide.pt-BR.md">Guia do usuário</a>
+  &nbsp; · &nbsp; <a href="./CHANGELOG.md">Novidades</a>
+  <br><sub><a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.25.0">v0.25.0 (83)</a> &nbsp; / &nbsp; macOS 26+ &nbsp; / &nbsp; Apple silicon &nbsp; / &nbsp; SwiftUI + AppKit</sub>
 </p>
+
+# Para onde foram os seus tokens este mês?
+
+O Token Lens lê os registros de uso que as ferramentas de IA salvam no Mac. Compare **Codex, Claude, Antigravity e DeepSeek**. Escolha um dia de consumo alto e siga o caminho pelo projeto e pela sessão até a requisição que gerou o pico.
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/latest"><strong>↓ Baixar para Mac</strong></a> · <a href="./docs/guide.pt-BR.md">Guia de uso</a> · <a href="./CHANGELOG.md">Histórico de alterações</a> · <a href="./SUPPORT.md">Apoiar o projeto</a><br>
-  <sub>macOS 26+ · Apple silicon · SwiftUI · Liquid Glass</sub>
+  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4"><img src="./docs/images/0.25/dashboard-operating-en.gif" width="992" alt="Painel do Token Lens com duas janelas de cota, uso acumulado e detalhes do cache"></a>
+  <br><sub>Interface nativa do macOS · As capturas e os vídeos usam dados de exemplo</sub>
 </p>
+
+<details>
+<summary>Ampliar o painel</summary>
 
 <p align="center">
-  <strong>Versão publicada</strong> <a href="https://github.com/Wiiokk/TokenLens/releases/tag/v0.24.0">v0.24.0 (65)</a> 简体中文 · English · 한국어<br>
-  <strong>Código em desenvolvimento</strong> <a href="./CHANGELOG.md">main (71)</a> 8 idiomas · Várias contas e cotas compartilhadas
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-pt-BR-dark.png">
+    <img src="./docs/images/0.25/dashboard-pt-BR-light.png" width="1080" alt="Painel do Token Lens com duas janelas de cota, uso acumulado e detalhes do cache">
+  </picture>
 </p>
 
-## Consumo na barra de menus
+</details>
+
+### Em ação no Mac · inglês
+
+[**01:00** · Baixar o trailer](https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4) &nbsp; / &nbsp; [**03:12** · Conheça os recursos](https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4) &nbsp; / &nbsp; [**06:19** · Demonstração completa](https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4)
+
+[**Capítulos**](./docs/watch.en.md) &nbsp; · &nbsp; 4K / 60 fps / HEVC &nbsp; · &nbsp; [1080p / H.264 ↗](https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-1080p.mp4)
+
+## Tudo à vista sem sair do editor
 
 <table>
 <tr>
-<td width="40%" align="center" valign="middle">
-  <a href="./docs/images/menu-pt-BR-light.png"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/menu-pt-BR-dark.png">
-    <img src="./docs/images/menu-pt-BR-light.png" width="320" alt="Token Lens · Barra de menus · Dados de exemplo">
-  </picture></a>
-  <br><sub>Barra de menus · Dados de exemplo</sub>
+<td width="43%" valign="middle" align="center">
+  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4"><img src="./docs/images/0.25/hud-en.gif" width="400" alt="A barra se abre, troca de provedor e mostra uma nova resposta"></a>
 </td>
-<td width="60%" valign="middle">
-  <p><strong>Veja de relance quanto resta da sua cota</strong><br>A barra de menus mostra o uso recente e o ritmo de consumo da cota. Quando há dados suficientes, ela também indica quando a cota deve se esgotar.</p>
-  <p><strong>Confira cada solicitação</strong><br>Veja por projeto o modelo usado, as leituras e gravações em cache e os tokens de saída. Simule quanto custaria usar outro modelo.</p>
-  <p><strong>Identifique cada conta e sua cota</strong><br>A partir da compilação 66, o Token Lens reconhece as contas do Codex e permite marcar cotas compartilhadas. Os apelidos e as cores ficam salvos apenas no seu Mac.</p>
+<td width="57%" valign="middle">
+  <p><strong>Minha cota vai durar até a próxima renovação?</strong><br>Passe o cursor sobre o recorte da câmera ou a cápsula no alto da tela. Clique em um provedor para ver a cota restante, o horário de renovação e, quando houver histórico suficiente, uma previsão.</p>
+  <p><strong>Quanto consumi nesta tarefa?</strong><br>Ative o <strong>Boost</strong> e escolha um projeto. O contador soma as novas requisições e o gráfico do último minuto mostra quando elas chegaram.</p>
+  <p><strong>O agente precisa de uma resposta?</strong><br>A barra diferencia respostas, perguntas e pedidos de aprovação. Por padrão, as perguntas e os pedidos ficam visíveis. Se quiser companhia, convide a Ling para a sua mesa.</p>
 </td>
 </tr>
 </table>
 
-[↗ Painel em inglês](./docs/images/overview-en.png)
+## Investigue o custo de uma sessão
 
-## Primeiros passos
+Abra **Sessão → Linha do tempo** e clique em uma barra. Compare entrada nova, raciocínio, saída e leituras de cache com o gráfico de contexto logo abaixo. Se o cliente não registrar os identificadores dos turnos, cada requisição aparece separadamente. Em **Execução**, veja as chamadas de ferramentas e as respostas do modelo na mesma escala de tempo.
 
-1. Use um Mac com Apple silicon e macOS 26 ou posterior. Na [página de versões](https://github.com/Wiiokk/TokenLens/releases/latest), baixe o arquivo com a terminação `macOS-arm64.zip`.
-2. Confira a origem do arquivo, descompacte-o e mova `Token Lens.app` para Aplicativos. O app é assinado localmente e ainda não passou pela notarização da Apple.
+<details>
+<summary><strong>Ver um exemplo de linha do tempo de uma sessão</strong></summary>
 
-Você pode ler os registros locais sem chave de API. A consulta automática da cota do Codex e a atualização das taxas de câmbio vêm ativadas por padrão. Você pode desativá-las em Ajustes. O símbolo ≈ indica uma estimativa. Consulte a fatura para conferir o valor cobrado.
+![Ver um exemplo de linha do tempo de uma sessão](./docs/images/0.25/sessions-en.png)
 
-[**Guia de uso →**](./docs/guide.pt-BR.md)
+Arquivar uma sessão e guardar a conversa na íntegra são opções independentes. Você pode ativar o armazenamento local criptografado e escolher separadamente se quer guardar as entradas e saídas das ferramentas.
+
+</details>
+
+## Comece em três passos
+
+1. Baixe e descompacte o ZIP e mova **Token Lens.app** para Aplicativos. O app tem assinatura local e ainda não passou pela notarização da Apple. Se já usa o app, selecione **Buscar atualizações**.
+2. Em **Fontes de dados**, confira se há registros de uso legíveis na pasta do cliente. A contagem local dispensa chave de API.
+3. Escolha um provedor e um período. Pressione **⌘2** para examinar uma requisição. Siga o idioma do sistema ou escolha um dos oito idiomas em **Ajustes → Geral**.
+
+[SHA-256](https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-v0.25.0-macOS-arm64.zip.sha256) · [Ed25519](https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-v0.25.0-macOS-arm64.zip.sig) · [Guia do usuário](./docs/guide.pt-BR.md)
 
 ## Clientes compatíveis
 
-Ative cada cliente em **Ajustes → Fontes de dados**. Abra **Fontes de dados** na barra lateral e confira as pastas, a quantidade de arquivos e a atividade recente. Para ler sessões compactadas, instale o `zstd`.
-
-| Serviço | Dados disponíveis |
+| Clientes compatíveis | Dados disponíveis |
 | --- | --- |
-| <img src="Sources/TokenLens/ProviderMarks/chatgpt.png" width="18" height="18" alt=""> **ChatGPT / Codex** | Sessões do Codex e arquivos de sessões anteriores em `~/.codex` ou `$CODEX_HOME`. |
-| <img src="Sources/TokenLens/ProviderMarks/claude.png" width="18" height="18" alt=""> **Claude** | Registros do Claude Code e tarefas do Cowork. A conexão com claude.ai permite consultar a cota. A sincronização das conversas vem desativada. |
-| <img src="Sources/TokenLens/ProviderMarks/antigravity.png" width="18" height="18" alt=""> **Antigravity** | Registros de uso em `~/.gemini`. Uma CLI compatível conectada à conta do Google permite consultar a cota por modelo. |
-| <img src="Sources/TokenLens/ProviderMarks/deepseek.png" width="18" height="18" alt=""> **DeepSeek** | Registros do Harness. Só é preciso informar uma chave de API para consultar o saldo. A chave fica nas Chaves do macOS. |
+| <img src="./Sources/TokenLens/ProviderMarks/chatgpt.png" width="19" height="19" alt=""> **ChatGPT / Codex** | Sessões ativas e arquivadas do Codex, histórico de cotas por conta e limites compartilhados quando informados. Somente os registros locais do Codex não permitem medir o uso do chat na web. |
+| <img src="./Sources/TokenLens/ProviderMarks/claude.png" width="19" height="19" alt=""> **Claude** | Uso do Claude Code e do Cowork, limites informados e sincronização opcional de conversas do claude.ai. |
+| <img src="./Sources/TokenLens/ProviderMarks/antigravity.png" width="19" height="19" alt=""> **Antigravity** | Etapas com dados de uso no app para desktop, na IDE e na CLI. Uma CLI compatível com sessão iniciada pode fornecer cotas por modelo. |
+| <img src="./Sources/TokenLens/ProviderMarks/deepseek.png" width="19" height="19" alt=""> **DeepSeek** | Sessões do Harness e requisições identificáveis do DeepSeek. Para consultar o saldo da conta é necessária uma chave de API. |
+
+**≈** indica uma estimativa. O custo equivalente da API usa preços conhecidos. Os tokens entram na contagem mesmo quando falta o preço. Consulte a fatura do provedor para conferir o valor cobrado.
+
+## O que fica no Mac
+
+O índice de uso fica no Mac. A consulta automática da cota do Codex e a atualização do câmbio vêm ativadas. Consultas de conta e preços, sincronização opcional e atualizações do app usam a rede. Revise os arquivos exportados e oculte nomes de projetos antes de compartilhá-los. Nunca publique credenciais, registros brutos ou conversas nas issues.
+
+[Liquid Glass · HUD · Ling](./docs/guide.pt-BR.md#desktop)
 
 ---
 
-[Relatar um problema](https://github.com/Wiiokk/TokenLens/issues/new?template=01-bug.yml) · [Sugerir uma funcionalidade](https://github.com/Wiiokk/TokenLens/issues/new?template=02-feature.yml) · [Relatar um problema de segurança em particular](https://github.com/Wiiokk/TokenLens/security/advisories/new) · [Termos de licença](./LICENSE)
+**[Apoiar o Token Lens](./SUPPORT.md)** &nbsp; · &nbsp; [Relatar um problema ou sugerir um recurso](https://github.com/Wiiokk/TokenLens/issues/new/choose) &nbsp; · &nbsp; [Comunicar um problema de segurança em particular](./SECURITY.md) &nbsp; · &nbsp; [Licença](./LICENSE)
+
+As versões oficiais são gratuitas para uso pessoal e não comercial. O código está disponível para consulta. Modificação, redistribuição e uso comercial exigem autorização prévia por escrito. O código de terceiros mantém suas próprias licenças. [Agent HUD](./Vendor/SessionCore/ORIGIN.md) · [Apache-2.0](./Vendor/SessionCore/LICENSE)
