@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><img src="./docs/images/0.25/cover-de.jpg" width="1080" alt="Token Lens · Wofür haben Sie diesen Monat Tokens verbraucht?"></a>
+  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/cover-de.webp" width="696" height="391" alt="Token Lens · Wofür haben Sie diesen Monat Tokens verbraucht?"></a>
 </p>
 
 <p align="center">
@@ -23,21 +23,10 @@ Token Lens liest die Nutzungsdaten, die Ihre KI-Werkzeuge auf dem Mac speichern.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-de-dark.png"><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/dashboard-de-light.png"><img src="./docs/images/0.25/dashboard-operating-en.gif" alt="Dashboard von Token Lens mit zwei Kontingenten, kumuliertem Verbrauch und Cache-Anteilen" width="992"></picture></a>
+  <a href="./docs/images/0.25/dashboard-operating-en.gif"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-de-dark.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-de-light.webp" width="784" alt="Dashboard von Token Lens mit zwei Kontingenten, kumuliertem Verbrauch und Cache-Anteilen"></picture></a>
   <br><sub>Native macOS-Oberfläche · Alle Bilder und Videos zeigen Beispieldaten · Die zusätzlichen Demos zeigen die englische Oberfläche</sub>
+  <br><sub><a href="./docs/images/0.25/dashboard-operating-en.gif">▶ Dashboard in Aktion</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-de-light.png">Hell</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-de-dark.png">Dunkel</a></sub>
 </p>
-
-<details>
-<summary>Dashboard im Detail anzeigen</summary>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-de-dark.png">
-    <img src="./docs/images/0.25/dashboard-de-light.png" width="1080" alt="Dashboard von Token Lens mit zwei Kontingenten, kumuliertem Verbrauch und Cache-Anteilen">
-  </picture>
-</p>
-
-</details>
 
 ### Auf dem Mac in Aktion · Englisch
 
@@ -52,7 +41,7 @@ Token Lens liest die Nutzungsdaten, die Ihre KI-Werkzeuge auf dem Mac speichern.
 Im Beispielmonat stammen **36,4 von 59,3 Millionen Token** aus dem Cache. Zu den API-Preisen der Modelle entfallen darauf **6,77 USD** von geschätzt **105,11 USD** insgesamt. Diese Modelle berechnen für das Lesen aus dem Cache weniger als für neue Eingaben.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/flow-tokens-en.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/flow-tokens-en.png"><img src="./docs/images/0.25/tour/flow-en.gif" alt="Cache-Lesezugriffe aus acht Projekten für dieselben 560 Einträge nach Token und geschätzten API-Kosten" width="992"></picture></a>
+  <a href="./docs/images/0.25/tour/flow-tokens-en.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-tokens-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-en.webp" width="734" alt="Cache-Lesezugriffe aus acht Projekten für dieselben 560 Einträge nach Token und geschätzten API-Kosten"></picture></a>
   <br><sub><a href="./docs/images/0.25/tour/flow-tokens-en.png">Anteil an den Token · 61,3 %</a> &nbsp; · &nbsp; <a href="./docs/images/0.25/tour/flow-cost-en.png">Kostenanteil · 6,4 %</a></sub>
 </p>
 
@@ -63,11 +52,9 @@ Im Beispielmonat stammen **36,4 von 59,3 Millionen Token** aus dem Cache. Zu den
 <details>
 <summary>Was würde dieselbe Nutzung mit einem anderen Modell kosten?</summary>
 
-Markieren Sie unter **Sitzung** eine Zeile und wählen Sie **Modellkosten vergleichen**. Im folgenden Beispiel kosten dieselben 160 Anfragen je nach Tarif **41,89 USD** oder **4,61 USD**. Nur die Stückpreise ändern sich. Die Simulation sendet keine Prompts erneut und erlaubt keine Aussage zur Antwortqualität.
+Markieren Sie unter **Sitzung** eine Zeile und wählen Sie **Modellkosten vergleichen**. In diesem Beispiel kosten dieselben 160 Anfragen je nach Tarif **41,89 USD** oder **4,61 USD**. Nur die Stückpreise ändern sich. Die Simulation sendet keine Prompts erneut und erlaubt keine Aussage zur Antwortqualität.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/reprice-en.png"><img src="./docs/images/0.25/tour/reprice-en.png" width="600" alt="Was würde dieselbe Nutzung mit einem anderen Modell kosten?"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/reprice-en.png">Beide Tarife vergleichen ↗</a></p>
 
 </details>
 
@@ -76,7 +63,7 @@ Markieren Sie unter **Sitzung** eine Zeile und wählen Sie **Modellkosten vergle
 ## Alles im Blick, direkt über dem Editor
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/minutes-en.png"><img src="./docs/images/0.25/tour/capsule-en.webp" alt="Die Kapsel auf einem Display ohne Aussparung öffnet sich, wechselt von ChatGPT zu Antigravity und schließt sich wieder" width="307"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-en.png"><img src="./docs/images/0.25/tour/history-en.png" width="467" alt="Gemeldete Kontingentwerte und Rücksetzungen über der lokalen Projektaktivität"></a>
+  <a href="./docs/images/0.25/tour/capsule-en.webp"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/minutes-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/capsule-en.webp" width="238" alt="Die Kapsel auf einem Display ohne Aussparung öffnet sich, wechselt von ChatGPT zu Antigravity und schließt sich wieder"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/history-en.webp" width="362" height="276" alt="Gemeldete Kontingentwerte und Rücksetzungen über der lokalen Projektaktivität"></a>
 </p>
 
 <p><strong>Reicht mein Kontingent bis zum nächsten Zurücksetzen?</strong><br>Bewegen Sie den Zeiger zur Aussparung oder zur Kapsel am oberen Bildschirmrand. Klicken Sie auf einen Anbieter, um Restkontingent und Zeitpunkt der nächsten Rücksetzung zu sehen. Liegen genügend Messwerte vor, erscheint auch eine Prognose.</p>
@@ -84,7 +71,7 @@ Markieren Sie unter **Sitzung** eine Zeile und wählen Sie **Modellkosten vergle
 <p><strong>Braucht der Agent eine Antwort?</strong><br>Das HUD unterscheidet Antworten, Rückfragen und Freigabeanfragen. Rückfragen und Freigabeanfragen bleiben standardmäßig sichtbar.</p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/reply-en.png"><img src="./docs/images/0.25/tour/reply-en.webp" alt="Unter der Aussparung erscheint eine neue Antwort und zieht sich beim Schließen zurück" width="520"></picture></a><br><sub>Der Ring um das × zeigt die Restzeit. Wenn Sie den Hinweis schließen, bleibt die Freigabe offen.</sub>
+  <a href="./docs/images/0.25/tour/reply-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/reply-en.webp" width="384" height="93" alt="Unter der Aussparung erscheint eine neue Antwort und zieht sich beim Schließen zurück"></a><br><sub>Der Ring um das × zeigt die Restzeit. Wenn Sie den Hinweis schließen, bleibt die Freigabe offen. &nbsp; <a href="./docs/images/0.25/tour/reply-en.webp">▶ Animation ansehen</a></sub>
 </p>
 
 ### Nur diesen Durchlauf messen
@@ -92,7 +79,7 @@ Markieren Sie unter **Sitzung** eine Zeile und wählen Sie **Modellkosten vergle
 Starten Sie vor einem Refactoring **Boost** und wählen Sie das Projekt. Die übrigen Sitzungen können weiterlaufen. Der Zähler startet bei null, die Kurve zeigt die letzte Minute und die Übersicht behält die Tagessumme. Beim Beenden von Boost bleibt der Verlauf erhalten.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/live-en.png"><img src="./docs/images/0.25/tour/live-en.png" width="992" alt="Boost zeigt neu hinzugekommene Token und die letzte Anfrage über dem Fünf-Stunden- und dem Wochenkontingent"></a>
+  <a href="./docs/images/0.25/tour/live-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/live-en.webp" width="748" height="120" alt="Boost zeigt neu hinzugekommene Token und die letzte Anfrage über dem Fünf-Stunden- und dem Wochenkontingent"></a>
 </p>
 
 <details>
@@ -100,9 +87,7 @@ Starten Sie vor einem Refactoring **Boost** und wählen Sie das Projekt. Die üb
 
 Eine Serie von Anfragen kann die kurzfristigen Balken anheben, obwohl der längerfristige Verlauf stabil bleibt. Klicken Sie auf die Balken, um beide Zeiträume zu sehen. Ihre Länge hängt von der jüngsten Aktivität ab.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/pace-en.png"><img src="./docs/images/0.25/tour/pace-en.png" width="404" alt="Für den kurzen Zeitraum laufen noch Messungen, für den langen ist bereits ein Trend sichtbar"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/pace-en.png">Beide Trends ansehen ↗</a></p>
 
 Die Balken zählen lokale Token. Die Prognose passt sich den Messwerten des Kontos an. Jedes Codex-Konto behält seinen eigenen Kontingentverlauf. Dort sehen Sie, welche Projekte vor und nach einer Rücksetzung aktiv waren.
 
@@ -115,7 +100,7 @@ Die Balken zählen lokale Token. Die Prognose passt sich den Messwerten des Kont
 Die markierte Runde verbrauchte **12.700 neue Token** und las rund **7.820** aus dem Cache. Oben sehen Sie den Zuwachs pro Runde, unten die Belegung des Kontextfensters. Gestrichelte Linien markieren vom Client aufgezeichnete Kontextkomprimierungen.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/timeline-en.png"><img src="./docs/images/0.25/tour/timeline-en.png" width="760" alt="Runde 47 mit Detailwerten über dem Kontextverlauf mit 272.000 Token als Obergrenze und markierten Komprimierungen"></a>
+  <a href="./docs/images/0.25/tour/timeline-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/timeline-en.webp" width="640" height="393" alt="Runde 47 mit Detailwerten über dem Kontextverlauf mit 272.000 Token als Obergrenze und markierten Komprimierungen"></a>
 </p>
 
 Öffnen Sie **Sitzung → Verlauf** und klicken Sie auf einen Balken. Vergleichen Sie neue Eingaben, Reasoning, Ausgaben und Cache-Lesezugriffe mit der Kontextkurve darunter. Fehlen im Protokoll die Runden-IDs, zeigt die Ansicht einzelne Anfragen. Unter **Ausführung** sehen Sie Werkzeugaufrufe und Modellantworten auf derselben Zeitachse.
@@ -123,7 +108,7 @@ Die markierte Runde verbrauchte **12.700 neue Token** und las rund **7.820** aus
 <details>
 <summary><strong>Beispiel für einen Sitzungsverlauf anzeigen</strong></summary>
 
-![Beispiel für einen Sitzungsverlauf anzeigen](./docs/images/0.25/sessions-en.png)
+[Gesamte Sitzung ansehen ↗](./docs/images/0.25/sessions-en.png)
 
 Sitzungen zu gruppieren und vollständige Gespräche zu speichern sind getrennte Funktionen. Die lokale verschlüsselte Speicherung ist optional. Über einen weiteren Schalter lassen sich auch die Ein- und Ausgaben der Werkzeuge sichern.
 
@@ -136,7 +121,7 @@ Sitzungen zu gruppieren und vollständige Gespräche zu speichern sind getrennte
 Öffnen Sie **Agenten** (⇧⌘A). Hier warten zwei von drei Sitzungen auf eine Eingabe. Wählen Sie eine Sitzung, um die Aufgabe zu prüfen, zum ursprünglichen Client zurückzukehren oder eine Nachricht für eine unterstützte lokale CLI zu entwerfen.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/task-en.png"><img src="./docs/images/0.25/tour/task-en.png" width="860" alt="Atlas Studio und Orbit Notes warten auf Eingaben, während Gallery weiterarbeitet"></a>
+  <a href="./docs/images/0.25/tour/task-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/task-en.webp" width="678" height="197" alt="Atlas Studio und Orbit Notes warten auf Eingaben, während Gallery weiterarbeitet"></a>
 </p>
 
 ### Wo sind die zweieinhalb Minuten geblieben?
@@ -144,7 +129,7 @@ Sitzungen zu gruppieren und vollständige Gespräche zu speichern sind getrennte
 Unter **Ausführung** (⇧⌘E) sehen Sie das erste Token nach **4,6 Sekunden**. Von insgesamt **2 Min. 30 Sek.** waren **2 Min. 2 Sek.** mit Werkzeugaktivität belegt. Mehrere Balken überlappen sich. Wer ihre Länge addiert, zählt dieselben Sekunden mehrfach. **28 Sekunden** bleiben ohne Zuordnung.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/execution-en.png"><img src="./docs/images/0.25/tour/execution-en.png" width="992" alt="Parallele Befehle, Konnektor, Suche und Unteragent auf derselben Zeitachse"></a>
+  <a href="./docs/images/0.25/tour/execution-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/execution-en.webp" width="730" height="202" alt="Parallele Befehle, Konnektor, Suche und Unteragent auf derselben Zeitachse"></a>
 </p>
 
 <a id="projects"></a>
@@ -156,7 +141,7 @@ Fixieren Sie unter **Trends** (⌘3) einen Tag, vergleichen Sie zwei Zeiträume 
 Die **Monatskarte** zeigt hier acht Projekte. Die Größe eines Kreises steht für die Tokenzahl, die Farbe für das meistgenutzte Modell. Eine Linie verbindet Projekte, die am selben Tag aktiv waren. Unter **Projekt** (⌘5) können Sie die Sitzungen und Meilensteine jedes Projekts nachverfolgen.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/atlas-en.png"><img src="./docs/images/0.25/tour/atlas-en.png" width="444" alt="Monatskarte mit acht Projekten und Verbindungen an gemeinsamen Arbeitstagen"></a> &nbsp; <a href="./docs/images/0.25/tour/report-en.png"><img src="./docs/images/0.25/tour/report-en.png" width="335" alt="Wochenbericht mit 204 Anfragen, ausgeblendeten Namen, Sitzungstiteln und Beträgen"></a>
+  <a href="./docs/images/0.25/tour/atlas-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/atlas-en.webp" width="370" height="246" alt="Monatskarte mit acht Projekten und Verbindungen an gemeinsamen Arbeitstagen"></a> &nbsp; <a href="./docs/images/0.25/tour/report-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/report-en.webp" width="280" height="247" alt="Wochenbericht mit 204 Anfragen, ausgeblendeten Namen, Sitzungstiteln und Beträgen"></a>
 </p>
 
 Wählen Sie vor dem Teilen des **Wochenberichts**, ob Projektnamen, Sitzungstitel und Beträge sichtbar sein sollen. Prüfen Sie die Vorschau vor dem Speichern als PNG. Kontrollieren Sie bei CSV-Dateien auch mit Aliasnamen die Zeitangaben, Modelle und Kosten.
@@ -166,9 +151,7 @@ Wählen Sie vor dem Teilen des **Wochenberichts**, ob Projektnamen, Sitzungstite
 
 Unter **Aktive Zeiten** (⌘7) können Sie die Heatmap zwischen Token, Anfragen und Kosten umschalten. Spielen Sie einen Tag ab. Jedes Projekt hat seine eigene Spur, Zeiten ohne Aktivität werden übersprungen.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/heat-en.png"><img src="./docs/images/0.25/tour/heat-en.png" width="928" alt="Einen Arbeitstag nach Projekten abspielen"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/heat-en.png">Tagesverlauf ansehen ↗</a></p>
 
 </details>
 
@@ -179,19 +162,12 @@ Unter **Aktive Zeiten** (⌘7) können Sie die Heatmap zwischen Token, Anfragen 
 Wenn Sie das Fenster verschieben, scheinen die Farben des Hintergrundbilds durch die Seitenleiste. Unter **Optionen → Erscheinungsbild** passen Sie Transparenz und Hintergrundraster an. Für das HUD können Sie Material, Beleuchtung bei Arbeit und im Leerlauf sowie die Anzeigedauer von Hinweisen festlegen.
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/glass-en.png"><img src="./docs/images/0.25/tour/glass-en.webp" alt="Ein natives Fenster mit Liquid Glass bewegt sich über den Mac-Schreibtisch" width="351"></picture></a> &nbsp; <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/ling-en.png"><img src="./docs/images/0.25/tour/ling-en.webp" alt="Ling springt am Ende des Trailers in den Signalring" width="411"></picture></a><br><sub>Im Trailer sehen Sie Liquid Glass auf dem Mac ab 00:15 und Lings Sprung ab 00:55</sub>
+  <a href="./docs/images/0.25/tour/glass-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/glass-en.webp" width="295" height="195" alt="Ein natives Fenster mit Liquid Glass bewegt sich über den Mac-Schreibtisch"></a> &nbsp; <a href="./docs/images/0.25/tour/ling-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/ling-en.webp" width="345" height="194" alt="Ling springt am Ende des Trailers in den Signalring"></a><br><sub>Im Trailer sehen Sie Liquid Glass auf dem Mac ab 00:15 und Lings Sprung ab 00:55</sub>
 </p>
 
 Holen Sie **Ling** aus der Seitenleiste auf den Schreibtisch. Starten Sie einen Fokustimer, prüfen Sie die heutige Nutzung oder geben Sie ihr einen Snack. Ein Herz kennzeichnet ihre Favoriten.
 
-<details>
-<summary>Lings 25-Minuten-Timer und die heutige Nutzung nach Modell ansehen</summary>
-
-<p align="center">
-  <a href="./docs/images/0.25/tour/companion-en.png"><img src="./docs/images/0.25/tour/companion-en.png" width="800" alt="Lings 25-Minuten-Timer und die heutige Nutzung nach Modell ansehen"></a>
-</p>
-
-</details>
+<p><a href="./docs/images/0.25/tour/companion-en.png">Lings 25-Minuten-Timer und die heutige Nutzung nach Modell ansehen ↗</a></p>
 
 <a id="start"></a>
 
@@ -209,10 +185,10 @@ Holen Sie **Ling** aus der Seitenleiste auf den Schreibtisch. Starten Sie einen 
 
 | Unterstützte Clients | Verfügbare Daten |
 | --- | --- |
-| <img src="./Sources/TokenLens/ProviderMarks/chatgpt.png" width="19" height="19" alt=""> **ChatGPT / Codex** | Aktive und archivierte Codex-Sitzungen, Kontingentverlauf pro Konto und gemeinsame Limits, sofern gemeldet. Lokale Codex-Daten allein reichen nicht aus, um die Nutzung des Webchats zu messen. |
-| <img src="./Sources/TokenLens/ProviderMarks/claude.png" width="19" height="19" alt=""> **Claude** | Nutzung von Claude Code und Cowork, gemeldete Limits und optionale Synchronisierung von Chats auf claude.ai. |
-| <img src="./Sources/TokenLens/ProviderMarks/antigravity.png" width="19" height="19" alt=""> **Antigravity** | Schritte mit Verbrauchsdaten in der Desktop-App, der IDE und der CLI. Eine kompatible CLI mit angemeldetem Konto kann Kontingente pro Modell liefern. |
-| <img src="./Sources/TokenLens/ProviderMarks/deepseek.png" width="19" height="19" alt=""> **DeepSeek** | Harness-Sitzungen und erkennbare DeepSeek-Anfragen. Zur Abfrage des Guthabens ist ein API-Schlüssel erforderlich. |
+| **ChatGPT / Codex** | Aktive und archivierte Codex-Sitzungen, Kontingentverlauf pro Konto und gemeinsame Limits, sofern gemeldet. Lokale Codex-Daten allein reichen nicht aus, um die Nutzung des Webchats zu messen. |
+| **Claude** | Nutzung von Claude Code und Cowork, gemeldete Limits und optionale Synchronisierung von Chats auf claude.ai. |
+| **Antigravity** | Schritte mit Verbrauchsdaten in der Desktop-App, der IDE und der CLI. Eine kompatible CLI mit angemeldetem Konto kann Kontingente pro Modell liefern. |
+| **DeepSeek** | Harness-Sitzungen und erkennbare DeepSeek-Anfragen. Zur Abfrage des Guthabens ist ein API-Schlüssel erforderlich. |
 
 **≈** kennzeichnet Schätzungen. Der API-Vergleichswert berücksichtigt bekannte Preise. Tokens werden auch ohne Preisangabe gezählt. Maßgeblich ist die Rechnung des Anbieters.
 

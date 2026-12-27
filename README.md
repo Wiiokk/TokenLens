@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><img src="./docs/images/0.25/cover-en.jpg" width="1080" alt="Token Lens · Where did your tokens go?"></a>
+  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/cover-en.webp" width="696" height="391" alt="Token Lens · Where did your tokens go?"></a>
 </p>
 
 <p align="center">
@@ -23,21 +23,10 @@ Token Lens reads the usage records your AI tools write on your Mac. Compare **Co
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-en-dark.png"><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/dashboard-en-light.png"><img src="./docs/images/0.25/dashboard-operating-en.gif" alt="Token Lens dashboard with two quota windows, a cumulative chart and a breakdown of cached and new tokens" width="992"></picture></a>
+  <a href="./docs/images/0.25/dashboard-operating-en.gif"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-en-dark.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-en-light.webp" width="784" alt="Token Lens dashboard with two quota windows, a cumulative chart and a breakdown of cached and new tokens"></picture></a>
   <br><sub>Native macOS interface · Sample data throughout the screenshots and film</sub>
+  <br><sub><a href="./docs/images/0.25/dashboard-operating-en.gif">▶ Play dashboard demo</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-en-light.png">Light</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-en-dark.png">Dark</a></sub>
 </p>
-
-<details>
-<summary>View the dashboard in detail</summary>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-en-dark.png">
-    <img src="./docs/images/0.25/dashboard-en-light.png" width="1080" alt="Token Lens dashboard with two quota windows, a cumulative chart and a breakdown of cached and new tokens">
-  </picture>
-</p>
-
-</details>
 
 ### Watch Token Lens in action
 
@@ -52,7 +41,7 @@ Token Lens reads the usage records your AI tools write on your Mac. Compare **Co
 In this sample month, **36.4 million of 59.3 million tokens** came from cache reads. Those reads cost **USD 6.77 of an estimated USD 105.11** at the models’ API rates. The models in this example charge less for cached input.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/flow-tokens-en.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/flow-tokens-en.png"><img src="./docs/images/0.25/tour/flow-en.gif" alt="Usage flow highlights cache reads across eight projects, then switches the same 560 records from tokens to estimated API cost" width="992"></picture></a>
+  <a href="./docs/images/0.25/tour/flow-tokens-en.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-tokens-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-en.webp" width="734" alt="Usage flow highlights cache reads across eight projects, then switches the same 560 records from tokens to estimated API cost"></picture></a>
   <br><sub><a href="./docs/images/0.25/tour/flow-tokens-en.png">Token view · 61.3%</a> &nbsp; · &nbsp; <a href="./docs/images/0.25/tour/flow-cost-en.png">Cost view · 6.4%</a></sub>
 </p>
 
@@ -65,9 +54,7 @@ For the individual calls, open **Request Feed** (⌘2). Filter by project or mod
 
 Select a row in **Sessions** and choose **Compare model costs**. In this separate example, the same 160 requests come to **USD 41.89** at one model’s rates and **USD 4.61** at another’s. Only the unit prices change. No prompts are sent, and the comparison makes no prediction about answer quality.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/reprice-en.png"><img src="./docs/images/0.25/tour/reprice-en.png" width="600" alt="What would the same usage cost on another model?"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/reprice-en.png">Compare the two rates ↗</a></p>
 
 </details>
 
@@ -76,7 +63,7 @@ Select a row in **Sessions** and choose **Compare model costs**. In this separat
 ## A glance above your editor
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/minutes-en.png"><img src="./docs/images/0.25/tour/capsule-en.webp" alt="The capsule on a display without a notch expands, switches from ChatGPT to Antigravity and folds back" width="307"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-en.png"><img src="./docs/images/0.25/tour/history-en.png" width="467" alt="Quota history plots reported readings and resets above local project activity"></a>
+  <a href="./docs/images/0.25/tour/capsule-en.webp"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/minutes-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/capsule-en.webp" width="238" alt="The capsule on a display without a notch expands, switches from ChatGPT to Antigravity and folds back"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/history-en.webp" width="362" height="276" alt="Quota history plots reported readings and resets above local project activity"></a>
 </p>
 
 <p><strong>Will my quota last?</strong><br>Hover over the notch or the capsule on an external display. Click a provider to see its reported limits, reset times and a forecast when there’s enough history.</p>
@@ -84,7 +71,7 @@ Select a row in **Sessions** and choose **Compare model costs**. In this separat
 <p><strong>Does the agent need me?</strong><br>Replies, questions and approvals have distinct alerts. Questions and approvals stay visible by default.</p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/reply-en.png"><img src="./docs/images/0.25/tour/reply-en.webp" alt="A new reply appears under the notch and retracts after dismissal" width="520"></picture></a><br><sub>The ring around × counts down. Closing a notice leaves the approval decision to you.</sub>
+  <a href="./docs/images/0.25/tour/reply-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/reply-en.webp" width="384" height="93" alt="A new reply appears under the notch and retracts after dismissal"></a><br><sub>The ring around × counts down. Closing a notice leaves the approval decision to you. &nbsp; <a href="./docs/images/0.25/tour/reply-en.webp">▶ Play clip</a></sub>
 </p>
 
 ### Count just this run
@@ -92,7 +79,7 @@ Select a row in **Sessions** and choose **Compare model costs**. In this separat
 Start **Boost** before a refactor. Pick its project and let other sessions keep running. The counter starts at zero. A one-minute chart tracks the bursts, and the dashboard keeps the day’s total. Stopping Boost leaves your history intact.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/live-en.png"><img src="./docs/images/0.25/tour/live-en.png" width="992" alt="Boost tracks new tokens and the latest request above the separate five-hour and weekly quota windows"></a>
+  <a href="./docs/images/0.25/tour/live-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/live-en.webp" width="748" height="120" alt="Boost tracks new tokens and the latest request above the separate five-hour and weekly quota windows"></a>
 </p>
 
 <details>
@@ -100,9 +87,7 @@ Start **Boost** before a refactor. Pick its project and let other sessions keep 
 
 A burst of requests can change the short-term bars while the longer trend stays steady. Click the bars to see both time ranges. The windows adapt to recent activity.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/pace-en.png"><img src="./docs/images/0.25/tour/pace-en.png" width="404" alt="Short-term samples are still arriving while the longer window already has a trend"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/pace-en.png">View both trends ↗</a></p>
 
 The bars count local tokens. The forecast uses account readings and adjusts with new samples. Switch Codex accounts and each keeps its own quota history. Open the history chart to compare a reset with local activity around that time.
 
@@ -115,7 +100,7 @@ The bars count local tokens. The forecast uses account readings and adjusts with
 The selected turn added **12.7k tokens** and read **7.82k** from cache. Read the two charts together. The top shows new work per turn. The lower curve follows the context window, with dashed lines where the client recorded compaction.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/timeline-en.png"><img src="./docs/images/0.25/tour/timeline-en.png" width="760" alt="Turn 47 pinned above a context curve with a 272k limit and five compaction markers"></a>
+  <a href="./docs/images/0.25/tour/timeline-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/timeline-en.webp" width="640" height="393" alt="Turn 47 pinned above a context curve with a 272k limit and five compaction markers"></a>
 </p>
 
 Open **Sessions → Timeline** and pick a bar. Compare fresh input, reasoning, output and cache reads with the context window below. If a client omits turn IDs, the chart shows individual requests. **Execution** puts tool calls and model responses on the same clock.
@@ -123,7 +108,7 @@ Open **Sessions → Timeline** and pick a bar. Compare fresh input, reasoning, o
 <details>
 <summary><strong>Explore a session timeline with sample requests</strong></summary>
 
-![Explore a session timeline with sample requests](./docs/images/0.25/sessions-en.png)
+[View the full session ↗](./docs/images/0.25/sessions-en.png)
 
 Session grouping and full-text storage are separate controls. Encrypted local chat storage is opt-in, with a separate switch for tool inputs and outputs.
 
@@ -136,7 +121,7 @@ Session grouping and full-text storage are separate controls. Encrypted local ch
 Open **Agents** (⇧⌘A). Here, two of three sessions need input. Pick one to inspect the task, return to its client or draft a message for a supported local CLI.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/task-en.png"><img src="./docs/images/0.25/tour/task-en.png" width="860" alt="Atlas Studio and Orbit Notes need input while Gallery is still working"></a>
+  <a href="./docs/images/0.25/tour/task-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/task-en.webp" width="678" height="197" alt="Atlas Studio and Orbit Notes need input while Gallery is still working"></a>
 </p>
 
 ### Where did the two and a half minutes go?
@@ -144,7 +129,7 @@ Open **Agents** (⇧⌘A). Here, two of three sessions need input. Pick one to i
 In **Execution** (⇧⌘E), the first token arrived after **4.6 seconds**. Tools were active for **2:02** of the **2:30** run. Several bars overlap. Adding their lengths would count the same seconds twice. The trace leaves **28 seconds** unattributed.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/execution-en.png"><img src="./docs/images/0.25/tour/execution-en.png" width="992" alt="Overlapping commands, a connector, search and a subagent on one timeline"></a>
+  <a href="./docs/images/0.25/tour/execution-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/execution-en.webp" width="730" height="202" alt="Overlapping commands, a connector, search and a subagent on one timeline"></a>
 </p>
 
 <a id="projects"></a>
@@ -156,7 +141,7 @@ Pin a day in **Trends** (⌘3), compare two periods, then group the cost change 
 The **monthly project map** shows eight projects here. Size tracks tokens, color identifies the main model, and a line connects projects active on the same day. Open **Projects** (⌘5) to follow one project through its sessions and milestones.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/atlas-en.png"><img src="./docs/images/0.25/tour/atlas-en.png" width="444" alt="Eight projects on a monthly map, linked by days they were active together"></a> &nbsp; <a href="./docs/images/0.25/tour/report-en.png"><img src="./docs/images/0.25/tour/report-en.png" width="335" alt="Seven-day report with 204 requests and project names, session titles and amounts hidden"></a>
+  <a href="./docs/images/0.25/tour/atlas-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/atlas-en.webp" width="370" height="246" alt="Eight projects on a monthly map, linked by days they were active together"></a> &nbsp; <a href="./docs/images/0.25/tour/report-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/report-en.webp" width="280" height="247" alt="Seven-day report with 204 requests and project names, session titles and amounts hidden"></a>
 </p>
 
 Before sharing a **weekly report**, choose whether to include project names, session titles and amounts. Preview the PNG first. For a CSV, check timestamps, model names and costs even if you use aliases.
@@ -166,9 +151,7 @@ Before sharing a **weekly report**, choose whether to include project names, ses
 
 In **Active Hours** (⌘7), switch the heatmap between tokens, requests and cost. Play a day to follow each project on its own lane. Playback skips quiet stretches.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/heat-en.png"><img src="./docs/images/0.25/tour/heat-en.png" width="928" alt="Replay a day across projects"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/heat-en.png">View the daily replay ↗</a></p>
 
 </details>
 
@@ -179,19 +162,12 @@ In **Active Hours** (⌘7), switch the heatmap between tokens, requests and cost
 Watch the wallpaper move through the sidebar as the window slides. **Settings → Appearance** lets you adjust transparency and the background grid. For the HUD, choose a material, set separate lighting for idle and working states, and decide how long notifications stay.
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/glass-en.png"><img src="./docs/images/0.25/tour/glass-en.webp" alt="A native Liquid Glass window moves across the Mac desktop" width="351"></picture></a> &nbsp; <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/ling-en.png"><img src="./docs/images/0.25/tour/ling-en.webp" alt="Ling jumps into the signal ring in the closing shot of the trailer" width="411"></picture></a><br><sub>Mac recording · Liquid Glass at 00:15 and Ling’s closing scene at 00:55 in the trailer</sub>
+  <a href="./docs/images/0.25/tour/glass-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/glass-en.webp" width="295" height="195" alt="A native Liquid Glass window moves across the Mac desktop"></a> &nbsp; <a href="./docs/images/0.25/tour/ling-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/ling-en.webp" width="345" height="194" alt="Ling jumps into the signal ring in the closing shot of the trailer"></a><br><sub>Mac recording · Liquid Glass at 00:15 and Ling’s closing scene at 00:55 in the trailer</sub>
 </p>
 
 **Ling** lives in the sidebar until you invite her onto the desktop. Start a focus timer, check today’s usage or offer her a snack. A heart marks her favorites.
 
-<details>
-<summary>See Ling’s 25-minute focus timer and today’s model breakdown</summary>
-
-<p align="center">
-  <a href="./docs/images/0.25/tour/companion-en.png"><img src="./docs/images/0.25/tour/companion-en.png" width="800" alt="See Ling’s 25-minute focus timer and today’s model breakdown"></a>
-</p>
-
-</details>
+<p><a href="./docs/images/0.25/tour/companion-en.png">See Ling’s 25-minute focus timer and today’s model breakdown ↗</a></p>
 
 <a id="start"></a>
 
@@ -209,10 +185,10 @@ Watch the wallpaper move through the sidebar as the window slides. **Settings �
 
 | Supported clients | What you can see |
 | --- | --- |
-| <img src="./Sources/TokenLens/ProviderMarks/chatgpt.png" width="19" height="19" alt=""> **ChatGPT / Codex** | Active and archived Codex sessions, account-specific quota history and shared limits where reported. Local Codex records alone cannot measure web chat. |
-| <img src="./Sources/TokenLens/ProviderMarks/claude.png" width="19" height="19" alt=""> **Claude** | Claude Code and Cowork usage, reported limits and optional claude.ai chat sync. |
-| <img src="./Sources/TokenLens/ProviderMarks/antigravity.png" width="19" height="19" alt=""> **Antigravity** | Desktop, IDE and CLI steps with usage fields. A compatible signed-in CLI can supply model quotas. |
-| <img src="./Sources/TokenLens/ProviderMarks/deepseek.png" width="19" height="19" alt=""> **DeepSeek** | Harness sessions and identifiable DeepSeek calls. Checking the account balance requires an API key. |
+| **ChatGPT / Codex** | Active and archived Codex sessions, account-specific quota history and shared limits where reported. Local Codex records alone cannot measure web chat. |
+| **Claude** | Claude Code and Cowork usage, reported limits and optional claude.ai chat sync. |
+| **Antigravity** | Desktop, IDE and CLI steps with usage fields. A compatible signed-in CLI can supply model quotas. |
+| **DeepSeek** | Harness sessions and identifiable DeepSeek calls. Checking the account balance requires an API key. |
 
 **≈** marks an estimate. API-equivalent costs use known unit prices. Unpriced usage still counts toward tokens. Your provider’s bill is the authority on charges.
 

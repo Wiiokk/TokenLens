@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer-zh-CN.mp4"><img src="./docs/images/0.25/cover-zh-CN.jpg" width="1080" alt="Token Lens · 这个月的 Token 都花在哪了？"></a>
+  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer-zh-CN.mp4"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/cover-zh-CN.webp" width="696" height="391" alt="Token Lens · 这个月的 Token 都花在哪了？"></a>
 </p>
 
 <p align="center">
@@ -23,21 +23,10 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film-zh-CN.mp4"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-zh-CN-dark.png"><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/dashboard-zh-CN-light.png"><img src="./docs/images/0.25/dashboard-operating-zh-CN.gif" alt="Token Lens 控制台，展示双额度窗口、累计用量与缓存构成" width="992"></picture></a>
+  <a href="./docs/images/0.25/dashboard-operating-zh-CN.gif"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-zh-CN-dark.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-zh-CN-light.webp" width="784" alt="Token Lens 控制台，展示双额度窗口、累计用量与缓存构成"></picture></a>
   <br><sub>原生 macOS 界面 · 截图和短片均使用演示数据</sub>
+  <br><sub><a href="./docs/images/0.25/dashboard-operating-zh-CN.gif">▶ 查看控制台实录</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-zh-CN-light.png">浅色原图</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-zh-CN-dark.png">深色原图</a></sub>
 </p>
-
-<details>
-<summary>展开查看控制台原图</summary>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-zh-CN-dark.png">
-    <img src="./docs/images/0.25/dashboard-zh-CN-light.png" width="1080" alt="Token Lens 控制台，展示双额度窗口、累计用量与缓存构成">
-  </picture>
-</p>
-
-</details>
 
 ### 在 Mac 上实际操作
 
@@ -52,7 +41,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 这个月的演示账本共 **5,930 万 Token**，其中 **3,640 万**来自缓存读取。按模型的 API 单价折算，总计约 **¥701.87**，读取缓存只占 **¥45.18**。这几款模型读取缓存的单价比处理新输入低得多。
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/flow-tokens-zh-CN.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/flow-tokens-zh-CN.png"><img src="./docs/images/0.25/tour/flow-zh-CN.gif" alt="用量流向中选中缓存读取，同一批 560 条记录从 Token 切换到 API 等价金额" width="992"></picture></a>
+  <a href="./docs/images/0.25/tour/flow-tokens-zh-CN.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-tokens-zh-CN.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-zh-CN.webp" width="734" alt="用量流向中选中缓存读取，同一批 560 条记录从 Token 切换到 API 等价金额"></picture></a>
   <br><sub><a href="./docs/images/0.25/tour/flow-tokens-zh-CN.png">看 Token 占比 · 61.3%</a> &nbsp; · &nbsp; <a href="./docs/images/0.25/tour/flow-cost-zh-CN.png">看费用占比 · 6.4%</a></sub>
 </p>
 
@@ -63,11 +52,9 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 <details>
 <summary>同样的用量，换个模型要花多少？</summary>
 
-在**会话**列表里选中一行，打开**换模型试算**。拿下面这个会话的 160 次请求举例，保持用量不变，套用两套单价，结果分别是 **¥279.70** 和 **¥30.79**。试算不会重发提示词，也无法预判换模型后的回答质量。
+在**会话**列表里选中一行，打开**换模型试算**。以同一会话的 160 次请求为例，保持用量不变，套用两套单价，结果分别是 **¥279.70** 和 **¥30.79**。试算不会重发提示词，也无法预判换模型后的回答质量。
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/reprice-zh-CN.png"><img src="./docs/images/0.25/tour/reprice-zh-CN.png" width="600" alt="同样的用量，换个模型要花多少？"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/reprice-zh-CN.png">查看两套单价的试算结果 ↗</a></p>
 
 </details>
 
@@ -76,7 +63,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 ## 写代码时，抬眼就能看
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough-zh-CN.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/minutes-zh-CN.png"><img src="./docs/images/0.25/tour/capsule-zh-CN.webp" alt="普通屏幕上的胶囊展开，从 ChatGPT 切换到 Antigravity，再收回" width="307"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-zh-CN.png"><img src="./docs/images/0.25/tour/history-zh-CN.png" width="467" alt="额度历史将实测读数、重置时间和同期本机项目活动上下对齐"></a>
+  <a href="./docs/images/0.25/tour/capsule-zh-CN.webp"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/minutes-zh-CN.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/capsule-zh-CN.webp" width="238" alt="普通屏幕上的胶囊展开，从 ChatGPT 切换到 Antigravity，再收回"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-zh-CN.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/history-zh-CN.webp" width="362" height="276" alt="额度历史将实测读数、重置时间和同期本机项目活动上下对齐"></a>
 </p>
 
 <p><strong>额度够用到重置吗？</strong><br>把指针移到刘海或普通屏幕顶部的胶囊上，点击图标切换平台。先看实测剩余和重置时间，样本足够后还能看到按当前节奏推算的结果。</p>
@@ -84,7 +71,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 <p><strong>现在需要我回应吗？</strong><br>新回复、提问和待确认会分开提示。提问和待确认默认常驻，普通回复可以设置停留时长。</p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough-zh-CN.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/reply-zh-CN.png"><img src="./docs/images/0.25/tour/reply-zh-CN.webp" alt="新回复从刘海下方弹出，点关闭后收回" width="520"></picture></a><br><sub>× 外圈是倒计时。点它只会收起提醒，待你确认的任务仍然等你处理。</sub>
+  <a href="./docs/images/0.25/tour/reply-zh-CN.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/reply-zh-CN.webp" width="384" height="93" alt="新回复从刘海下方弹出，点关闭后收回"></a><br><sub>× 外圈是倒计时。点它只会收起提醒，待你确认的任务仍然等你处理。 &nbsp; <a href="./docs/images/0.25/tour/reply-zh-CN.webp">▶ 播放动图</a></sub>
 </p>
 
 ### 这次重构，单独计数
@@ -92,7 +79,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 动手前开启 **Boost**，选中正在改的项目。其他会话可以照常跑，本次计数从零开始。折线显示最近一分钟的起伏，控制台仍保留今天的总量。关掉 Boost，历史记录也会留下。
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/live-zh-CN.png"><img src="./docs/images/0.25/tour/live-zh-CN.png" width="992" alt="Boost 在五小时和每周额度上方显示本次新增用量、最近一次请求和项目筛选"></a>
+  <a href="./docs/images/0.25/tour/live-zh-CN.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/live-zh-CN.webp" width="748" height="120" alt="Boost 在五小时和每周额度上方显示本次新增用量、最近一次请求和项目筛选"></a>
 </p>
 
 <details>
@@ -100,9 +87,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 
 想看刚才那一波请求的影响，点开小柱图看短期。想判断这一阵的用量有没有持续上升，就看长期。两组时间范围会随使用节奏调整。
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/pace-zh-CN.png"><img src="./docs/images/0.25/tour/pace-zh-CN.png" width="404" alt="短期还在积累样本，长期已经能看出趋势"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/pace-zh-CN.png">对照短期与长期趋势 ↗</a></p>
 
 柱子统计本机确认的 Token，额度预测则会根据账户新读数不断校准。切换 Codex 账户后，每个账户各有一份额度历史。打开时间线，能对照重置前后的项目活动。
 
@@ -115,7 +100,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 光标停在 **T47**，这轮新增 **12.7k Token**，另外还读了 **7.82k** 缓存。上图看每一轮新增了多少，下图看上下文还剩多少空间。遇到客户端记录的上下文压缩，两张图会在同一处标出虚线。
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/timeline-zh-CN.png"><img src="./docs/images/0.25/tour/timeline-zh-CN.png" width="760" alt="选中第 47 轮，上方显示调用明细，下方显示上下文曲线、272k 上限和压缩标记"></a>
+  <a href="./docs/images/0.25/tour/timeline-zh-CN.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/timeline-zh-CN.webp" width="640" height="393" alt="选中第 47 轮，上方显示调用明细，下方显示上下文曲线、272k 上限和压缩标记"></a>
 </p>
 
 打开 **会话 → 时间线**，点一根柱子，就能对照新增输入、思考、输出、缓存读取和下方的上下文曲线。没有轮次编号时会逐条展示请求。想知道时间花在哪，再去 **执行分析** 看模型响应和工具调用有没有重叠。
@@ -123,7 +108,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 <details>
 <summary><strong>展开查看会话时间线示例</strong></summary>
 
-![展开查看会话时间线示例](./docs/images/0.25/sessions-zh-CN.png)
+[查看完整会话示例 ↗](./docs/images/0.25/sessions-zh-CN.png)
 
 把会话标记为归档不会自动保存全文。需要保留对话时，可单独开启本机加密保存，工具输入和输出另有开关。
 
@@ -136,7 +121,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 打开**智能体**（⇧⌘A），这三个会话里有两个正在等你。点进去可以看任务详情、回到原客户端，或给支持的本机命令行工具起草消息。
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/task-zh-CN.png"><img src="./docs/images/0.25/tour/task-zh-CN.png" width="860" alt="Atlas Studio 和 Orbit Notes 等待回应，Gallery 仍在工作"></a>
+  <a href="./docs/images/0.25/tour/task-zh-CN.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/task-zh-CN.webp" width="678" height="197" alt="Atlas Studio 和 Orbit Notes 等待回应，Gallery 仍在工作"></a>
 </p>
 
 ### 这两分半钟都花在哪了？
@@ -144,7 +129,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 这次任务 **4.6 秒**收到首个 Token，工具在 **2 分 30 秒**里共活跃了 **2 分 02 秒**。在**执行分析**（⇧⌘E）里可以看到几条色带同时向前延伸，直接把它们相加会重复计时。还有 **28 秒**，现有记录无法归因。
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/execution-zh-CN.png"><img src="./docs/images/0.25/tour/execution-zh-CN.png" width="992" alt="命令、连接器、搜索和子智能体在同一条时间轴上的并行情况"></a>
+  <a href="./docs/images/0.25/tour/execution-zh-CN.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/execution-zh-CN.webp" width="730" height="202" alt="命令、连接器、搜索和子智能体在同一条时间轴上的并行情况"></a>
 </p>
 
 <a id="projects"></a>
@@ -156,7 +141,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 下面这张**月度项目星图**有八个项目。圆越大，用量越高。颜色代表主要模型，连线表示两个项目曾在同一天活跃。想回看其中一个项目，打开**项目**（⌘5）就能按时间找到会话和里程碑。
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/atlas-zh-CN.png"><img src="./docs/images/0.25/tour/atlas-zh-CN.png" width="444" alt="月度项目星图，八个圆点按共同活跃日期相连"></a> &nbsp; <a href="./docs/images/0.25/tour/report-zh-CN.png"><img src="./docs/images/0.25/tour/report-zh-CN.png" width="335" alt="共 204 次请求的七天周报，项目名、会话标题和金额均已隐藏"></a>
+  <a href="./docs/images/0.25/tour/atlas-zh-CN.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/atlas-zh-CN.webp" width="370" height="246" alt="月度项目星图，八个圆点按共同活跃日期相连"></a> &nbsp; <a href="./docs/images/0.25/tour/report-zh-CN.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/report-zh-CN.webp" width="280" height="247" alt="共 204 次请求的七天周报，项目名、会话标题和金额均已隐藏"></a>
 </p>
 
 给同事发**周报**前，可以分别隐藏项目名、会话标题和金额，先预览再保存为 PNG。分享 CSV 时，即使使用了别名，也记得检查里面的时间、模型和费用。
@@ -166,9 +151,7 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 
 打开**活跃时段**（⌘7），在 Token、请求数和费用之间切换。选一天回放，每个项目占一行，空闲时段会自动跳过。
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/heat-zh-CN.png"><img src="./docs/images/0.25/tour/heat-zh-CN.png" width="928" alt="按项目回放一天的工作"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/heat-zh-CN.png">查看全天回放界面 ↗</a></p>
 
 </details>
 
@@ -179,19 +162,12 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 留意窗口滑动时，侧栏透出的桌面颜色也在变。到**设置 → 外观**里调整透明度、开关背景网格。浮条可以单独选材质，分别设置工作和空闲时的灯光，还能调整通知停留多久。
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film-zh-CN.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/glass-zh-CN.png"><img src="./docs/images/0.25/tour/glass-zh-CN.webp" alt="Mac 上的原生 Liquid Glass 窗口移过桌面，侧栏随背景变色" width="351"></picture></a> &nbsp; <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer-zh-CN.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/ling-zh-CN.png"><img src="./docs/images/0.25/tour/ling-zh-CN.webp" alt="预告片结尾，小绫跳进片头的信号环，挤走信号条" width="411"></picture></a><br><sub>预告片 00:15 看 Liquid Glass 实录，00:55 看小绫的片尾彩蛋</sub>
+  <a href="./docs/images/0.25/tour/glass-zh-CN.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/glass-zh-CN.webp" width="295" height="195" alt="Mac 上的原生 Liquid Glass 窗口移过桌面，侧栏随背景变色"></a> &nbsp; <a href="./docs/images/0.25/tour/ling-zh-CN.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/ling-zh-CN.webp" width="345" height="194" alt="预告片结尾，小绫跳进片头的信号环，挤走信号条"></a><br><sub>预告片 00:15 看 Liquid Glass 实录，00:55 看小绫的片尾彩蛋</sub>
 </p>
 
 点侧栏里的**小绫**，可以让她来桌面陪你。开一个专注计时，看看今天的模型用量，或者递给她一块点心。她喜欢的口味旁边会有颗心。
 
-<details>
-<summary>看看小绫的 25 分钟专注计时和今日用量</summary>
-
-<p align="center">
-  <a href="./docs/images/0.25/tour/companion-zh-CN.png"><img src="./docs/images/0.25/tour/companion-zh-CN.png" width="800" alt="看看小绫的 25 分钟专注计时和今日用量"></a>
-</p>
-
-</details>
+<p><a href="./docs/images/0.25/tour/companion-zh-CN.png">看看小绫的 25 分钟专注计时和今日用量 ↗</a></p>
 
 <a id="start"></a>
 
@@ -209,10 +185,10 @@ Token Lens 在 Mac 上读取本机用量记录，把 **Codex、Claude、Antigrav
 
 | 支持的客户端 | 可查看的数据 |
 | --- | --- |
-| <img src="./Sources/TokenLens/ProviderMarks/chatgpt.png" width="19" height="19" alt=""> **ChatGPT / Codex** | Codex 当前及历史会话、分账户额度和上游明确提供的共享额度。仅凭 Codex 日志无法测出网页聊天用量。 |
-| <img src="./Sources/TokenLens/ProviderMarks/claude.png" width="19" height="19" alt=""> **Claude** | Claude Code 和 Cowork 用量、客户端或账户提供的额度。可按需开启 claude.ai 对话同步。 |
-| <img src="./Sources/TokenLens/ProviderMarks/antigravity.png" width="19" height="19" alt=""> **Antigravity** | 桌面端、IDE 和 CLI 中带用量的步骤。已登录且兼容的 CLI 可提供模型额度。 |
-| <img src="./Sources/TokenLens/ProviderMarks/deepseek.png" width="19" height="19" alt=""> **DeepSeek** | Harness 会话及其他客户端中可识别的 DeepSeek 请求。查询账户余额需要 API 密钥。 |
+| **ChatGPT / Codex** | Codex 当前及历史会话、分账户额度和上游明确提供的共享额度。仅凭 Codex 日志无法测出网页聊天用量。 |
+| **Claude** | Claude Code 和 Cowork 用量、客户端或账户提供的额度。可按需开启 claude.ai 对话同步。 |
+| **Antigravity** | 桌面端、IDE 和 CLI 中带用量的步骤。已登录且兼容的 CLI 可提供模型额度。 |
+| **DeepSeek** | Harness 会话及其他客户端中可识别的 DeepSeek 请求。查询账户余额需要 API 密钥。 |
 
 **≈** 表示估算。API 等价金额只汇总已知单价，未定价的用量照常计入 Token。实际扣费以服务商账单为准。
 

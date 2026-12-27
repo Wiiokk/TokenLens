@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><img src="./docs/images/0.25/cover-ko.jpg" width="1080" alt="Token Lens · 이번 달 토큰은 어디에 썼을까요?"></a>
+  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/cover-ko.webp" width="696" height="391" alt="Token Lens · 이번 달 토큰은 어디에 썼을까요?"></a>
 </p>
 
 <p align="center">
@@ -23,21 +23,10 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-ko-dark.png"><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/dashboard-ko-light.png"><img src="./docs/images/0.25/dashboard-operating-en.gif" alt="할당량 두 종류, 누적 사용량, 캐시 내역이 표시된 Token Lens 대시보드" width="992"></picture></a>
+  <a href="./docs/images/0.25/dashboard-operating-en.gif"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-ko-dark.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/dashboard-ko-light.webp" width="784" alt="할당량 두 종류, 누적 사용량, 캐시 내역이 표시된 Token Lens 대시보드"></picture></a>
   <br><sub>macOS 기본 인터페이스 · 화면과 영상에는 모두 예시 데이터를 사용했습니다 · 추가 데모는 영어 화면으로 녹화했습니다</sub>
+  <br><sub><a href="./docs/images/0.25/dashboard-operating-en.gif">▶ 대시보드 녹화 보기</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-ko-light.png">라이트 모드</a> &nbsp;·&nbsp; <a href="./docs/images/0.25/dashboard-ko-dark.png">다크 모드</a></sub>
 </p>
-
-<details>
-<summary>대시보드 원본 보기</summary>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/0.25/dashboard-ko-dark.png">
-    <img src="./docs/images/0.25/dashboard-ko-light.png" width="1080" alt="할당량 두 종류, 누적 사용량, 캐시 내역이 표시된 Token Lens 대시보드">
-  </picture>
-</p>
-
-</details>
 
 ### Mac 실사용 영상 · 영어
 
@@ -52,7 +41,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 한 달치 예시 기록에서 전체 **5,930만 토큰** 중 **3,640만 토큰**은 캐시에서 읽었습니다. 모델별 API 단가를 적용하면 총 **105.11달러** 가운데 캐시 읽기 비용은 **6.77달러**입니다. 이 모델들은 새 입력보다 캐시 읽기 단가가 낮습니다.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/flow-tokens-en.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/flow-tokens-en.png"><img src="./docs/images/0.25/tour/flow-en.gif" alt="프로젝트 8개의 캐시 읽기를 선택하고 같은 기록 560건을 토큰 수와 API 환산 금액으로 비교하는 화면" width="992"></picture></a>
+  <a href="./docs/images/0.25/tour/flow-tokens-en.png"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-tokens-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/flow-en.webp" width="734" alt="프로젝트 8개의 캐시 읽기를 선택하고 같은 기록 560건을 토큰 수와 API 환산 금액으로 비교하는 화면"></picture></a>
   <br><sub><a href="./docs/images/0.25/tour/flow-tokens-en.png">토큰 비중 · 61.3%</a> &nbsp; · &nbsp; <a href="./docs/images/0.25/tour/flow-cost-en.png">비용 비중 · 6.4%</a></sub>
 </p>
 
@@ -63,11 +52,9 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 <details>
 <summary>같은 사용량에 다른 모델의 단가를 적용하면 얼마일까요?</summary>
 
-**세션**에서 행을 선택하고 **모델 변경 시 비용 비교**를 엽니다. 아래 예시에서 같은 요청 160건에 두 모델의 단가를 적용한 결과는 각각 **41.89달러**와 **4.61달러**입니다. 프롬프트를 다시 보내지 않으며 응답 품질은 비교 대상에서 제외됩니다.
+**세션**에서 행을 선택하고 **모델 변경 시 비용 비교**를 엽니다. 이 예시에서 같은 요청 160건에 두 모델의 단가를 적용한 결과는 각각 **41.89달러**와 **4.61달러**입니다. 프롬프트를 다시 보내지 않으며 응답 품질은 비교 대상에서 제외됩니다.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/reprice-en.png"><img src="./docs/images/0.25/tour/reprice-en.png" width="600" alt="같은 사용량에 다른 모델의 단가를 적용하면 얼마일까요?"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/reprice-en.png">두 요금 비교하기 ↗</a></p>
 
 </details>
 
@@ -76,7 +63,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 ## 편집기를 떠나지 않고 한눈에
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/minutes-en.png"><img src="./docs/images/0.25/tour/capsule-en.webp" alt="노치가 없는 화면의 캡슐을 펼쳐 ChatGPT에서 Antigravity로 전환한 후 닫는 모습" width="307"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-en.png"><img src="./docs/images/0.25/tour/history-en.png" width="467" alt="한도 실측값과 초기화 시점 아래에 같은 시간대의 로컬 프로젝트 활동이 표시된 화면"></a>
+  <a href="./docs/images/0.25/tour/capsule-en.webp"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/minutes-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/capsule-en.webp" width="238" alt="노치가 없는 화면의 캡슐을 펼쳐 ChatGPT에서 Antigravity로 전환한 후 닫는 모습"></picture></a> &nbsp; <a href="./docs/images/0.25/tour/history-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/history-en.webp" width="362" height="276" alt="한도 실측값과 초기화 시점 아래에 같은 시간대의 로컬 프로젝트 활동이 표시된 화면"></a>
 </p>
 
 <p><strong>초기화될 때까지 할당량이 충분할까요?</strong><br>노치나 일반 디스플레이 상단의 캡슐에 포인터를 올리세요. 서비스 아이콘을 클릭하면 남은 할당량과 초기화 시각이 표시됩니다. 기록이 충분히 쌓이면 예상 소진 시각도 볼 수 있습니다.</p>
@@ -84,7 +71,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 <p><strong>지금 답해야 하는 요청이 있나요?</strong><br>새 답변, 질문, 승인 요청을 구분해 알려 줍니다. 기본 설정에서는 질문과 승인 요청이 화면에 남습니다.</p>
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Walkthrough.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/reply-en.png"><img src="./docs/images/0.25/tour/reply-en.webp" alt="노치 아래에 새 답변이 나타났다가 닫으면 다시 들어가는 모습" width="520"></picture></a><br><sub>× 주위에 남은 시간이 표시됩니다. 알림을 닫아도 승인 요청은 대기 상태로 남습니다.</sub>
+  <a href="./docs/images/0.25/tour/reply-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/reply-en.webp" width="384" height="93" alt="노치 아래에 새 답변이 나타났다가 닫으면 다시 들어가는 모습"></a><br><sub>× 주위에 남은 시간이 표시됩니다. 알림을 닫아도 승인 요청은 대기 상태로 남습니다. &nbsp; <a href="./docs/images/0.25/tour/reply-en.webp">▶ 움짤 보기</a></sub>
 </p>
 
 ### 이번 작업만 따로 집계하기
@@ -92,7 +79,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 리팩터링 전에 **Boost**를 켜고 프로젝트를 고르세요. 다른 세션이 실행 중이어도 선택한 작업의 카운터는 0에서 시작합니다. 지난 1분의 변화는 꺾은선으로, 오늘의 합계는 대시보드에서 확인하세요. Boost를 꺼도 기록은 남습니다.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/live-en.png"><img src="./docs/images/0.25/tour/live-en.png" width="992" alt="5시간 한도와 주간 한도 위에 표시된 Boost의 새 사용량과 최근 요청"></a>
+  <a href="./docs/images/0.25/tour/live-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/live-en.webp" width="748" height="120" alt="5시간 한도와 주간 한도 위에 표시된 Boost의 새 사용량과 최근 요청"></a>
 </p>
 
 <details>
@@ -100,9 +87,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 
 요청이 한꺼번에 들어오면 단기 그래프가 치솟아도 장기 추세는 안정적일 수 있습니다. 작은 막대그래프를 누르면 두 기간이 함께 열립니다. 최근 사용 패턴에 따라 기간이 달라집니다.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/pace-en.png"><img src="./docs/images/0.25/tour/pace-en.png" width="404" alt="단기 표본을 모으는 동안 장기 그래프에는 이미 추세가 표시된 모습"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/pace-en.png">단기 및 장기 추세 보기 ↗</a></p>
 
 막대는 이 Mac에서 확인한 토큰 수입니다. 한도 예측은 계정의 실측값이 들어올 때마다 보정됩니다. Codex 계정을 바꾸더라도 각 계정의 한도 기록은 따로 유지됩니다. 기록을 열어 초기화 전후에 어떤 프로젝트가 실행됐는지 확인하세요.
 
@@ -115,7 +100,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 **T47**에서는 **12.7k 토큰**이 새로 발생했고 캐시에서 **7.82k**를 읽었습니다. 위쪽 그래프는 턴별 증가량을, 아래쪽 곡선은 컨텍스트 사용량을 보여 줍니다. 클라이언트가 압축을 기록한 지점에는 점선이 표시됩니다.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/timeline-en.png"><img src="./docs/images/0.25/tour/timeline-en.png" width="760" alt="47번째 턴의 상세 정보와 한도 272k인 컨텍스트 곡선에 표시된 압축 지점"></a>
+  <a href="./docs/images/0.25/tour/timeline-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/timeline-en.webp" width="640" height="393" alt="47번째 턴의 상세 정보와 한도 272k인 컨텍스트 곡선에 표시된 압축 지점"></a>
 </p>
 
 **세션 → 타임라인**에서 막대를 클릭하세요. 새 입력, 추론, 출력, 캐시 읽기를 아래쪽 컨텍스트 그래프와 비교할 수 있습니다. 클라이언트가 턴 ID를 기록하지 않으면 요청별로 표시됩니다. **실행 분석**에서 도구 호출과 모델 응답이 겹치는 구간도 확인하세요.
@@ -123,7 +108,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 <details>
 <summary><strong>예시 요청으로 세션 타임라인 살펴보기</strong></summary>
 
-![예시 요청으로 세션 타임라인 살펴보기](./docs/images/0.25/sessions-en.png)
+[전체 세션 보기 ↗](./docs/images/0.25/sessions-en.png)
 
 세션 분류와 대화 전문 저장은 따로 관리합니다. 로컬 암호화 저장은 직접 켜야 하며 도구의 입력과 출력은 별도로 선택할 수 있습니다.
 
@@ -136,7 +121,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 **에이전트**(⇧⌘A)를 열어 보세요. 여기서는 세 세션 중 두 곳이 입력을 기다립니다. 세션을 선택해 작업 내역을 확인하고 원래 앱으로 돌아가거나, 지원되는 로컬 CLI에 보낼 메시지의 초안을 작성할 수 있습니다.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/task-en.png"><img src="./docs/images/0.25/tour/task-en.png" width="860" alt="Atlas Studio와 Orbit Notes가 입력을 기다리고 Gallery는 작업 중인 모습"></a>
+  <a href="./docs/images/0.25/tour/task-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/task-en.webp" width="678" height="197" alt="Atlas Studio와 Orbit Notes가 입력을 기다리고 Gallery는 작업 중인 모습"></a>
 </p>
 
 ### 2분 30초는 어디에 쓰였을까요?
@@ -144,7 +129,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 **실행 분석**(⇧⌘E)에서 첫 토큰까지 **4.6초**, 전체 **2분 30초** 중 도구가 동작한 시간은 **2분 2초**입니다. 여러 막대가 겹쳐 있어 길이를 그대로 더하면 같은 시간이 두 번 집계됩니다. 남은 **28초**는 이 기록만으로 원인을 알 수 없습니다.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/execution-en.png"><img src="./docs/images/0.25/tour/execution-en.png" width="992" alt="명령, 커넥터, 검색, 하위 에이전트가 동시에 실행된 구간을 보여 주는 타임라인"></a>
+  <a href="./docs/images/0.25/tour/execution-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/execution-en.webp" width="730" height="202" alt="명령, 커넥터, 검색, 하위 에이전트가 동시에 실행된 구간을 보여 주는 타임라인"></a>
 </p>
 
 <a id="projects"></a>
@@ -156,7 +141,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 이 **월간 프로젝트 지도**에는 프로젝트 8개가 있습니다. 원의 크기는 토큰 수, 색상은 주로 사용한 모델을 뜻합니다. 같은 날 활동한 프로젝트는 선으로 이어집니다. **프로젝트**(⌘5)에서 세션과 주요 작업을 시간순으로 살펴보세요.
 
 <p align="center">
-  <a href="./docs/images/0.25/tour/atlas-en.png"><img src="./docs/images/0.25/tour/atlas-en.png" width="444" alt="같은 날 활동한 프로젝트를 선으로 연결한 월간 지도"></a> &nbsp; <a href="./docs/images/0.25/tour/report-en.png"><img src="./docs/images/0.25/tour/report-en.png" width="335" alt="프로젝트 이름과 세션 제목, 금액을 숨긴 요청 204건의 주간 보고서"></a>
+  <a href="./docs/images/0.25/tour/atlas-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/atlas-en.webp" width="370" height="246" alt="같은 날 활동한 프로젝트를 선으로 연결한 월간 지도"></a> &nbsp; <a href="./docs/images/0.25/tour/report-en.png"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/report-en.webp" width="280" height="247" alt="프로젝트 이름과 세션 제목, 금액을 숨긴 요청 204건의 주간 보고서"></a>
 </p>
 
 **주간 보고서**를 공유할 때 프로젝트 이름, 세션 제목, 금액을 각각 숨길 수 있습니다. 미리 보기를 확인하고 PNG로 저장하세요. CSV는 별칭을 써도 시각, 모델 이름, 비용이 남을 수 있습니다.
@@ -166,9 +151,7 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 
 **활동 시간**(⌘7)에서 히트맵의 기준을 토큰, 요청, 비용으로 전환하세요. 날짜를 골라 재생하면 프로젝트가 한 줄씩 나타나고 활동이 없던 구간은 건너뜁니다.
 
-<p align="center">
-  <a href="./docs/images/0.25/tour/heat-en.png"><img src="./docs/images/0.25/tour/heat-en.png" width="928" alt="프로젝트별로 하루를 다시 보기"></a>
-</p>
+<p><a href="./docs/images/0.25/tour/heat-en.png">하루 재생 화면 보기 ↗</a></p>
 
 </details>
 
@@ -179,19 +162,12 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 창을 움직일 때 사이드바 너머로 바탕 화면 색이 바뀌는 모습을 보세요. **설정 → 모양**에서 투명도와 배경 격자를 조절할 수 있습니다. HUD의 소재를 고르고 작업 중일 때와 대기할 때의 조명, 알림 유지 시간을 따로 정할 수도 있습니다.
 
 <p align="center">
-  <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Film.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/glass-en.png"><img src="./docs/images/0.25/tour/glass-en.webp" alt="Mac 바탕 화면 위로 이동하는 기본 Liquid Glass 창" width="351"></picture></a> &nbsp; <a href="https://github.com/Wiiokk/TokenLens/releases/download/v0.25.0/Token-Lens-Trailer.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="./docs/images/0.25/tour/ling-en.png"><img src="./docs/images/0.25/tour/ling-en.webp" alt="예고편 마지막에 링이 신호 막대가 있는 원 안으로 뛰어드는 장면" width="411"></picture></a><br><sub>예고편 00:15에 Mac에서 녹화한 Liquid Glass가, 00:55에 링의 마지막 장면이 나옵니다</sub>
+  <a href="./docs/images/0.25/tour/glass-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/glass-en.webp" width="295" height="195" alt="Mac 바탕 화면 위로 이동하는 기본 Liquid Glass 창"></a> &nbsp; <a href="./docs/images/0.25/tour/ling-en.webp"><img src="https://raw.githubusercontent.com/Wiiokk/TokenLens/main/docs/images/0.25/preview/ling-en.webp" width="345" height="194" alt="예고편 마지막에 링이 신호 막대가 있는 원 안으로 뛰어드는 장면"></a><br><sub>예고편 00:15에 Mac에서 녹화한 Liquid Glass가, 00:55에 링의 마지막 장면이 나옵니다</sub>
 </p>
 
 사이드바에 있는 **링**을 데스크톱으로 불러 보세요. 집중 타이머를 시작하거나 오늘의 사용량을 확인하고 간식을 건넬 수도 있습니다. 좋아하는 간식에는 하트가 붙습니다.
 
-<details>
-<summary>링의 25분 집중 타이머와 오늘의 모델별 사용량 보기</summary>
-
-<p align="center">
-  <a href="./docs/images/0.25/tour/companion-en.png"><img src="./docs/images/0.25/tour/companion-en.png" width="800" alt="링의 25분 집중 타이머와 오늘의 모델별 사용량 보기"></a>
-</p>
-
-</details>
+<p><a href="./docs/images/0.25/tour/companion-en.png">링의 25분 집중 타이머와 오늘의 모델별 사용량 보기 ↗</a></p>
 
 <a id="start"></a>
 
@@ -209,10 +185,10 @@ Token Lens는 Mac에 저장된 AI 도구의 사용 기록을 읽어 **Codex, Cla
 
 | 지원 클라이언트 | 확인할 수 있는 정보 |
 | --- | --- |
-| <img src="./Sources/TokenLens/ProviderMarks/chatgpt.png" width="19" height="19" alt=""> **ChatGPT / Codex** | 진행 중이거나 보관된 Codex 세션, 계정별 할당량 기록, 서비스가 제공하는 공유 한도입니다. Codex 로컬 기록만으로 웹 채팅 사용량을 알 수는 없습니다. |
-| <img src="./Sources/TokenLens/ProviderMarks/claude.png" width="19" height="19" alt=""> **Claude** | Claude Code와 Cowork 사용량, 제공되는 한도, 선택 사항인 claude.ai 대화 동기화입니다. |
-| <img src="./Sources/TokenLens/ProviderMarks/antigravity.png" width="19" height="19" alt=""> **Antigravity** | 데스크탑, IDE, CLI의 사용량 기록이 있는 단계입니다. 로그인된 호환 CLI를 통해 모델별 한도를 확인할 수 있습니다. |
-| <img src="./Sources/TokenLens/ProviderMarks/deepseek.png" width="19" height="19" alt=""> **DeepSeek** | Harness 세션과 식별 가능한 DeepSeek 요청입니다. 계정 잔액을 확인하려면 API 키가 필요합니다. |
+| **ChatGPT / Codex** | 진행 중이거나 보관된 Codex 세션, 계정별 할당량 기록, 서비스가 제공하는 공유 한도입니다. Codex 로컬 기록만으로 웹 채팅 사용량을 알 수는 없습니다. |
+| **Claude** | Claude Code와 Cowork 사용량, 제공되는 한도, 선택 사항인 claude.ai 대화 동기화입니다. |
+| **Antigravity** | 데스크탑, IDE, CLI의 사용량 기록이 있는 단계입니다. 로그인된 호환 CLI를 통해 모델별 한도를 확인할 수 있습니다. |
+| **DeepSeek** | Harness 세션과 식별 가능한 DeepSeek 요청입니다. 계정 잔액을 확인하려면 API 키가 필요합니다. |
 
 <strong>≈</strong>는 추정치입니다. API 기준 비용은 알려진 단가로 계산합니다. 단가가 없는 모델의 토큰도 집계되며 실제 요금은 서비스 제공업체의 청구서를 확인하세요.
 
