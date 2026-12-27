@@ -25,6 +25,8 @@ Ative cada cliente em **Ajustes → Fontes de dados**. Abra **Fontes de dados** 
 
 Pressione **⌘1** e selecione o serviço e o período no painel. Use **⌘2** para examinar as solicitações e **⌘3** para ver as tendências. Com o app ativo, **⌘⇧M** abre ou fecha o painel da barra de menus e **⌘R** atualiza os dados.
 
+**⌘4**, **⌘5** e **⌘6** abrem Modelo, Projeto e Sessão. Use **⌘7** para Horas ativas, **⌘8** para Fontes de dados e **⌘9** para Fluxo de uso. **⌘⇧E** abre Execução e **⌘⇧A** abre Agentes.
+
 Troque de conta no Codex. Com a verificação automática ativada, ao detectar uma troca o Token Lens oculta a leitura anterior até confirmar a conta. Se a verificação falhar, clique em Atualizar. Clique no nome ao lado da cota para ver a última leitura e o horário da próxima redefinição de cada conta. O lápis permite definir um apelido e uma cor só para este Mac.
 
 Se você confirmou que ChatGPT e Codex compartilham uma cota e o cliente só informa o limite do Codex, marque a opção de cota compartilhada ao editar a conta. Limites informados separadamente continuam independentes. **≈** indica uma estimativa. Quando há uma queda significativa que o uso local não explica, o app exibe a medição e exclui esse intervalo da calibração. O custo equivalente da API pode ser diferente do valor cobrado.

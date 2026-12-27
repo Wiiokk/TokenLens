@@ -14,7 +14,10 @@ Open Settings → General → Language. Follow the system language or choose Eng
 | With Token Lens active | Action |
 | --- | --- |
 | ⌘1 / ⌘2 / ⌘3 | Dashboard, request feed, trends |
-| ⌘0 / ⌘⇧E | Usage flow, execution analysis |
+| ⌘4 / ⌘5 / ⌘6 | Models, projects, sessions |
+| ⌘7 / ⌘8 | Active hours, data sources |
+| ⌘9 / ⌘⇧E | Usage flow, execution analysis |
+| ⌘⇧A | Agents |
 | ⌘⇧M / ⌘R | Toggle the menu bar panel, refresh data |
 | ← / → / Esc | Step through pinned chart readings, release the pin |
 

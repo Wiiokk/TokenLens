@@ -40,7 +40,10 @@ Lorsque vous changez rapidement de page, Token Lens réutilise les tableaux et s
 | Touches | Action |
 | --- | --- |
 | ⌘1 / ⌘2 / ⌘3 | Tableau de bord, flux des requêtes, tendances |
-| ⌘0 / ⌘⇧E | Flux d’usage, exécution |
+| ⌘4 / ⌘5 / ⌘6 | Modèle, projet, session |
+| ⌘7 / ⌘8 | Heures actives, sources de données |
+| ⌘9 / ⌘⇧E | Flux d’usage, exécution |
+| ⌘⇧A | Agents |
 | ⌘⇧M / ⌘R | Afficher ou masquer le panneau, actualiser |
 | ← / → / Échap | Parcourir les valeurs épinglées, détacher |
 <a id="desktop"></a>

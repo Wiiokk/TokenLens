@@ -25,6 +25,8 @@ Activa cada cliente en **Ajustes → Fuentes de datos**. En la barra lateral, ab
 
 Pulsa **⌘1** para elegir un servicio y un periodo en el panel. **⌘2** abre las solicitudes y **⌘3** muestra las tendencias. Con la app activa, usa **⌘⇧M** para mostrar u ocultar el panel de la barra de menús y **⌘R** para actualizar los datos.
 
+**⌘4**, **⌘5** y **⌘6** abren Modelo, Proyecto y Sesión. Usa **⌘7** para Horas activas, **⌘8** para Fuentes de datos y **⌘9** para Flujo de uso. **⌘⇧E** abre Ejecución y **⌘⇧A** abre Agentes.
+
 Cambia de cuenta en Codex. Con la comprobación automática activada, cuando Token Lens detecta un cambio oculta la lectura anterior mientras verifica la cuenta. Si falla, pulsa Actualizar. Haz clic en el nombre junto a la cuota para consultar la última lectura y el próximo reinicio de cada cuenta. El lápiz permite asignar un alias y un color locales.
 
 Si has confirmado que ChatGPT y Codex comparten cuota y el cliente solo indica Codex, marca la opción de cuota compartida al editar esa cuenta. Los límites que el cliente comunica por separado se mantienen independientes. **≈** indica una estimación. Cuando el consumo local no explica una caída importante, se muestra la lectura medida y se excluye ese intervalo de la calibración. El coste equivalente de la API puede diferir de la factura real.

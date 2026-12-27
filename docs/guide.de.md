@@ -40,7 +40,10 @@ Beim schnellen Seitenwechsel verwendet Token Lens Tabellen erneut und hält ausg
 | Tasten | Funktion |
 | --- | --- |
 | ⌘1 / ⌘2 / ⌘3 | Übersicht, Anfragen, Trends |
-| ⌘0 / ⌘⇧E | Nutzungsfluss, Ausführungsanalyse |
+| ⌘4 / ⌘5 / ⌘6 | Modell, Projekt, Sitzung |
+| ⌘7 / ⌘8 | Aktive Zeiten, Datenquellen |
+| ⌘9 / ⌘⇧E | Nutzungsfluss, Ausführung |
+| ⌘⇧A | Agenten |
 | ⌘⇧M / ⌘R | Menüleistenfenster umschalten, Daten aktualisieren |
 | ← / → / Esc | Fixierte Diagrammwerte durchgehen, Fixierung lösen |
 <a id="desktop"></a>
